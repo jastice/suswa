@@ -12,7 +12,7 @@
 "use strict";
 
 // What the service sends (CONTRACT-4L.md).
-interface Message { messageId: number; text: string; date: number }
+interface Message { updateId: number; text: string; date: number }
 interface Turn { turnId: string; closedAt: number; messages: Message[]; reasoning: string | null; reply: string | null }
 interface OpenTurn { size: number; elapsed: number; attempts: number; reasoning: string; text: string }
 interface Chat { turns: Turn[]; waiting: Message[]; turn: OpenTurn | null; problem: string | null }
@@ -58,7 +58,7 @@ function shape<T extends object>(fields: { [K in keyof T]-?: Check<T[K]> }): Che
   };
 }
 
-const isMessage = shape<Message>({ messageId: isNumber, text: isString, date: isNumber });
+const isMessage = shape<Message>({ updateId: isNumber, text: isString, date: isNumber });
 const isTurn = shape<Turn>({ turnId: isString, closedAt: isNumber, messages: arrayOf(isMessage), reasoning: nullOr(isString), reply: nullOr(isString) });
 const isOpenTurn = shape<OpenTurn>({ size: isNumber, elapsed: isNumber, attempts: isNumber, reasoning: isString, text: isString });
 const isChat = shape<Chat>({ turns: arrayOf(isTurn), waiting: arrayOf(isMessage), turn: nullOr(isOpenTurn), problem: nullOr(isString) });
@@ -428,10 +428,10 @@ function show(fresh: readonly Turn[]): void {
   for (const t of fresh) { newest = turnNode(t); $("turns").append(newest); turns.push(t); }
 
   // Messages without an answer: the ones the service has, then the outbox.
-  const answered = new Set(turns.slice(-60).flatMap((t) => t.messages.map((m) => m.messageId)));
-  const waiting = live.waiting.filter((m) => !answered.has(m.messageId));
+  const answered = new Set(turns.slice(-60).flatMap((t) => t.messages.map((m) => m.updateId)));
+  const waiting = live.waiting.filter((m) => !answered.has(m.updateId));
   const size = live.turn ? live.turn.size : waiting.length;
-  const now = JSON.stringify([waiting.map((m) => m.messageId), size, outbox, online]);
+  const now = JSON.stringify([waiting.map((m) => m.updateId), size, outbox, online]);
   if (now !== shownNow) {
     shownNow = now; changed = true;
     const node = (m: Message) => mine(m.text, m.date * 1000);
