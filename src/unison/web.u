@@ -1,4 +1,42 @@
-{{
+unique[suswa.web.Given] type suswa.web.Given
+  = { at : Nat,
+      model : Text,
+      system : Text,
+      tools : [given.Tool],
+      memory : [Text],
+      earlier : [Text],
+      asked : [Text],
+      steps : [given.Step],
+      images : [Text] }
+
+unique[suswa.web.given.Entry] type suswa.web.given.Entry
+  = Remembered Text
+  | Line Text
+  | Earlier Text
+  | Now Text
+
+unique[suswa.web.given.Host] ability suswa.web.given.Host where
+  fetch : Text -> Suspended (Either Trouble Given) ->{Host} ()
+  time : Nat ->{Host} Text
+  number : Nat ->{Host} Text
+
+unique[suswa.web.given.Step] type suswa.web.given.Step
+  = Called Text Text
+  | Pictured
+  | Returned Boolean Text
+  | Said Text
+  | Reasoned Text
+  | Other Text
+
+unique[suswa.web.given.Tool] type suswa.web.given.Tool
+  = { name : Text, description : Text, schema : Text }
+
+unique[suswa.web.given.Trouble] type suswa.web.given.Trouble
+  = Unrecorded
+  | OtherVersion
+  | Unreachable
+
+suswa.web.Given.doc = {{
 What the model was given for a turn, sorted for the page:
 
 * `at`: when the request was sent, in Unix milliseconds.
@@ -11,68 +49,37 @@ What the model was given for a turn, sorted for the page:
 
 The service makes it ({given.ofPrompt}) and the page shows it ({given.view}).
 Both are Unison and share this type, so nothing in between has to be described
-or checked twice ({given.encode}, {given.decode}).
+or checked twice ({given.encode},
+{{ docLink (docEmbedTermLink do given.decode) }}).
 }}
-type suswa.web.Given
-  = { at : Nat,
-      model : Text,
-      system : Text,
-      tools : [given.Tool],
-      memory : [Text],
-      earlier : [Text],
-      asked : [Text],
-      steps : [given.Step],
-      images : [Text] }
 
-{{
+suswa.web.given.Entry.doc = {{
 Where a block of a turn's first message belongs.
 }}
-type suswa.web.given.Entry
-  = Remembered Text
-  | Line Text
-  | Earlier Text
-  | Now Text
 
-{{
+suswa.web.given.Host.doc = {{
 What the panel needs from around it: the prompt at an address, a time (Unix
 milliseconds) as the reader writes it, and a number likewise. {{
 docLink (docEmbedTermLink do browser) }} answers with the browser, and the
 tests with fixed values.
 }}
-ability suswa.web.given.Host where
-  fetch : Text -> Suspended (Either Trouble Given) ->{Host} ()
-  time : Nat ->{Host} Text
-  number : Nat ->{Host} Text
 
-{{
+suswa.web.given.Step.doc = {{
 What happened after the first message of a turn, in order: text the model
 wrote, its reasoning, a tool call (the tool and its input as JSON text), a
 tool's result (whether it is an error, and the text), a picture, or a block
 that only the provider reads, as JSON text.
 }}
-type suswa.web.given.Step
-  = Called Text Text
-  | Pictured
-  | Returned Boolean Text
-  | Said Text
-  | Reasoned Text
-  | Other Text
 
-{{
+suswa.web.given.Tool.doc = {{
 A tool the model could call: its name, what it was told about it, and the JSON
 Schema of its input as text.
 }}
-type suswa.web.given.Tool
-  = { name : Text, description : Text, schema : Text }
 
-{{
+suswa.web.given.Trouble.doc = {{
 Why the panel has nothing to show: the turn's prompt wasn't kept, the page is
 of another version than the service, or the service didn't answer.
 }}
-type suswa.web.given.Trouble
-  = Unrecorded
-  | OtherVersion
-  | Unreachable
 
 {{
 Build the page's Unison part into a directory: `panel.wasm` and `panel.js`,
@@ -197,9 +204,9 @@ suswa.web.given.decode : Bytes ->{IO, Exception} Optional Given
 suswa.web.given.decode bytes = decodeWith Value.load bytes
 
 {{
-Read what {given.encode} wrote, with `load` to make a value of it: {{
-docLink (docEmbedTermLink do given.decode) }} in a program, and {loadValue} in
-the page.
+Read what {{ docLink (docEmbedTermLink do given.encode) }} wrote, with `load`
+to make a value of it: {{ docLink (docEmbedTermLink do given.decode) }} in a
+program, and {loadValue} in the page.
 
 A value doesn't say whether it has the type that is asked for, so its type
 comes with it. A type's link is the hash of its definition, with all the types
@@ -217,7 +224,8 @@ suswa.web.given.decodeWith load bytes =
 
 {{
 What the service sends the page: the type of the value and the value, as Unison
-serializes them. {decodeWith} reads it. The format is version 4, UCM's default.
+serializes them. {{ docLink (docEmbedTermLink do decodeWith) }} reads it. The
+format is version 4, UCM's default.
 }}
 suswa.web.given.encode : Given -> Bytes
 suswa.web.given.encode g =
@@ -394,7 +402,7 @@ test> suswa.web.given.tests.ofPrompt =
       (Right given.tests.shown)
 
 {{
-{kept} as the panel gets it.
+{{ docLink (docEmbedTermLink do kept) }} as the panel gets it.
 }}
 suswa.web.given.tests.shown : Given
 suswa.web.given.tests.shown =

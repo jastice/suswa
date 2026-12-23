@@ -1,4 +1,33 @@
-{{
+unique[suswa.harness.loop.LoopConfig] type suswa.harness.loop.LoopConfig
+  = { instructions : Text,
+      maxRounds : Nat,
+      maxTokens : Nat,
+      replyTool : Boolean }
+
+unique[suswa.harness.loop.TurnOutcome] type suswa.harness.loop.TurnOutcome
+  = AlreadyAnswered TurnId
+  | NoTurn
+  | Replied TurnId ObjectId Nat Usage
+
+unique[suswa.harness.server.Config] type suswa.harness.server.Config
+  = { host : Text, port : Nat, webhookKey : Text }
+
+unique[suswa.harness.server.Dispatcher] type suswa.harness.server.Dispatcher
+  = { chats : Ref {IO} (Map Int (Optional TurnId)),
+      handler : ChatId -> TurnId ->{IO, Exception} () }
+
+unique[suswa.harness.server.RouteDecision] type suswa.harness.server.RouteDecision
+  = Dispatch ChatId TurnId
+  | Reply HttpResponse
+
+unique[suswa.harness.Settings] type suswa.harness.Settings
+  = { remote : remote.Config,
+      anthropic : anthropic.Config,
+      server : harness.server.Config,
+      stateDir : Text,
+      turnTimeout : Duration }
+
+suswa.harness.loop.LoopConfig.doc = {{
 Limits and instructions of a run. `instructions` is the system prompt,
 `maxRounds` the most model calls in a turn, `maxTokens` the output cap of each.
 With `replyTool` the model answers by calling the `reply` tool. Without it that
@@ -6,34 +35,23 @@ tool isn't offered, and the answer is the text of the response that calls no
 tool. Model servers can stream such an answer, where they hold a tool call back
 until it is complete.
 }}
-type suswa.harness.loop.LoopConfig
-  = { instructions : Text,
-      maxRounds : Nat,
-      maxTokens : Nat,
-      replyTool : Boolean }
 
-{{
+suswa.harness.loop.TurnOutcome.doc = {{
 How a run of {runTurn} ended. `NoTurn`: the Worker has no open turn.
 `AlreadyAnswered turn`: the turn's messages were answered before, and `begin`
 closed it. `Replied turn head rounds usage`: the turn was answered and closed;
 `head` is the agent head after the reply (what `turn.reply` returns), `rounds`
 the number of model calls and `usage` their summed token counts.
 }}
-type suswa.harness.loop.TurnOutcome
-  = AlreadyAnswered TurnId
-  | NoTurn
-  | Replied TurnId ObjectId Nat Usage
 
-{{
+suswa.harness.server.Config.doc = {{
 Settings of the webhook server. `host` is the address to bind (use `127.0.0.1`:
 only the Cloudflare Tunnel on the same machine connects), `port` the TCP port,
 and `webhookKey` the secret the Worker sends as `Authorization: Bearer <key>`.
 An empty key rejects every request.
 }}
-type suswa.harness.server.Config
-  = { host : Text, port : Nat, webhookKey : Text }
 
-{{
+suswa.harness.server.Dispatcher.doc = {{
 Runs a turn handler per chat, off the caller's thread.
 
 * At most one handler runs per chat at a time.
@@ -46,19 +64,13 @@ Runs a turn handler per chat, off the caller's thread.
 `chats` holds one entry per running chat: `None` while nothing is waiting,
 `Some turn` when a rerun is due.
 }}
-type suswa.harness.server.Dispatcher
-  = { chats : Ref {IO} (Map Int (Optional TurnId)),
-      handler : ChatId -> TurnId ->{IO, Exception} () }
 
-{{
+suswa.harness.server.RouteDecision.doc = {{
 What the server does with a request: answer it, or answer 200 and dispatch a
 turn.
 }}
-type suswa.harness.server.RouteDecision
-  = Dispatch ChatId TurnId
-  | Reply HttpResponse
 
-{{
+suswa.harness.Settings.doc = {{
 Everything `suswa.harness.main` needs, read once at start:
 
 * `remote`: where the Worker is and the token (`SUSWA_URL`, `SUSWA_TOKEN`);
@@ -75,12 +87,6 @@ The fields hold secrets (the token and the keys), so never print a whole
 docLink (docEmbedTermLink do harness.Settings.parse) }} or
 {{ docLink (docEmbedTermLink do harness.Settings.fromEnv) }}.
 }}
-type suswa.harness.Settings
-  = { remote : remote.Config,
-      anthropic : anthropic.Config,
-      server : harness.server.Config,
-      stateDir : Text,
-      turnTimeout : Duration }
 
 {{
 A fake of the Anthropic Messages API for the harness check. Each turn: a call
@@ -413,7 +419,7 @@ suswa.harness.loop.internal.callTool :
   -> ChatId
   -> TurnId
   -> (Text, Text, Json)
-  ->{Relay, MemStore, Exception, Tools} (Block, Optional ObjectId)
+  ->{Exception, Tools, MemStore, Relay} (Block, Optional ObjectId)
 suswa.harness.loop.internal.callTool tcfg chat t = cases
   (id, name, input) ->
     if name Text.== "reply" then
@@ -459,11 +465,17 @@ suswa.harness.loop.internal.capResult : Text -> Text
 suswa.harness.loop.internal.capResult t =
   use Nat >
   use Text ++
+  use pictures mark
   if Text.size t > maxResultChars then
-    Text.take maxResultChars t
+    kept = Text.take maxResultChars t
+    lost =
+      List.filter
+        (n -> Boolean.not (Text.contains (mark n) kept)) (pictures.names t)
+    kept
       ++ "\n[result cut at "
       ++ Nat.toText maxResultChars
       ++ " characters; zoom into a child ID to see more]"
+      ++ Text.join "" (List.map (n -> "\n" ++ mark n) lost)
   else t
 
 {{
@@ -504,7 +516,7 @@ The tools for the agent's own memory in a turn. A note is part of the turn's
 memory, not an action in the world, so it isn't recorded as one.
 }}
 suswa.harness.loop.internal.memoryTools :
-  TurnConfig -> ChatId -> TurnId -> [tools.Tool {g, Relay, MemStore}]
+  TurnConfig -> ChatId -> TurnId -> [tools.Tool {g, MemStore, Relay}]
 suswa.harness.loop.internal.memoryTools tcfg chat t =
   use tools.Tool Tool
   look input = capResult (turn.zoom tcfg chat (textArg "id" input))
@@ -560,7 +572,7 @@ suswa.harness.loop.internal.rounds :
   -> [model.Message]
   -> Nat
   -> Usage
-  ->{Relay, MemStore, Exception, Model, Tools} TurnOutcome
+  ->{Exception, Tools, Model, MemStore, Relay} TurnOutcome
 suswa.harness.loop.internal.rounds lc tcfg chat t msgs n usage =
   use List :+ filterMap
   use Nat + >=
@@ -617,7 +629,7 @@ suswa.harness.loop.internal.runCalls :
   -> TurnId
   -> [(Text, Text, Json)]
   -> [Block]
-  ->{Relay, MemStore, Exception, Tools} ([Block], Optional ObjectId)
+  ->{Exception, Tools, MemStore, Relay} ([Block], Optional ObjectId)
 suswa.harness.loop.internal.runCalls tcfg chat t calls acc =
   match calls with
     [] -> (acc, None)
@@ -664,7 +676,7 @@ suswa.harness.loop.memoryRequest :
   -> TurnConfig
   -> ChatId
   -> [ToolSpec]
-  ->{MemStore, Exception} Optional model.Request
+  ->{Exception, MemStore} Optional model.Request
 suswa.harness.loop.memoryRequest lc tcfg chat others =
   use Nat +
   h = Head.load tcfg chat
@@ -710,7 +722,7 @@ suswa.harness.loop.runTurn :
   LoopConfig
   -> TurnConfig
   -> ChatId
-  ->{Relay, MemStore, Exception, Model} TurnOutcome
+  ->{Exception, Model, MemStore, Relay} TurnOutcome
 suswa.harness.loop.runTurn lc tcfg chat = 
   tools.none do runTurnWith lc tcfg chat
 
@@ -723,7 +735,7 @@ suswa.harness.loop.runTurnWith :
   LoopConfig
   -> TurnConfig
   -> ChatId
-  ->{Relay, MemStore, Exception, Model, Tools} TurnOutcome
+  ->{Exception, Tools, Model, MemStore, Relay} TurnOutcome
 suswa.harness.loop.runTurnWith lc tcfg chat = match turn.begin tcfg chat with
   NoOpenTurn      -> NoTurn
   Answered t _ _  -> AlreadyAnswered t
@@ -748,7 +760,7 @@ suswa.harness.loop.testing.drive :
   LoopConfig
   -> TurnConfig
   -> [Response]
-  -> '{Relay, MemStore} Either Failure (TurnOutcome, [model.Request])
+  -> '{MemStore, Relay} Either Failure (TurnOutcome, [model.Request])
 suswa.harness.loop.testing.drive lc tcfg responses =
   driveWith lc tcfg (runModel.pick responses)
 
@@ -760,7 +772,7 @@ suswa.harness.loop.testing.driveRefusingClose :
   LoopConfig
   -> TurnConfig
   -> [Response]
-  -> '{Relay, MemStore} Either Failure (TurnOutcome, [model.Request])
+  -> '{MemStore, Relay} Either Failure (TurnOutcome, [model.Request])
 suswa.harness.loop.testing.driveRefusingClose lc tcfg responses =
   do
     catch do
@@ -775,7 +787,7 @@ suswa.harness.loop.testing.driveWith :
   LoopConfig
   -> TurnConfig
   -> (Nat -> model.Request ->{Exception} Response)
-  -> '{Relay, MemStore} Either Failure (TurnOutcome, [model.Request])
+  -> '{MemStore, Relay} Either Failure (TurnOutcome, [model.Request])
 suswa.harness.loop.testing.driveWith lc tcfg f =
   do catch do runModelWith f do runTurn lc tcfg testing.chat
 
@@ -813,12 +825,12 @@ Pass every `Relay` operation on, except that `closeTurn` raises: the Worker
 refusing the close. The close is not applied.
 }}
 suswa.harness.loop.testing.refuseClose :
-  '{g, Relay} a ->{g, Relay, Exception} a
+  '{g, Relay} a ->{g, Exception, Relay} a
 suswa.harness.loop.testing.refuseClose thunk =
   handle thunk() with refuseClose.handler
 
 suswa.harness.loop.testing.refuseClose.handler :
-  abilities.Request {Relay} a ->{Relay, Exception} a
+  abilities.Request {Relay} a ->{Exception, Relay} a
 suswa.harness.loop.testing.refuseClose.handler = cases
   { a } -> a
   { closeTurn _ _ _ _ _ -> _ } -> raiseGeneric "fake relay: close refused" ()
@@ -1076,6 +1088,12 @@ suswa.harness.loop.tests.convViolations msgs =
         else ["last message is not user"]
       None -> ["no messages"]
   lastOk ++ convGo None msgs
+
+test> suswa.harness.loop.tests.cutKeepsPictures = test.verify do
+  use Text ++ repeat
+  mark = pictures.mark (repeat 64 "b" ++ ".jpg")
+  cut = capResult (repeat 20000 "x" ++ "\n" ++ mark)
+  ensure (Text.contains mark cut)
 
 test> suswa.harness.loop.tests.emptyReplyIsToolError = 
   test.verify do

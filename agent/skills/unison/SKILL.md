@@ -92,6 +92,9 @@ over memory.
   not by hand.
 - After changing a project, run `bazel run //:src_update` to
   refresh the text export in `src/unison/`.
+- Declare new unique types and abilities with the full name as ID, e.g.
+  `unique[suswa.mem.Note] type suswa.mem.Note`. `update` keeps the ID a type
+  already has, so it has to be right the first time.
 - Validate with `bazel test //...` (Unison tests + export freshness).
 - Git merges of the codebase go through UCM (`tools/git/merge-codebase.sh`);
   run `tools/git/install.sh` once per clone.

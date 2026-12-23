@@ -14,7 +14,8 @@ usage: rebuild_test.sh --ucm UCM --codebase DB|SLICE.usync --namespace NS --expo
                        [--project PROJECT] [--branch BRANCH]
 
 Deletes NS from a copy of the codebase, loads it back from DIR/*.u, and checks
-that the same names are there and that its tests pass.
+that the same names are there, that the types have the same hashes and that the
+tests pass.
 USAGE
   exit 2
 }
@@ -53,7 +54,8 @@ ucm() {
   strip_output < "${WORK}/${name}.raw" > "${WORK}/${name}.output"
 }
 
-# The names under NAMESPACE. A repeated doc is printed once, so docs don't count.
+# The names under NAMESPACE, types with their hashes. A repeated doc is printed
+# once, so docs don't count.
 names() {
   ucm "$1" debug.dump-namespace-simple
   awk -v ns="${NAMESPACE}" '
@@ -64,7 +66,10 @@ names() {
         name = (name == "") ? segment : segment "." name
         rest = substr(rest, RSTART + RLENGTH)
       }
-      if (index(name, ns ".") == 1 && name !~ /\.doc$/) print name
+      if (index(name, ns ".") != 1 || name ~ /\.doc$/) next
+      n = split($0, part, ",")
+      if (part[n - 1] == "Type") print "type " name " " part[n]
+      else print "term " name
     }' "${WORK}/$1.output" | sort -u > "${WORK}/$1.names"
   [[ -s "${WORK}/$1.names" ]] || die "no names under ${NAMESPACE}"
 }
@@ -74,15 +79,37 @@ awk -v ns="${NAMESPACE}" -f "$(dirname "${_common}")/aliases.awk" "${WORK}/befor
 ucm dealias "$(cat "${WORK}/aliases")"
 names expected
 
-cat "${EXPORT}"/*.u > "${WORK}/all.u"
-# A `termLink` to a term in the same file doesn't resolve. So add everything
-# with a stand-in link first, then load the real text over it.
-sed -E 's/termLink [A-Za-z_][A-Za-z0-9_.]*/termLink Nat.increment/g' "${WORK}/all.u" > "${WORK}/stand-in.u"
+# `unique[` doesn't parse after a doc, so the declarations of all files go first.
+awk -v decls="${WORK}/decls.u" -v rest="${WORK}/rest.u" '
+  FNR == 1 { decl = 0 }
+  /^[^ \t]/ { decl = /^unique\[/ }
+  decl { print > decls; next }
+  { print > rest }' "${EXPORT}"/*.u
+cat "${WORK}/decls.u" "${WORK}/rest.u" > "${WORK}/all.u"
 
-ucm load \
-  "delete.namespace.force ${NAMESPACE}" \
-  "load ${WORK}/stand-in.u" add \
-  "load ${WORK}/all.u" update \
+# A `termLink` to a term in the same file doesn't resolve. So add everything
+# with stand-in links first, then update the definitions that have one.
+awk -v stand_in="${WORK}/stand-in.u" -v linked="${WORK}/linked.u" '
+  FNR == 1 { depth = 0; name = "" }
+  {
+    # Braces count only inside a doc block: code closes records with `}}` too.
+    code = (depth == 0 && $0 !~ /^([^ ]+\.doc = )?\{\{/)
+    if (!code) {
+      text = $0; gsub(/`[^`]*`/, "", text)
+      depth += gsub(/\{\{/, "", text) - gsub(/\}\}/, "", text)
+    }
+    if (code && /^[^ \t]/) name = $1
+  }
+  NR == FNR { if (code && /termLink [A-Za-z_]/) has[name] = 1; next }
+  {
+    if (code && (name in has)) print > linked
+    if (code) gsub(/termLink [A-Za-z_][A-Za-z0-9_.]*/, "termLink Nat.increment")
+    print > stand_in
+  }' "${WORK}/all.u" "${WORK}/all.u"
+
+steps=("delete.namespace.force ${NAMESPACE}" "load ${WORK}/stand-in.u" add)
+[[ ! -s "${WORK}/linked.u" ]] || steps+=("load ${WORK}/linked.u" update)
+ucm load "${steps[@]}" \
   "test ${NAMESPACE}"
 if grep -qE "❓|❗|✗|I couldn't|I don't know how to|Sorry, I wasn" "${WORK}/load.output"; then
   cat "${WORK}/load.output" >&2

@@ -733,7 +733,9 @@ def unison_source(name, codebase, namespace, src_dir, **kwargs):
     - `name_test`: fails if `src_dir` differs from a fresh export.
     - `name_update`: `bazel run` it to replace the `.u` files in `src_dir`.
     - `name_rebuild_test`: fails if the export does not load back into the
-      codebase with `namespace` deleted, or its tests fail there.
+      codebase with `namespace` deleted, with the same names, the same type
+      hashes and passing tests. For that, declare unique types with their name
+      as ID: `unique[demo.T] type demo.T`.
 
     Args:
       name: target name.
@@ -757,7 +759,6 @@ def unison_source(name, codebase, namespace, src_dir, **kwargs):
     _unison_rebuild_test(
         name = name + "_rebuild_test",
         size = "large",
-        tags = ["manual"],  # Fails on a `termLink` within the namespace.
         codebase = codebase,
         export = name,
         namespace = namespace,

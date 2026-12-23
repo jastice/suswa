@@ -1,17 +1,32 @@
-{{
-A document: `source:path`, such as `life:travel/Kenya.md`.
-}}
-type suswa.knowledge.DocId
+unique[suswa.knowledge.DocId] type suswa.knowledge.DocId
   = DocId Text
 
-{{
+unique[suswa.knowledge.Hit] type suswa.knowledge.Hit
+  = { id : DocId, heading : Text, page : Nat, snippet : Text }
+
+unique[suswa.knowledge.Knowledge] ability suswa.knowledge.Knowledge where
+  read : DocId -> Nat ->{Knowledge} Either Text Page
+  search : Optional Text -> Text -> Nat ->{Knowledge} Either Text [Hit]
+
+unique[suswa.knowledge.Obsidian] type suswa.knowledge.Obsidian
+  = { cli : Text, vaults : [Text] }
+
+unique[suswa.knowledge.Page] type suswa.knowledge.Page
+  = { id : DocId, number : Nat, pages : Nat, text : Text }
+
+unique[suswa.knowledge.Source] type suswa.knowledge.Source
+  = { name : Text, about : Text }
+
+suswa.knowledge.DocId.doc = {{
+A document: `source:path`, such as `life:travel/Kenya.md`.
+}}
+
+suswa.knowledge.Hit.doc = {{
 One search result: the document, the heading its best passage stands under
 (empty if none), the page that passage starts on, and an excerpt of it.
 }}
-type suswa.knowledge.Hit
-  = { id : DocId, heading : Text, page : Nat, snippet : Text }
 
-{{
+suswa.knowledge.Knowledge.doc = {{
 Read-only access to sources of knowledge.
 
 * `search source keywords limit` finds documents. Without a source it uses the
@@ -21,11 +36,8 @@ Read-only access to sources of knowledge.
 `Left` says for the model what went wrong. It is a value, because a failure
 raised by a handler would end the turn and not only the tool call.
 }}
-ability suswa.knowledge.Knowledge where
-  read : DocId -> Nat ->{Knowledge} Either Text Page
-  search : Optional Text -> Text -> Nat ->{Knowledge} Either Text [Hit]
 
-{{
+suswa.knowledge.Obsidian.doc = {{
 Obsidian vaults as a source, through Obsidian's own command line program at
 `cli`. `vaults` are the names of those that may be read; the first is the
 default.
@@ -34,21 +46,15 @@ The program talks to the running app and starts it if needed. A vault that
 isn't open yet is opened, with a window. Only `files`, `vaults`, `search` and
 `read` are ever called: the program can also change notes.
 }}
-type suswa.knowledge.Obsidian
-  = { cli : Text, vaults : [Text] }
 
-{{
+suswa.knowledge.Page.doc = {{
 One page of a document, as text. `number` counts from 1.
 }}
-type suswa.knowledge.Page
-  = { id : DocId, number : Nat, pages : Nat, text : Text }
 
-{{
+suswa.knowledge.Source.doc = {{
 A knowledge source the model can search: its `name`, as used in document IDs
 and in the `source` argument, and what is in it.
 }}
-type suswa.knowledge.Source
-  = { name : Text, about : Text }
 
 {{
 No sources: every request gets an error.

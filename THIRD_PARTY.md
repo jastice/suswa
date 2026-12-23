@@ -28,6 +28,10 @@ The Unison codebase stores the libraries the project depends on, as published on
 - `agent/skills/okf/scripts/validate.sh`: from
   [fabricioctelles/skills](https://github.com/fabricioctelles/skills), Apache
   2.0 (`LICENSE` next to it).
+- `docs/GVP-11476.jpg`: photo GVP-11476 from the Smithsonian
+  [Global Volcanism Program](https://volcano.si.edu), © Smithsonian Institution,
+  used as fair use under its [terms of use](https://www.si.edu/termsofuse). The
+  Apache 2.0 license gives no right to reuse it.
 
 ## Downloaded at build or run time, not included
 

@@ -252,16 +252,18 @@ unison_source(
 `src_dir` must hold only the export. The SQLite codebase stays the source of
 truth.
 
-`bazel test :src_rebuild_test` (tagged `manual`) checks that the export loads back: it deletes the
-namespace from a copy of the codebase, loads the `.u` files, compares names and
-runs the tests. The files depend on each other, so they are concatenated first,
-and loaded twice because a `termLink` to a term in the same file does not
-resolve (see `tools/rebuild_test.sh`). Libraries are not part of the export.
-What text cannot carry:
+`bazel test :src_rebuild_test` checks that the export loads back: it deletes the
+namespace from a copy of the codebase, loads the `.u` files, and compares names
+and type hashes before running the tests (see `tools/rebuild_test.sh`).
+Libraries are not part of the export.
 
-- Unique types get a new identity, so their hashes and those of their
-  dependents differ from the originals.
-- A definition with several names is exported under one of them.
+* **Unique types need their name as ID:** `unique[demo.T] type demo.T`. The
+  export prints it that way, so a type created without it has a different hash
+  when loaded back, and the test fails. `update` keeps the ID a type already has:
+  delete the type and add it again.
+  Save new types on their own first: an `update` that also changes definitions
+  with dependents gives the new types in it random IDs.
+* A definition with several names is exported under one of them.
 
 ### `unison_ucm`
 

@@ -1,4 +1,10 @@
-{{
+unique[suswa.remote.Cache] type suswa.remote.Cache
+  = { config : remote.Config, dir : Text }
+
+unique[suswa.remote.Config] type suswa.remote.Config
+  = { baseUrl : Text, token : Text }
+
+suswa.remote.Cache.doc = {{
 A local object cache over the Worker, in a directory:
 
 * `objects/<aa>/<rest of the hex id>` holds an object's
@@ -13,10 +19,8 @@ A local object cache over the Worker, in a directory:
 
 Open one with `Cache.open`; run computations through it with `runCached`.
 }}
-type suswa.remote.Cache
-  = { config : remote.Config, dir : Text }
 
-{{
+suswa.remote.Config.doc = {{
 Where the Worker is and how to authenticate: `baseUrl` has no trailing slash
 (for example `https://agentmem.example.workers.dev`), and `token` is the
 Worker's `SUSWA_TOKEN`, sent as `Authorization: Bearer <token>` on every
@@ -31,8 +35,6 @@ bootstrap script without any quoting. The base library has {getEnv} to read
 variables but nothing to set them, and a started process (`IO.Process.start`)
 cannot be given an environment, which is why a file is the fallback.
 }}
-type suswa.remote.Config
-  = { baseUrl : Text, token : Text }
 
 {{
 Uploads every pending object to the Worker in framed `POST /mem/objects`
