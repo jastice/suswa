@@ -4159,6 +4159,98 @@ suswa.local.e2e.web launcher webDir state =
     printLine "OK"
 
 {{
+The page and the service agree: the answers of a real service, with a scripted
+model, pass the checks that the page makes before it shows them. Arguments: the
+service, Node, the compiled `web/wire_test.ts` and the page's script. Bazel
+names Node by its path in the execution root, where `external/` holds what the
+runfiles have beside this repository.
+}}
+suswa.local.e2e.wire : '{IO, Exception} ()
+suswa.local.e2e.wire =
+  do
+    match getArgs() with
+      [service, node, checker, app] ->
+        use Text ++
+        runfile =
+          if startsWith "external/" node then "../" ++ Text.drop 9 node
+          else node
+        testing.withDir
+          (dir -> wireAt (absolute service) runfile checker app dir)
+      args ->
+        raiseGeneric ("unknown arguments: " Text.++ Text.join " " args) ()
+
+{{
+{wire} in the scratch directory `dir`.
+}}
+suswa.local.e2e.wireAt :
+  Text -> Text -> Text -> Text -> Text ->{IO, Exception} ()
+suswa.local.e2e.wireAt launcher node checker app dir =
+  use Boolean not
+  use List isEmpty
+  use Service say
+  use Text ++
+  use e2e chatPath
+  use json at items
+  use testing check
+  down = IO.ref false
+  url = e2e.fixed down
+  s =
+    Service.new
+      launcher
+      (dir ++ "/state")
+      [ ("SUSWA_MODEL", "scripted")
+      , ("SUSWA_MODEL_KEY", "k")
+      , ("SUSWA_IMAGES", "yes")
+      , ("SUSWA_MODEL_URL", url)
+      ]
+  keep name text =
+    path = dir ++ "/" ++ name
+    writeFile (FilePath path) (Text.toUtf8 text)
+    path
+  answer path = Tuple.at2 (Service.get s path)
+  field name body = at [name] (Json.fromText body)
+  during s do
+    Service.start s
+    added = Service.send s "/images" (png (255, 0, 0) 8) "image/png" []
+    check (Resp.status added === 201) "an image was refused"
+    check (say s "hello") "refused"
+    Service.until s 30 "the reply" do
+      not (waiting s)
+        && not (isEmpty (items (field "turns" (answer chatPath))))
+    closed = answer chatPath
+    lastTurn = match List.last (items (field "turns" closed)) with
+      Some t -> str (at ["turnId"] t)
+      None   -> raiseGeneric "no closed turn" ()
+    prompt = answer (chatPath ++ "/prompts/" ++ lastTurn)
+    Ref.write down true
+    check (say s "again") "refused"
+    Service.await s 10 "the open turn" do
+      match field "turn" (answer chatPath) with
+        Null -> None
+        _    -> Some()
+    open = answer chatPath
+    check
+      (not (isEmpty (items (field "waiting" open)))
+        && field "turn" open !== Null)
+      ("no open turn to check: " ++ open)
+    (code, said) =
+      testing.capture
+        []
+        [ node
+        , checker
+        , app
+        , "isChat"
+        , keep "closed.json" closed
+        , "isChat"
+        , keep "open.json" open
+        , "isPrompt"
+        , keep "prompt.json" prompt
+        , "isAddedImage"
+        , keep "image.json" (Resp.text added)
+        ]
+    check (code === 0) said
+
+{{
 Text cut into words, each with the space after it.
 }}
 suswa.local.e2e.words : Text -> [Text]
