@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load(
@@ -5,6 +6,7 @@ load(
     "unison_binary",
     "unison_codebase",
     "unison_codegen_freshness_test",
+    "unison_database",
     "unison_generated_sources",
     "unison_namespace",
     "unison_test",
@@ -48,6 +50,13 @@ sh_binary(
 )
 
 sh_binary(
+    name = "import_usync_tool",
+    srcs = ["tools/import_usync.sh"],
+    data = ["tools/common.sh"],
+    visibility = ["//visibility:private"],
+)
+
+sh_binary(
     name = "run_tests_tool",
     srcs = ["tools/run_tests.sh"],
     data = ["tools/common.sh"],
@@ -70,6 +79,7 @@ sh_test(
         "tools/compile_usync.sh",
         "tools/export_namespace.sh",
         "tools/freshness_test.sh",
+        "tools/import_usync.sh",
         "tools/run_tests.sh",
         "tools/slice_usync.sh",
     ],
@@ -116,6 +126,18 @@ unison_binary(
     target_compatible_with = _FAKE_ONLY,
     codebase = ":smoke_codebase",
     main = "Server.main",
+)
+
+unison_database(
+    name = "smoke_database",
+    target_compatible_with = _FAKE_ONLY,
+    codebase = ":smoke_codebase",
+)
+
+build_test(
+    name = "smoke_database_test",
+    target_compatible_with = _FAKE_ONLY,
+    targets = [":smoke_database"],
 )
 
 unison_test(

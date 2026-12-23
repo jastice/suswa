@@ -17,6 +17,7 @@ Implemented:
 - `unison_slice`
 - `unison_binary`
 - `unison_test`
+- `unison_database` (a project branch as a codebase file, for programs that compile Unison code; a `unison_binary` finds its UCM in `UNISON_UCM`)
 - `unison_generated_sources`
 - `unison_codegen_freshness_test`
 - `unison_export` and the `unison_source` macro

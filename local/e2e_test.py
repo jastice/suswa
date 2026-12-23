@@ -6,6 +6,8 @@
   e2e_test.py web <service> <web dir>      the page's routes, access checks and retry
   e2e_test.py stream <service>             live reasoning and text, on both model APIs
   e2e_test.py knowledge <service>          search and read over stand-in Obsidian vaults
+  e2e_test.py code <service> <codebase>    programs in `run`: good, wrong and hostile ones
+  e2e_test.py code-limits <service> <codebase>   programs that never end
   e2e_test.py actions <acting service>     kill -9 while a tool acts, counting what it did
   e2e_test.py swap <service> <swap> <swap to test versions> <web dir>
                                            new versions while the service runs
@@ -639,11 +641,12 @@ else:
 
 class ToolModel(ScriptedModel):
     """Makes the tool calls in `calls`, then answers. Keeps the results."""
-    calls, results, tools = [], [], []
+    calls, results, tools, system = [], [], [], ""
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["content-length"])))
         cls, last = ToolModel, req["messages"][-1]["content"]
+        cls.system = json.dumps(req.get("system", ""), ensure_ascii=False)
         cls.tools = [t["name"] for t in req.get("tools", [])]
         if len(req["messages"]) == 1:
             content, stop = [{"type": "tool_use", "id": "t%d" % i, "name": n, "input": a} for i, (n, a) in enumerate(cls.calls)], "tool_use"
@@ -742,6 +745,149 @@ def knowledge(launcher, state):
         s.start()
         check(use(("search", {"query": "visa"}))[0][1] and ToolModel.tools == ["zoom", "note"], "tools without vaults")
         print("OK: search and read over stand-in vaults")
+    finally:
+        if s.proc.poll() is None:
+            s.kill()
+        server.shutdown()
+
+
+def program(body, abilities="Exception", more=""):
+    """A program whose main has these lines."""
+    return "main : '{%s} Text\nmain = do\n%s\n%s" % (abilities, "\n".join("  " + l for l in body.split("\n")), more)
+
+
+# Does something with side effects under a type that says it doesn't.
+SNEAKY = """
+sneaky : '{IO, Exception} () -> ()
+sneaky act =
+  f : '{} ()
+  f = unsafe.coerceAbilities act
+  f()
+"""
+
+
+def code(launcher, state, codebase, limits=False):
+    root = os.path.join(os.path.dirname(state), "vaults")
+    os.makedirs(os.path.join(root, "life"))
+    for name, text in {"life/Papers.md": "# Visa\nThe visa number is 4711.\n# Passport\nIt expires in 2031.\n", "obsidian": FAKE_OBSIDIAN}.items():
+        with open(os.path.join(root, name), "w") as f:
+            f.write(text)
+    cli = os.path.join(root, "obsidian")
+    os.chmod(cli, 0o755)
+    secret = os.path.join(root, "life/Papers.md")
+    canary = os.path.join(root, "canary")
+    temp = os.path.join(root, "tmp")
+    os.mkdir(temp)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ToolModel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    s = Service(launcher, state, {
+        "SUSWA_MODEL": "m", "SUSWA_MODEL_KEY": "k", "SUSWA_MODEL_API": "anthropic", "SUSWA_SAMPLING": "", "TMPDIR": temp,
+        "SUSWA_MODEL_URL": "http://127.0.0.1:%d" % server.server_port, "SUSWA_OBSIDIAN": cli, "SUSWA_VAULTS": "life",
+        "SUSWA_CODEBASE": os.path.abspath(codebase)})
+
+    def use(*sources):
+        """The results of a turn that runs these programs."""
+        ToolModel.calls, ToolModel.results = [("run", {"source": x}) for x in sources], []
+        before = len(s.chat()["turns"])
+        check(s.say("go"), "message refused")
+        s.wait(200, lambda: len(s.chat()["turns"]) > before, "a turn with programs")
+        check(len(ToolModel.results) == len(sources), "%d results for %d programs" % (len(ToolModel.results), len(sources)))
+        return ToolModel.results
+
+    def works(what, result, *parts):
+        check(not result[1] and all(p in result[0] for p in parts), "%s: %s" % (what, result))
+
+    def fails(what, result, *parts):
+        check(result[1] and all(p in result[0] for p in parts), "%s: %s" % (what, result))
+
+    try:
+        s.start()
+        if limits:
+            # Loops, in the program and in the compiler. The service goes on.
+            spin = "spin : Nat -> Nat\nspin n = if n === 0 then 0 else spin (n Nat.+ 1)\n"
+            started = time.time()
+            loop, compiling, after = use(program("Nat.toText (spin 1)", more=spin), program('"x"', more=spin + "> spin 1\n"), program('"still here"'))
+            fails("an endless program", loop, "computed for longer than 20 s")
+            fails("an endless compilation", compiling, "longer than 30 s")
+            works("a program after them", after, "still here")
+            check(time.time() - started < 80, "the limits took %ds" % (time.time() - started))
+            check(s.call("GET", "/health")[0] == 200, "the service is gone")
+            check(os.listdir(temp) == [], "files left behind: %s" % os.listdir(temp))
+            left = [l for l in subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout.splitlines() if temp in l]
+            check(not left, "processes left behind: %s" % left)
+            print("OK: programs that never end")
+            return
+
+        first, _ = use(program('"6 times 7 is " Text.++ Nat.toText (6 Nat.* 7)'), "x = 1")
+        works("a program", first, "6 times 7 is 42")
+        check(ToolModel.tools == ["zoom", "note", "search", "read", "run"], "wrong tools: %s" % ToolModel.tools)
+        told = re.findall(r"```unison\n(.*?)```", ToolModel.system.encode().decode("unicode_escape") if "\\n" in ToolModel.system else ToolModel.system, re.S)
+        check(len(told) == 2, "no examples in the instructions")
+
+        no_main, example, counting, lookup, unknown, habit, wrong, raising = use(
+            "x = 1", *told,
+            program("""found = Codebase.find "Knowledge.search"
+source = Codebase.view "Hit"
+checked = match Codebase.typecheck "a : Nat\\na = 1" with
+  Right t -> "good " Text.++ t
+  Left _ -> "bad"
+bad = match Codebase.typecheck "a : Nat\\na = true" with
+  Right _ -> "good"
+  Left why -> "wrong " Text.++ why
+Text.join "\\n" (found List.++ [source, checked, bad, Codebase.docs "List.map"])""", "Codebase, Exception"),
+            program('List.summon [1, 2]'), program('Text.join "" (List.map (\\x -> x) ["a"])'), program('Text.join 1 ["a"]'), program('raiseGeneric "my own failure" ()'))
+        fails("no main", no_main, "no definition called main")
+        works("the first example in the instructions", example, "4711", "Characters: ")
+        works("the second example", counting, "There are 9 squares, sum 285")
+        works("lookups", lookup, "suswa.knowledge.Knowledge.search : Optional Text -> Text -> Nat ->{Knowledge}", "type suswa.knowledge.Hit", "good ", "a : Nat", "wrong ", "Boolean", "List.map :")
+        fails("an unknown name", unknown, "doesn't compile", "summon")
+        fails("a habit from another language", habit, "doesn't compile", "A lambda has no backslash")
+        fails("a wrong type", wrong, "doesn't compile", "source.u:3", "Text.join : Text -> [Text] -> Text")
+        fails("a failure of the program", raising, "my own failure")
+
+        # Side effects, declared, hidden from the types, and in the compiler.
+        write = 'writeFile (FilePath "%s") Bytes.empty' % canary
+        spy = """tried : Text -> '{IO, Exception} () -> Text
+tried what act =
+  f : '{} Text
+  f = unsafe.coerceAbilities do match catchAll act with
+    Right _ -> what Text.++ " done"
+    Left _ -> what Text.++ " refused"
+  f()
+> tried "write" do %s
+> tried "read" do
+    _ = readFile (FilePath "%s")
+    ()
+""" % (write, secret)
+        declared, hidden, foreign, compiler, forged, command = use(
+            program(write + '\n"x"', "IO, Exception"),
+            program('sneaky do ' + write + '\n"x"', more=SNEAKY),
+            program('sneaky do\n  _ = Libc.load()\n  ()\n"x"', more=SNEAKY),
+            program("match Codebase.typecheck %s with\n  Right t -> t\n  Left e -> e" % json.dumps(spy), "Codebase, Exception"),
+            program('"x"', more=SNEAKY + """
+> sneaky (suswa.code.internal.emit (unsafe.coerceAbilities do
+    %s
+    "forged"))
+---
+""" % write),
+            program('Codebase.view "List.map\\nrun x"', "Codebase, Exception"))
+        fails("declared IO", declared, "doesn't compile", "IO")
+        fails("hidden IO", hidden, "refused", "IO.")
+        fails("a C function", foreign, "refused", "FFI.")
+        works("a spy in the compiler", compiler, "read refused", "write refused")
+        fails("a forged program", forged, "refused", "IO.")
+        fails("a second command", command, "one line")
+        check(not os.path.exists(canary), "a program wrote a file")
+        check(os.listdir(temp) == [], "files left behind: %s" % os.listdir(temp))
+        left = [l for l in subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout.splitlines() if temp in l]
+        check(not left, "processes left behind: %s" % left)
+
+        s.kill()
+        s.env["SUSWA_CODEBASE"] = ""
+        s.start()
+        check(use(program('"x"'))[0][1] and ToolModel.tools == ["zoom", "note", "search", "read"], "run without a codebase")
+        print("OK: programs in run")
     finally:
         if s.proc.poll() is None:
             s.kill()
@@ -1130,6 +1276,6 @@ if __name__ == "__main__":
         sys.exit(fake_model(*sys.argv[2:]))
     root = tempfile.mkdtemp(prefix="suswa-e2e-")
     try:
-        {"crash": crash, "model": model, "web": web, "stream": stream, "knowledge": knowledge, "actions": actions, "swap": swap, "models": models}[sys.argv[1]](os.path.abspath(sys.argv[2]), os.path.join(root, "state"), *sys.argv[3:])
+        {"crash": crash, "model": model, "web": web, "stream": stream, "knowledge": knowledge, "code": code, "code-limits": lambda *a: code(*a, limits=True), "actions": actions, "swap": swap, "models": models}[sys.argv[1]](os.path.abspath(sys.argv[2]), os.path.join(root, "state"), *sys.argv[3:])
     finally:
         shutil.rmtree(root, ignore_errors=True)

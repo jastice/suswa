@@ -1,4 +1,4 @@
-load("//rules_unison:defs.bzl", "unison_codebase", "unison_mcp", "unison_ucm")
+load("//rules_unison:defs.bzl", "unison_codebase", "unison_database", "unison_mcp", "unison_ucm")
 
 # The Unison codebase (SQLite, the source of truth) with the UCM project `suswa`.
 
@@ -17,6 +17,12 @@ unison_codebase(
     db = _DB,
     srcs = _WAL,
     project = "suswa",
+)
+
+# What the agent's programs are compiled against (CONTRACT-4L.md, "Code").
+unison_database(
+    name = "snapshot",
+    codebase = ":suswa",
 )
 
 # UCM MCP server for agents: `bazel run //codebase:mcp` (see .mcp.json).

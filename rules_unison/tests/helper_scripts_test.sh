@@ -81,6 +81,14 @@ BINARY="${WORK}/server.uc"
 assert_log_contains 'switch /rules_unison_build'
 assert_log_contains "compile Server.main ${WORK}/server"
 
+DATABASE="${WORK}/server.sqlite3"
+"${REPO_ROOT}/rules_unison/tools/import_usync.sh" \
+  --ucm "${FAKE_UCM}" \
+  --slice "${SLICE}" \
+  --out "${DATABASE}"
+[[ -s "${DATABASE}" ]]
+assert_log_contains "sync.from-file ${SLICE} /main"
+
 GENERATED="${WORK}/generated.u"
 printf 'lib.api.gen.Foo = 1\n' > "${GENERATED}"
 "${REPO_ROOT}/rules_unison/tools/freshness_test.sh" \

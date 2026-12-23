@@ -107,6 +107,8 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_TURN_TIMEOUT_SECONDS` | 1800 | limit for one attempt at a turn |
 | `SUSWA_VAULTS` | none | names of the Obsidian vaults the agent may search and read, comma-separated, the default one first. Without it there are no knowledge tools |
 | `SUSWA_OBSIDIAN` | `/usr/local/bin/obsidian` | Obsidian's command line program |
+| `SUSWA_CODEBASE` | none | the codebase that the agent's programs are compiled against, a `unison.sqlite3`. `run.sh` and `swap.sh` set it to this build's. Without it, or if it's empty, there is no `run` tool |
+| `UNISON_UCM` | set by the launcher | the UCM that runs the process. It also compiles the programs |
 
 ## The model
 
@@ -208,7 +210,7 @@ longest result, and the tool's effect.
 - **`Reads`** changes nothing. `search` and `read` do that. `note` counts as
   such too, because it only writes to the agent's own memory.
 - **`Acts`** changes something, so a call isn't repeated when its turn is started
-  again. The service has no such tool yet, only `append` in the test service.
+  again. The service has no such tool yet (`run` can't change anything), only `append` in the test service.
 
 What is recorded, in `relay/chats/<chat>/actions/<turn ID>/<number>.json`:
 `{tool, input, startedAt, endedAt, result}`. The file is on disk before the tool
@@ -258,6 +260,56 @@ tools; documents are named `vault:folder/Note.md`:
   path whose real location, with symbolic links followed, is outside the vault
   or in such a folder. Search leaves these out too.
 - The program exits with 0 after an error. The handler goes by the output.
+
+## Code
+
+`run` is the agent's default way to do work: it takes the source of a Unison
+program, compiles it, runs its `main` and returns the text (`suswa.code`). The
+system prompt has a short guide to the language, the abilities and an example
+(`suswa.code.instructions`), and a turn gets 24 model calls instead of 12.
+
+What a program may do is the type that `main` must fit,
+`'{Knowledge, Codebase, Exception} Text`. The service answers these abilities,
+and it alone decides which there are. `Knowledge` is the one of the section
+above, with the same limits. `Codebase` looks things up in the code that the
+program is compiled against:
+
+| Operation | Result |
+|---|---|
+| `find : Text -> [Text]` | definitions by name, or by type if the query starts with `:`, at most 60 |
+| `view : Text -> Text` | the source of definitions |
+| `docs : Text -> Text` | the documentation of one |
+| `typecheck : Text -> Either Text Text` | the signatures in a source, or what is wrong with it |
+
+Three steps, each with its own protection:
+
+1. **Compiling** is a UCM session on a copy of the codebase
+   (`suswa.code.internal.script`). It can't be trusted to only compile: UCM runs
+   the watch expressions (`>`) in a source, and `unsafe.coerceAbilities` hides
+   what one of them does from the types. So it runs in macOS's sandbox, without
+   network, other programs, the keychain, files in home directories or writing
+   outside its own temporary directory, and without the service's environment.
+   After 30 s it and all it started are killed. `Codebase` uses the same
+   sessions, about a second each.
+2. **Loading** the compiled program into the service (`suswa.code.internal.load`)
+   checks that each definition has the hash of its code (`Code.validateLinks`),
+   and that nothing in it, however deep, is an operation of the runtime with side
+   effects, C calls included (`Value.validateSandboxed`). Nothing of the program
+   runs before that.
+3. **Running** happens in a thread of its own (`suswa.code.execute`). It is killed
+   after 20 s of computing, or after 200 requests. What it asks for is done in the
+   turn's thread, so nothing is cut off in the middle, and that time doesn't
+   count. `Threads.timeout` can't stop a loop.
+
+- **A program that doesn't compile** gives the model the compiler's errors and the
+  signatures of the names on the lines they are about.
+- **Not limited: memory.** A program that fills it takes the service down. The
+  turn then counts as started, so after three times it is given up.
+- **Loaded code stays** until the service restarts, a few KB for each program.
+- **After another build** without a swap, the codebase in `SUSWA_CODEBASE` can be
+  newer than the service. If the types that both use differ, a program is refused.
+- **Only on macOS.** Without `sandbox-exec` the session doesn't start, and `run`
+  fails.
 
 ## HTTP
 
@@ -343,6 +395,11 @@ one memory for everything.
 - `bazel test //:local_stream_test`: live reasoning and text on
   both APIs, and the images the model gets, with a scripted model whose stream is cut at awkward places, breaks
   off, and goes on in a second try.
+- `bazel test //:local_code_test`: programs in `run`, with the real UCM: the
+  example of the instructions, lookups, errors, and attempts to get out of the
+  types, the compiler's sandbox and the check at loading. macOS only.
+- `bazel test //:local_code_limits_test`: endless loops in a program and in the
+  compiler. macOS only.
 - `bazel test //:local_knowledge_test`: `search` and `read` with a
   scripted model and a stand-in for Obsidian's program: ranking, a vault that
   opens slowly, refused paths, page limits, and that nothing else is called.

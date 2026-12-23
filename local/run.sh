@@ -14,6 +14,7 @@ export RUNFILES_DIR="${RUNFILES_DIR:-$(dirname "$PWD")}" # where the service's l
 . "$here/local/settings.sh"
 load_settings "$model_env"
 model_server "$@"
+codebase
 if [[ -z "${SUSWA_MODEL_KEY:-}" ]]; then
   SUSWA_MODEL_KEY="$(python3 -I -c 'import json, os
 print(json.load(open(os.path.expanduser("~/.omlx/settings.json")))["auth"]["api_key"] or "none")')"

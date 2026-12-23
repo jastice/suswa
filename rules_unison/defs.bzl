@@ -340,7 +340,9 @@ def _binary_impl(ctx):
     ctx.actions.write(launcher, """#!/usr/bin/env bash
 set -euo pipefail
 %s
-exec "$(rlocation %s)" run.compiled "$(rlocation %s)" "$@"
+# So that the program can compile code for its own runtime.
+export UNISON_UCM="$(rlocation %s)"
+exec "${UNISON_UCM}" run.compiled "$(rlocation %s)" "$@"
 """ % (
         _rlocation_function(),
         _shell_quote(_ucm_runfile_key(ctx)),
@@ -392,6 +394,37 @@ unison_binary = rule(
     },
     toolchains = [_UNISON_TOOLCHAIN_TYPE],
     doc = "Compiles a Unison main term from a `.usync` slice to `.uc` bytecode plus a launcher.",
+)
+
+def _database_impl(ctx):
+    codebase = ctx.attr.codebase[UnisonCodebaseInfo]
+    out = ctx.actions.declare_file(ctx.label.name + ".sqlite3")
+    ctx.actions.run(
+        executable = ctx.attr._import_usync_tool[DefaultInfo].files_to_run,
+        arguments = ["--ucm", _ucm_command(ctx), "--slice", codebase.slice.path, "--out", out.path],
+        inputs = [codebase.slice],
+        outputs = [out],
+        tools = _ucm_runfiles(ctx),
+        mnemonic = "UnisonDatabase",
+        progress_message = "Importing Unison codebase %{output}",
+    )
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
+
+unison_database = rule(
+    implementation = _database_impl,
+    attrs = {
+        "codebase": attr.label(
+            mandatory = True,
+            providers = [UnisonCodebaseInfo],
+        ),
+        "_import_usync_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:import_usync_tool"),
+            executable = True,
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = "A codebase with one project branch as `scratch/main`, for programs that compile Unison code. UCM needs a writable copy.",
 )
 
 def _test_impl(ctx):

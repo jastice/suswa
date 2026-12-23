@@ -12,6 +12,7 @@ swap="$PWD/$1"
 load_settings "$PWD/$2"
 shift 2
 model_server "$@"
+codebase
 export SUSWA_STATE="${SUSWA_STATE:-$HOME/.local/state/suswa}"
 export SUSWA_WEB="${SUSWA_WEB:-$here/web}"
 export SUSWA_MODEL_KEY=none # the running service has its own, and it's no part of a version

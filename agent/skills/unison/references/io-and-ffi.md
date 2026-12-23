@@ -72,6 +72,9 @@ them as `{IO, Exception}` functions without the suffix.
   work had finished. Check deadlines between steps instead, and use
   `Threads.sleep` in loops: a forked loop on `sleepMicroseconds` makes
   `Threads.run` hang.
+- `IO.concurrent.kill` on a thread from `IO.concurrent.fork` does stop one that
+  computes, at once, also in a loop that does nothing else (measured: interpreter,
+  `run.compiled`; not with the JIT).
 - Cancelling a thread skips the release step of `Exception.bracket`. If release
   must happen, give the bracket its own `Threads.run` inside, or keep its body
   in plain IO and tell it to stop.
@@ -98,6 +101,11 @@ in compiled programs (`suswa.local.swap`).
 - Use `Code.serialize 3`. Version 4 crashes on code that matches a record or
   reads `r@x` ("record pattern matching not supported in V4 codec", UCM 2.0.2).
 - Skip builtins (links starting with `##`): some can't be serialized.
+- Code from someone else: `Code.validateLinks` (hashes), then `Code.cache_`, then
+  `Value.validateSandboxed []` before `Value.load`. The last also finds effects
+  hidden with `unsafe.coerceAbilities`, and C calls. The types don't.
+- A `>` watch can do IO the same way, so typechecking a file isn't safe either
+  (`suswa.code.internal.script` puts UCM in a sandbox).
 - `Value.load` doesn't check types. Compare `typeLink`/`termLink` hashes first.
 
 ## What They Lack

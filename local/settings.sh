@@ -25,3 +25,9 @@ model_server() {
   SUSWA_MODEL_SERVER="$(printf '%s\n' "$@")"
   SUSWA_MODEL_STAMP="$(for f in "$@"; do if [[ -f "$f" ]]; then stat -L -f '%z %m' "$f"; fi; done | tr '\n' ' ')"
 }
+
+# codebase: what the agent's programs are compiled against. An empty
+# SUSWA_CODEBASE in service.env turns running code off.
+codebase() {
+  export SUSWA_CODEBASE="${SUSWA_CODEBASE-$PWD/codebase/snapshot.sqlite3}"
+}
