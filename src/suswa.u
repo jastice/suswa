@@ -13565,12 +13565,13 @@ suswa.local.ModelServer.rest slot mine =
       MVar.put slot (Either.fold (_ -> None) Function.id r)
 
 {{
-The shell script that runs a model server. Its arguments: the directory, the
-log, the seconds it may take to stop, and the command. The server gets a
-process group of its own, and none of the files and sockets that this process
-has open: with the service's port, it would keep it from a restarted service.
-When the script's input ends, the server and every process it started are
-stopped, also if the script itself has been killed.
+The bash script that runs a model server (`sh` can be dash, which can't close
+descriptors above 9). Its arguments: the directory, the log, the seconds it may
+take to stop, and the command. The server gets a process group of its own, and
+none of the files and sockets that this process has open: with the service's
+port, it would keep it from a restarted service. When the script's input ends,
+the server and every process it started are stopped, also if the script itself
+has been killed.
 }}
 suswa.local.ModelServer.script : Text
 suswa.local.ModelServer.script =
@@ -13616,7 +13617,7 @@ suswa.local.ModelServer.start log m =
     ["-c", script, "model-server", ModelServer.dir m, log, toText (grace m)]
       List.++ command m
       List.++ ["--port", toText port]
-  (input, out, err, p) = Process.start "/bin/sh" args
+  (input, out, err, p) = Process.start "/bin/bash" args
   use Text ++
   close out
   close err
