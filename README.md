@@ -2,6 +2,8 @@
 
 <img src="docs/logo.svg" alt="The suswa logo: Mount Suswa's two calderas from above" width="300">
 
+<img src="docs/GVP-11476.jpg" alt="Mount Suswa from above, in false color: the dark inner caldera inside the older, wider one" width="100%">
+
 An agent with a memory that doesn't forget, written in
 [Unison](https://www.unison-lang.org/). Conversations are kept as a
 content-addressed tree of one-line summaries stored as git objects. The agent sees
@@ -90,3 +92,9 @@ The project was called agentmem; some deployment names still are.
 
 [Apache 2.0](LICENSE). Libraries stored in the codebase keep their own terms:
 [THIRD_PARTY.md](THIRD_PARTY.md).
+
+The photo of Mount Suswa
+([GVP-11476](https://volcano.si.edu/gallery/photos/GVP-11476.jpg), Global
+Volcanism Program) is © Smithsonian Institution, used as fair use under its
+[terms of use](https://www.si.edu/termsofuse). The Apache license does not cover
+it.
