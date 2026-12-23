@@ -45,8 +45,8 @@ export function buildWebhookBody(base: Base, all: InMessage[], limit: number): W
 
   // Shorten newest first, as little as needed, down to MIN_PREVIEW characters.
   for (let i = list.length - 1; i >= 0 && size(body()) > limit; i--) {
-    const orig = (list[i] as { from: string; text: string }).text;
-    if (orig.length <= MIN_PREVIEW) continue;
+    const orig = list[i]?.text;
+    if (orig === undefined || orig.length <= MIN_PREVIEW) continue;
     const at = (n: number): void => {
       list = list.map((m, j) => (j === i ? { from: m.from, text: shorten(orig, n) } : m));
     };
@@ -67,12 +67,13 @@ export function buildWebhookBody(base: Base, all: InMessage[], limit: number): W
   while (list.length > 1 && size(body()) > limit) list = list.slice(1);
 
   // One message left: cut it below MIN_PREVIEW if even that does not fit.
-  if (size(body()) > limit && list.length === 1) {
-    const orig = (msgs[msgs.length - 1] as { from: string; text: string }).text;
+  const newest = msgs.at(-1);
+  if (newest !== undefined && size(body()) > limit && list.length === 1) {
+    const { from, text: orig } = newest;
     let lo = 1;
     let hi = Math.min(MIN_PREVIEW, orig.length);
     const at = (n: number): void => {
-      list = [{ from: (list[0] as { from: string }).from, text: shorten(orig, n) }];
+      list = [{ from, text: shorten(orig, n) }];
     };
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);

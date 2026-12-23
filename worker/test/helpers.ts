@@ -1,19 +1,53 @@
 import { env, exports } from "cloudflare:workers";
 import { vi } from "vitest";
-import type { Env } from "../src/env";
+import { arrayOf, isBoolean, isNumber, isString, nullOr, shape, type Check } from "../src/check";
+import type { WebhookBody } from "../src/preview";
+import type { InMessage } from "../src/types";
 
 export const TOKEN = "test-token";
 export const TG_SECRET = "tg-secret";
 export const GROK_URL = "https://grok.test/hook";
 
-export const appEnv = env as unknown as Env;
+export const appEnv = env;
+
+const isInMessage = shape<InMessage>({
+  updateId: isNumber,
+  messageId: isNumber,
+  from: isString,
+  date: isNumber,
+  text: isString,
+});
+
+/** The body of `GET /chat/<id>/turn`. */
+export const isTurnView = shape<{ turnId: string; messages: InMessage[] }>({
+  turnId: isString,
+  messages: arrayOf(isInMessage),
+});
+
+const isWebhookBody = shape<WebhookBody>({
+  turnId: isString,
+  chat: isNumber,
+  head: nullOr(isString),
+  attempt: isNumber,
+  truncated: isBoolean,
+  messages: arrayOf(shape<{ from: string; text: string }>({ from: isString, text: isString })),
+});
+
+const isSendMessage = shape<{ chat_id: number; text: string }>({ chat_id: isNumber, text: isString });
+
+/** The response body, failing the test if it isn't what `check` expects. */
+export async function readAs<T>(res: Response, check: Check<T>): Promise<T> {
+  const v: unknown = await res.json();
+  if (!check(v)) throw new Error(`unexpected body: ${JSON.stringify(v)}`);
+  return v;
+}
 
 export const authHeaders = { authorization: `Bearer ${TOKEN}` };
 
 export function call(path: string, init: RequestInit = {}, auth = true): Promise<Response> {
   const headers = new Headers(init.headers);
   if (auth && !headers.has("authorization")) headers.set("authorization", `Bearer ${TOKEN}`);
-  return (exports as unknown as { default: { fetch(r: Request): Promise<Response> } }).default.fetch(
+  return exports.default.fetch(
     new Request(`https://worker.test${path}`, { ...init, headers }),
   );
 }
@@ -84,7 +118,7 @@ export async function putBlob(content: string): Promise<string> {
 export interface FetchCall {
   url: string;
   init: RequestInit;
-  json: any;
+  json: unknown;
 }
 
 /**
@@ -94,10 +128,10 @@ export interface FetchCall {
  */
 export function mockFetch(opts: { grokStatus?: () => number; telegramStatus?: () => number; grokGate?: Promise<void>; telegramGate?: Promise<void> } = {}) {
   const calls: FetchCall[] = [];
-  const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input: any, init?: any) => {
+  const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const rawBody = init?.body;
-    let parsed: any = undefined;
+    let parsed: unknown;
     try {
       parsed = typeof rawBody === "string" ? JSON.parse(rawBody) : undefined;
     } catch {
@@ -115,10 +149,17 @@ export function mockFetch(opts: { grokStatus?: () => number; telegramStatus?: ()
     }
     throw new Error(`unexpected outbound fetch: ${url}`);
   });
+  const checked = <T>(wanted: (url: string) => boolean, check: Check<T>) =>
+    calls
+      .filter((c) => wanted(c.url))
+      .map((c) => {
+        if (!check(c.json)) throw new Error(`unexpected request body to ${c.url}: ${JSON.stringify(c.json)}`);
+        return { ...c, json: c.json };
+      });
   return {
     calls,
     spy,
-    grok: () => calls.filter((c) => c.url === GROK_URL),
-    telegram: () => calls.filter((c) => c.url.startsWith("https://api.telegram.org/")),
+    grok: () => checked((url) => url === GROK_URL, isWebhookBody),
+    telegram: () => checked((url) => url.startsWith("https://api.telegram.org/"), isSendMessage),
   };
 }

@@ -137,11 +137,12 @@ export class ChatRoom extends DurableObject<Env> {
     try {
       if (body.reply !== null && body.reply !== "") {
         const chat = await st.get<string>("chat");
-        const parts = splitReply(body.reply);
+        if (chat === undefined) throw new Error("turn open without a chat");
         const sentKey = `sent:${turnId}`;
         const already = (await st.get<number>(sentKey)) ?? 0;
-        for (let i = already; i < parts.length; i++) {
-          if (!(await this.sendTelegram(chat as string, parts[i] as string))) {
+        for (const [i, part] of splitReply(body.reply).entries()) {
+          if (i < already) continue;
+          if (!(await this.sendTelegram(chat, part))) {
             return { closed: false, error: "telegram send failed" };
           }
           await st.put(sentKey, i + 1);
@@ -169,7 +170,7 @@ export class ChatRoom extends DurableObject<Env> {
    * with the same messages up to MAX_ATTEMPTS. A close that is still sending
    * its reply to Telegram postpones the alarm instead.
    */
-  async alarm(): Promise<void> {
+  override async alarm(): Promise<void> {
     const st = this.ctx.storage;
     const turn = await st.get<TurnRec>("turn");
     if (turn === undefined) return;

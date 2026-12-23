@@ -22,11 +22,12 @@ const routes: [string, string, string?][] = [
 describe("bearer auth", () => {
   for (const [method, path, body] of routes) {
     it(`${method} ${path.split("?")[0]} rejects missing and wrong tokens`, async () => {
-      expect((await call(path, { method, body }, false)).status).toBe(401);
-      expect((await call(path, { method, body, headers: { authorization: "Bearer nope" } })).status).toBe(401);
-      expect((await call(path, { method, body, headers: { authorization: TOKEN } })).status).toBe(401);
-      expect((await call(path, { method, body, headers: { authorization: `Basic ${TOKEN}` } })).status).toBe(401);
-      expect((await call(path, { method, body, headers: { authorization: `Bearer ${TOKEN}x` } })).status).toBe(401);
+      const init: RequestInit = body === undefined ? { method } : { method, body };
+      expect((await call(path, init, false)).status).toBe(401);
+      expect((await call(path, { ...init, headers: { authorization: "Bearer nope" } })).status).toBe(401);
+      expect((await call(path, { ...init, headers: { authorization: TOKEN } })).status).toBe(401);
+      expect((await call(path, { ...init, headers: { authorization: `Basic ${TOKEN}` } })).status).toBe(401);
+      expect((await call(path, { ...init, headers: { authorization: `Bearer ${TOKEN}x` } })).status).toBe(401);
     });
   }
 

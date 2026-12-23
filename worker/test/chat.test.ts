@@ -1,7 +1,7 @@
 import { reset, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { allowMessage } from "../src/filter";
-import { appEnv, call, mockFetch, postJson, TG_SECRET } from "./helpers";
+import { appEnv, call, isTurnView, mockFetch, postJson, readAs, TG_SECRET } from "./helpers";
 
 vi.mock("../src/filter", () => ({ allowMessage: vi.fn(async () => true) }));
 
@@ -63,7 +63,7 @@ describe("telegram intake", () => {
     await waitGrok(1);
     await settle();
     expect(m.grok()).toHaveLength(1);
-    const t = (await (await turn(100)).json()) as { messages: unknown[] };
+    const t = await readAs(await turn(100), isTurnView);
     expect(t.messages).toHaveLength(1);
   });
 
@@ -98,7 +98,7 @@ describe("telegram intake", () => {
     // the next message is allowed and opens a turn containing only itself
     expect((await tg(textUpdate(2, 102, "fine"))).status).toBe(200);
     await waitGrok(1);
-    expect(m.grok()[0]!.json.messages.map((x: { text: string }) => x.text)).toEqual(["fine"]);
+    expect(m.grok()[0]!.json.messages.map((x) => x.text)).toEqual(["fine"]);
   });
 });
 
@@ -113,7 +113,7 @@ describe("turns", () => {
     expect(headers.get("content-type")).toBe("application/json");
     const body = call0!.json;
     expect(Object.keys(body)).toEqual(["turnId", "chat", "head", "attempt", "truncated", "messages"]);
-    expect(Object.keys(body.messages[0])).toEqual(["from", "text"]);
+    expect(Object.keys(body.messages[0]!)).toEqual(["from", "text"]);
     expect(body).toEqual({
       turnId: expect.any(String),
       chat: 42,
@@ -136,11 +136,11 @@ describe("turns", () => {
     await waitGrok(1);
     await tg(textUpdate(2, 43, "b", { from: { id: 8, username: "bob" } }));
     await tg(textUpdate(3, 43, "c", { from: { id: 9 } }));
-    const { turnId } = (await (await turn(43)).json()) as { turnId: string };
+    const { turnId } = await readAs(await turn(43), isTurnView);
     await close(43, turnId, { reply: null, view: "v", head: HEAD });
     await waitGrok(2);
-    expect(m.grok()[1]!.json.messages.map((x: { from: string }) => x.from)).toEqual(["@bob", "9"]);
-    expect(m.grok()[0]!.json.messages[0].from).toBe("Grace");
+    expect(m.grok()[1]!.json.messages.map((x) => x.from)).toEqual(["@bob", "9"]);
+    expect(m.grok()[0]!.json.messages[0]!.from).toBe("Grace");
   });
 
   it("holds a second message in the inbox while a turn is open", async () => {
@@ -149,7 +149,7 @@ describe("turns", () => {
     expect((await tg(textUpdate(2, 44, "second"))).status).toBe(200);
     await settle();
     expect(m.grok()).toHaveLength(1);
-    const t = (await (await turn(44)).json()) as { messages: { text: string }[] };
+    const t = await readAs(await turn(44), isTurnView);
     expect(t.messages.map((x) => x.text)).toEqual(["first"]);
   });
 
@@ -183,7 +183,7 @@ describe("turns", () => {
       messages: [{ from: "Ada Lovelace", text: "second" }],
     });
     expect(JSON.stringify(next)).not.toContain("the view text");
-    expect(((await (await turn(45)).json()) as { turnId: string }).turnId).toBe(next.turnId);
+    expect((await readAs(await turn(45), isTurnView)).turnId).toBe(next.turnId);
   });
 
   it("closes with no next turn when the inbox is empty, and with a null reply sends nothing", async () => {
@@ -197,7 +197,7 @@ describe("turns", () => {
     // the head is remembered for the next turn
     await tg(textUpdate(2, 46, "again"));
     await waitGrok(2);
-    expect(m.grok()[1]!.json.memory).toBeUndefined();
+    expect(m.grok()[1]!.json).not.toHaveProperty("memory");
     expect(m.grok()[1]!.json.head).toBe(HEAD);
   });
 
@@ -248,7 +248,7 @@ describe("turns", () => {
     expect(m.grok()[0]!.json.chat).toBe(chat);
     const t = await turn(chat);
     expect(t.status).toBe(200);
-    const { turnId } = (await t.json()) as { turnId: string };
+    const { turnId } = await readAs(t, isTurnView);
     const r = await close(chat, turnId, { reply: "hello group", view: "v", head: HEAD });
     expect(await r.json()).toEqual({ closed: true, nextTurn: false });
     expect(m.telegram()[0]!.json).toEqual({ chat_id: chat, text: "hello group" });
@@ -279,7 +279,7 @@ describe("turns", () => {
     await waitGrok(1);
     await vi.waitFor(() => expect(errors.mock.calls.some((c) => String(c[0]).includes("webhook_failed"))).toBe(true));
     // the message is not stranded: the turn is still open
-    const t1 = (await (await turn(51)).json()) as { turnId: string; messages: unknown[] };
+    const t1 = await readAs(await turn(51), isTurnView);
     expect(t1.turnId).toBe(m.grok()[0]!.json.turnId);
 
     status = 200;
@@ -289,7 +289,7 @@ describe("turns", () => {
     expect(body.attempt).toBe(2);
     expect(body.turnId).not.toBe(t1.turnId);
     expect(body.messages).toEqual(m.grok()[0]!.json.messages);
-    expect(((await (await turn(51)).json()) as { turnId: string }).turnId).toBe(body.turnId);
+    expect((await readAs(await turn(51), isTurnView)).turnId).toBe(body.turnId);
     // and it can be answered
     const r = await close(51, body.turnId, { reply: "answer", view: "v", head: HEAD });
     expect(await r.json()).toEqual({ closed: true, nextTurn: false });
@@ -321,7 +321,7 @@ describe("turns", () => {
     await tg(textUpdate(2, 52, "second"));
     await waitGrok(1);
     expect(m.grok()[0]!.json.attempt).toBe(1);
-    expect(m.grok()[0]!.json.messages.map((x: { text: string }) => x.text)).toEqual(["first", "second"]);
+    expect(m.grok()[0]!.json.messages.map((x) => x.text)).toEqual(["first", "second"]);
   });
 
   it("treats a thrown webhook POST like a failed one", async () => {
@@ -348,7 +348,7 @@ describe("turns", () => {
     // the alarm fires mid-send: it must neither clear the turn nor start attempt 2
     expect(await runDurableObjectAlarm(stubFor(55))).toBe(true);
     expect(m.grok()).toHaveLength(1);
-    expect(((await (await turn(55)).json()) as { turnId: string }).turnId).toBe(turnId);
+    expect((await readAs(await turn(55), isTurnView)).turnId).toBe(turnId);
 
     release();
     expect(await (await closing).json()).toEqual({ closed: true, nextTurn: false });
@@ -381,14 +381,15 @@ describe("webhook preview", () => {
     const long = "word ".repeat(4000);
     await tg(textUpdate(1, 70, long));
     await waitGrok(1);
-    const raw = m.grok()[0]!.init.body as string;
+    const raw = m.grok()[0]!.init.body;
+    if (typeof raw !== "string") throw new Error("the webhook body is not text");
     expect(raw.length).toBeLessThanOrEqual(3500);
     const body = m.grok()[0]!.json;
     expect(body.truncated).toBe(true);
     expect(body.messages).toHaveLength(1);
-    expect(body.messages[0].text.endsWith("…")).toBe(true);
-    expect(long.startsWith(body.messages[0].text.slice(0, -1))).toBe(true);
-    const t = (await (await turn(70)).json()) as { messages: { text: string }[] };
+    expect(body.messages[0]!.text.endsWith("…")).toBe(true);
+    expect(long.startsWith(body.messages[0]!.text.slice(0, -1))).toBe(true);
+    const t = await readAs(await turn(70), isTurnView);
     expect(t.messages[0]!.text).toBe(long);
   });
 });
@@ -406,7 +407,7 @@ describe("timeouts", () => {
     expect(second.attempt).toBe(2);
     expect(second.turnId).not.toBe(first.turnId);
     expect(second.messages).toEqual(first.messages);
-    expect(((await (await turn(60)).json()) as { turnId: string }).turnId).toBe(second.turnId);
+    expect((await readAs(await turn(60), isTurnView)).turnId).toBe(second.turnId);
 
     // the dead turn id can no longer be closed
     expect(await (await close(60, first.turnId, { reply: "late", view: "v", head: HEAD })).json()).toEqual({
@@ -427,7 +428,7 @@ describe("timeouts", () => {
     await waitGrok(4);
     const third = m.grok()[3]!.json;
     expect(third.attempt).toBe(1);
-    expect(third.messages.map((x: { text: string }) => x.text)).toEqual(["stuck", "ping"]);
+    expect(third.messages.map((x) => x.text)).toEqual(["stuck", "ping"]);
   });
 
   it("has no alarm left after a turn closes", async () => {

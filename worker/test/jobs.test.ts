@@ -1,9 +1,10 @@
 import { createMessageBatch, getQueueResult, createExecutionContext, reset } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import type { Env } from "../src/env";
+import { arrayOf, isUnknown, shape } from "../src/check";
+import type { AiInput, Env } from "../src/env";
 import type { JobMessage } from "../src/types";
-import { appEnv, postJson, sha256, TOKEN } from "./helpers";
+import { appEnv, postJson, readAs, sha256, TOKEN } from "./helpers";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -22,7 +23,7 @@ async function spec(n: number, over: Partial<{ model: string; compactor: string;
 }
 
 /** The Worker with a recording queue producer and a scripted AI binding. */
-function harness(run: (model: string, input: any) => unknown = async () => ({ response: "summary" })) {
+function harness(run: (model: string, input: AiInput) => Promise<unknown> = async () => ({ response: "summary" })) {
   const sent: JobMessage[][] = [];
   const AI = { run: vi.fn(run) };
   const JOBS = {
@@ -31,7 +32,7 @@ function harness(run: (model: string, input: any) => unknown = async () => ({ re
       sent.push(msgs.map((m) => m.body));
     }),
   };
-  const env = { ...appEnv, AI, JOBS } as unknown as Env;
+  const env: Env = { ...appEnv, AI, JOBS };
   const ctx = createExecutionContext();
   const post = (path: string, body: unknown) =>
     worker.fetch(
@@ -55,8 +56,10 @@ function harness(run: (model: string, input: any) => unknown = async () => ({ re
   return { sent, AI, JOBS, post, consume };
 }
 
+const isResults = shape<{ results: unknown[] }>({ results: arrayOf(isUnknown) });
+
 const status = async (post: ReturnType<typeof harness>["post"], keys: string[]) =>
-  ((await (await post("/jobs/status", { keys })).json()) as { results: any[] }).results;
+  (await readAs(await post("/jobs/status", { keys }), isResults)).results;
 
 describe("POST /jobs", () => {
   it("queues new jobs and records them pending", async () => {
@@ -144,7 +147,7 @@ describe("queue consumer", () => {
     // finished jobs are not run again
     await h.consume({ key: j.key });
     expect(h.AI.run).toHaveBeenCalledTimes(1);
-    const rec = (await (await appEnv.MEM.get(`jobs/${j.key}`))!.json()) as any;
+    const rec: unknown = await (await appEnv.MEM.get(`jobs/${j.key}`))!.json();
     expect(rec).toEqual({ status: "done", text: "A fine summary.", model: MODEL, finishedAt: expect.any(Number) });
   });
 
@@ -236,8 +239,8 @@ describe("queue consumer", () => {
 describe("POST /jobs/status", () => {
   it("answers in order, including unknown keys and mixed states", async () => {
     const h = harness(async (_m, input) => {
-      if (input.messages[1].content.includes("prompt 2")) throw new Error("bad input");
-      return { response: `ok ${input.messages[1].content}` };
+      if (input.messages[1]!.content.includes("prompt 2")) throw new Error("bad input");
+      return { response: `ok ${input.messages[1]!.content}` };
     });
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const [a, b, c] = [await spec(1), await spec(2), await spec(3)];

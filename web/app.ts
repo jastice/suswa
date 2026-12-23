@@ -12,9 +12,9 @@
 "use strict";
 
 // What the service sends (CONTRACT-4L.md).
-interface Message { messageId: string; text: string; date: number }
-interface Turn { turnId: string; closedAt: number; messages: Message[]; reasoning?: string; reply?: string }
-interface OpenTurn { size: number; elapsed: number; attempts: number; reasoning?: string; text?: string }
+interface Message { messageId: number; text: string; date: number }
+interface Turn { turnId: string; closedAt: number; messages: Message[]; reasoning: string | null; reply: string | null }
+interface OpenTurn { size: number; elapsed: number; attempts: number; reasoning: string; text: string }
 interface Chat { turns: Turn[]; waiting: Message[]; turn: OpenTurn | null; problem: string | null }
 
 // What the model was given for a turn: its last request, which repeats the ones before.
@@ -37,6 +37,49 @@ interface Shot { name: string }
 // The nodes and text of the open turn, as last shown.
 interface Writing { thoughts: HTMLDetailsElement; reply: HTMLDivElement | null; reasoning: string; text: string }
 
+// ---- Checking what comes from outside ----
+
+type Check<T> = (v: unknown) => v is T;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isUnknown = (_v: unknown): _v is unknown => true;
+const isString = (v: unknown): v is string => typeof v === "string";
+const isNumber = (v: unknown): v is number => typeof v === "number";
+const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
+const literal = <T extends string>(expected: T): Check<T> => (v): v is T => v === expected;
+const nullOr = <T>(check: Check<T>): Check<T | null> => (v): v is T | null => v === null || check(v);
+const arrayOf = <T>(check: Check<T>): Check<T[]> => (v): v is T[] => Array.isArray(v) && v.every((x) => check(x));
+// An object with at least these fields. The compiler holds the checks to the fields of `T`.
+function shape<T extends object>(fields: { [K in keyof T]-?: Check<T[K]> }): Check<T> {
+  return (v): v is T => {
+    if (!isRecord(v)) return false;
+    for (const k in fields) if (!fields[k](v[k])) return false;
+    return true;
+  };
+}
+
+const isMessage = shape<Message>({ messageId: isNumber, text: isString, date: isNumber });
+const isTurn = shape<Turn>({ turnId: isString, closedAt: isNumber, messages: arrayOf(isMessage), reasoning: nullOr(isString), reply: nullOr(isString) });
+const isOpenTurn = shape<OpenTurn>({ size: isNumber, elapsed: isNumber, attempts: isNumber, reasoning: isString, text: isString });
+const isChat = shape<Chat>({ turns: arrayOf(isTurn), waiting: arrayOf(isMessage), turn: nullOr(isOpenTurn), problem: nullOr(isString) });
+
+const isTextBlock = shape<Extract<Block, { type: "text" }>>({ type: literal("text"), text: isString });
+const isCall = shape<Extract<Block, { type: "call" }>>({ type: literal("call"), tool: isString, input: isString });
+const isResult = shape<Extract<Block, { type: "result" }>>({ type: literal("result"), text: isString, error: isBoolean });
+const isImage = shape<Extract<Block, { type: "image" }>>({ type: literal("image"), kind: isString });
+const isOpaque = shape<Extract<Block, { type: "opaque" }>>({ type: literal("opaque"), json: isUnknown });
+const isBlock = (v: unknown): v is Block => isTextBlock(v) || isCall(v) || isResult(v) || isImage(v) || isOpaque(v);
+const isRole = (v: unknown): v is "user" | "assistant" => v === "user" || v === "assistant";
+const isPrompt = shape<Prompt>({
+  at: isNumber, model: isString, system: isString,
+  tools: arrayOf(shape<Prompt["tools"][number]>({ name: isString, description: isString, schema: isUnknown })),
+  messages: arrayOf(shape<Prompt["messages"][number]>({ role: isRole, blocks: arrayOf(isBlock) })),
+  images: arrayOf(isString),
+});
+const isAddedImage = shape<{ image: string }>({ image: isString });
+const isOutgoing = (v: unknown): v is Outgoing =>
+  isRecord(v) && isString(v.key) && isString(v.text) && (v.sent === undefined || isBoolean(v.sent)) && (v.error === undefined || isString(v.error));
+
 class ServiceError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
@@ -45,16 +88,22 @@ class ServiceError extends Error {
 // Requests go to the same version, so this page keeps working when a newer one is loaded.
 const BASE = document.currentScript instanceof HTMLScriptElement ? new URL(".", document.currentScript.src).pathname : "/";
 const CHAT = BASE + "chats/1"; // one chat, one memory
-function $<T extends HTMLElement = HTMLElement>(id: string, type?: new () => T): T {
+function $(id: string): HTMLElement;
+function $<T extends HTMLElement>(id: string, type: new () => T): T;
+function $(id: string, type: new () => HTMLElement = HTMLElement): HTMLElement {
   const e = document.getElementById(id);
-  if (!(e instanceof (type ?? HTMLElement))) throw new Error("the page has no element " + id);
-  return e as T;
+  if (!(e instanceof type)) throw new Error("the page has no element " + id);
+  return e;
 }
 const scroller = $("scroll"), input = $("text", HTMLTextAreaElement);
 
 const store = {
-  // What is stored was put there by `set`, so it is taken to have that type.
-  get<T>(k: string, otherwise: T): T { try { return (JSON.parse(localStorage.getItem(k) ?? "null") as T | null) ?? otherwise; } catch { return otherwise; } },
+  get<T>(k: string, check: Check<T>, otherwise: T): T {
+    try {
+      const v: unknown = JSON.parse(localStorage.getItem(k) ?? "null");
+      return check(v) ? v : otherwise;
+    } catch { return otherwise; }
+  },
   set(k: string, v: unknown): void { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode: only this page keeps it */ } },
 };
 
@@ -62,7 +111,7 @@ let turns: Turn[] = []; // closed turns shown so far, oldest first
 let live: Omit<Chat, "turns"> = { waiting: [], turn: null, problem: null };
 let liveAt = 0;        // when `live` was fetched, for the elapsed time
 let loaded = false, online = true, refused = "";
-let outbox = store.get<Outgoing[]>("suswa.outbox", []);
+let outbox = store.get("suswa.outbox", arrayOf(isOutgoing), []);
 let retrying = false;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -99,8 +148,8 @@ const writeMessage = (words: string, images: readonly string[]): string => [word
 
 // ---- Talking to the service ----
 
-// The answer is taken to be what the contract says for the path.
-async function call<T>(path: string, body?: Blob | object): Promise<T> {
+// `check` says what the answer to this path has to look like.
+async function call<T>(path: string, check: Check<T>, body?: Blob | object): Promise<T> {
   const file = body instanceof Blob;
   const init: RequestInit = {
     method: body ? "POST" : "GET",
@@ -114,8 +163,9 @@ async function call<T>(path: string, body?: Blob | object): Promise<T> {
   const r = await fetch(path, init);
   let data: unknown = {};
   try { data = await r.json(); } catch { /* not from the service */ }
-  if (!r.ok) throw new ServiceError((data as { error?: string } | null)?.error ?? "status " + r.status, r.status);
-  return data as T;
+  if (!r.ok) throw new ServiceError(isRecord(data) && isString(data.error) ? data.error : "status " + r.status, r.status);
+  if (!check(data)) throw new ServiceError("the service's answer wasn't understood", r.status);
+  return data;
 }
 
 function saveOutbox(): void { store.set("suswa.outbox", outbox.filter((m) => !m.sent)); }
@@ -127,7 +177,7 @@ async function flush(): Promise<void> {
   try {
     for (let m: Outgoing | undefined; (m = outbox.find((x) => !x.sent && !x.error)); ) {
       try {
-        await call(CHAT + "/messages", { text: m.text, key: m.key });
+        await call(CHAT + "/messages", isUnknown, { text: m.text, key: m.key });
         m.sent = true;
       } catch (e) {
         if (e instanceof ServiceError && (e.status === 400 || e.status === 413 || e.status === 415)) m.error = e.message;
@@ -141,7 +191,7 @@ async function flush(): Promise<void> {
 async function fetchChat(): Promise<Turn[]> {
   const delivered = outbox.filter((m) => m.sent);
   const last = turns.at(-1)?.turnId;
-  const c = await call<Chat>(CHAT + (last ? "/after/" + encodeURIComponent(last) : ""));
+  const c = await call(CHAT + (last ? "/after/" + encodeURIComponent(last) : ""), isChat);
   // More new turns than one answer holds: start over, so there is no gap.
   if (last && c.turns.length >= 50) { turns = []; $("turns").replaceChildren(); return fetchChat(); }
   live = c; liveAt = performance.now(); loaded = true;
@@ -248,8 +298,8 @@ function sortPrompt(p: Prompt, asked: readonly Message[]): [name: string, items:
       case "result": return (b.error ? "Error: " : "Result: ") + b.text;
       case "image": return "(picture)";
       case "opaque": {
-        const j = b.json as { thinking?: unknown; text?: unknown } | null;
-        const said = j?.thinking ?? j?.text;
+        const j = isRecord(b.json) ? b.json : {};
+        const said = j.thinking ?? j.text;
         return typeof said === "string" ? "Reasoning: " + said : JSON.stringify(b.json);
       }
     }
@@ -272,7 +322,7 @@ async function showContext(t: Turn): Promise<void> {
   contextBox.showModal();
   let nodes: HTMLElement[];
   try {
-    const p = await call<Prompt>(CHAT + "/prompts/" + encodeURIComponent(t.turnId));
+    const p = await call(CHAT + "/prompts/" + encodeURIComponent(t.turnId), isPrompt);
     nodes = [el("p", "quiet", p.model + ", " + dayText(p.at) + " " + timeText(p.at))];
     for (const [name, items] of sortPrompt(p, t.messages)) {
       if (!items.length) continue;
@@ -438,7 +488,7 @@ function problemNode(): HTMLDivElement {
   b.onclick = async () => {
     if (retrying) return;
     retrying = true;
-    try { await call(CHAT + "/retry", {}); } catch { online = false; }
+    try { await call(CHAT + "/retry", isUnknown, {}); } catch { online = false; }
     retrying = false;
     round();
   };
@@ -465,7 +515,7 @@ function draft(): void {
 // The images of the message being written: {name}, with no name until the
 // service has it. The model gets the newest 8 of the chat, so no message has more.
 const MOST = 8, EDGE = 1540;
-let shots: Shot[] = store.get<string[]>("suswa.shots", []).map((name) => ({ name }));
+let shots: Shot[] = store.get("suswa.shots", arrayOf(isString), []).map((name) => ({ name }));
 let sendAfter = false; // send was pressed while an image was on its way
 const note = (t: string): void => { $("note").textContent = t; };
 
@@ -516,7 +566,7 @@ async function addImages(files: readonly File[]): Promise<void> {
   await Promise.all(images.slice(0, MOST - shots.length).map(async (file) => {
     const s = { name: "" };
     shots.push(s); showShots();
-    try { s.name = (await call<{ image: string }>(BASE + "images", await redraw(file))).image; }
+    try { s.name = (await call(BASE + "images", isAddedImage, await redraw(file))).image; }
     catch (e) {
       shots = shots.filter((x) => x !== s);
       sendAfter = false;
@@ -584,7 +634,7 @@ addEventListener("drop", (e) => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) round(); });
 addEventListener("online", () => round());
 
-input.value = store.get("suswa.draft", "");
+input.value = store.get("suswa.draft", isString, "");
 showShots();
 draft();
 if (!matchMedia("(pointer: coarse)").matches) input.focus();

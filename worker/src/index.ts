@@ -1,11 +1,12 @@
 import { ChatRoom } from "./chatroom";
+import { isNumber, isSafeInteger, isString } from "./check";
 import type { CloseBody } from "./chatroom";
 import type { Env } from "./env";
 import { allowMessage } from "./filter";
 import { handleJobs, handleQueue } from "./jobs";
 import { handleMem } from "./mem";
 import { RefStore } from "./refstore";
-import type { InMessage, JobMessage, TelegramUpdate } from "./types";
+import type { InMessage, JobMessage, TelegramMessage, TelegramUpdate, TelegramUser } from "./types";
 import { bad, HttpError, isObject, json, readJson, safeEqual } from "./util";
 
 export { ChatRoom, RefStore };
@@ -18,7 +19,45 @@ async function authorized(req: Request, env: Env): Promise<boolean> {
   return safeEqual(h.slice("Bearer ".length), secret);
 }
 
-function displayName(u: NonNullable<TelegramUpdate["message"]>["from"]): string | null {
+function parseUser(v: unknown): TelegramUser | undefined {
+  if (!isObject(v)) return undefined;
+  const { id, first_name, last_name, username, ...rest } = v;
+  if (!isSafeInteger(id)) return undefined;
+  return {
+    ...rest,
+    id,
+    ...(isString(first_name) ? { first_name } : {}),
+    ...(isString(last_name) ? { last_name } : {}),
+    ...(isString(username) ? { username } : {}),
+  };
+}
+
+type TextUpdate = TelegramUpdate & { message: TelegramMessage & { text: string } };
+
+/** The update, if it carries a text message. A bad date or sender doesn't drop it. */
+function textUpdate(u: Record<string, unknown>): TextUpdate | null {
+  const { update_id, message } = u;
+  if (!isSafeInteger(update_id) || update_id < 0 || !isObject(message)) return null;
+  const { message_id, from, chat, date, text, ...rest } = message;
+  if (!isString(text) || !isSafeInteger(message_id) || !isObject(chat)) return null;
+  const { id } = chat;
+  if (!isSafeInteger(id)) return null;
+  const sender = parseUser(from);
+  return {
+    ...u,
+    update_id,
+    message: {
+      ...rest,
+      message_id,
+      chat: { ...chat, id },
+      date: isNumber(date) && Number.isFinite(date) ? date : 0,
+      text,
+      ...(sender === undefined ? {} : { from: sender }),
+    },
+  };
+}
+
+function displayName(u: TelegramUser | undefined): string | null {
   if (!u) return null;
   const name = [u.first_name, u.last_name].filter((s): s is string => !!s).join(" ").trim();
   if (name) return name;
@@ -26,18 +65,15 @@ function displayName(u: NonNullable<TelegramUpdate["message"]>["from"]): string 
   return String(u.id);
 }
 
-function toInMessage(update: TelegramUpdate): { chatId: string; msg: InMessage } | null {
+function toInMessage(update: TextUpdate): { chatId: string; msg: InMessage } {
   const m = update.message;
-  if (!m || typeof m.text !== "string" || !isObject(m.chat)) return null;
-  if (!Number.isSafeInteger(update.update_id) || update.update_id < 0) return null;
-  if (!Number.isSafeInteger(m.chat.id) || !Number.isSafeInteger(m.message_id)) return null;
   return {
     chatId: String(m.chat.id),
     msg: {
       updateId: update.update_id,
       messageId: m.message_id,
       from: displayName(m.from) ?? String(m.chat.id),
-      date: Number.isFinite(m.date) ? m.date : 0,
+      date: m.date,
       text: m.text,
     },
   };
@@ -59,10 +95,11 @@ async function handleTelegram(req: Request, env: Env, ctx: ExecutionContext): Pr
   if (!env.TELEGRAM_WEBHOOK_SECRET || !(await safeEqual(given, env.TELEGRAM_WEBHOOK_SECRET))) {
     return json(401, { error: "unauthorized" });
   }
-  const update = (await readJson(req)) as TelegramUpdate;
-  if (!isObject(update)) throw bad("expected an update object");
+  const body = await readJson(req);
+  if (!isObject(body)) throw bad("expected an update object");
+  const update = textUpdate(body);
+  if (update === null) return json(200, { ok: true, dropped: "not a text message" });
   const parsed = toInMessage(update);
-  if (parsed === null) return json(200, { ok: true, dropped: "not a text message" });
   if (!(await allowMessage(env, update))) return json(200, { ok: true, dropped: "filtered" });
   const stub = chatStub(env, parsed.chatId);
   const r = await stub.ingest(parsed.chatId, parsed.msg);
@@ -72,14 +109,14 @@ async function handleTelegram(req: Request, env: Env, ctx: ExecutionContext): Pr
 }
 
 async function handleChat(req: Request, env: Env, url: URL, ctx: ExecutionContext): Promise<Response | null> {
-  let m = /^\/chat\/(-?\d+)\/turn$/.exec(url.pathname);
-  if (m) {
+  const polled = /^\/chat\/(-?\d+)\/turn$/.exec(url.pathname)?.[1];
+  if (polled !== undefined) {
     if (req.method !== "GET") return json(405, { error: "method not allowed" });
-    const t = await chatStub(env, m[1] as string).getTurn();
+    const t = await chatStub(env, polled).getTurn();
     return t === null ? json(404, { error: "no open turn" }) : json(200, t);
   }
-  m = /^\/chat\/(-?\d+)\/turns\/([^/]+)\/close$/.exec(url.pathname);
-  if (m) {
+  const [, chatId, turnId] = /^\/chat\/(-?\d+)\/turns\/([^/]+)\/close$/.exec(url.pathname) ?? [];
+  if (chatId !== undefined && turnId !== undefined) {
     if (req.method !== "POST") return json(405, { error: "method not allowed" });
     const body = await readJson(req);
     if (!isObject(body)) throw bad("expected an object");
@@ -88,8 +125,8 @@ async function handleChat(req: Request, env: Env, url: URL, ctx: ExecutionContex
     if (typeof body.view !== "string") throw bad("view must be a string");
     if (typeof body.head !== "string") throw bad("head must be a string");
     const close: CloseBody = { reply, view: body.view, head: body.head };
-    const stub = chatStub(env, m[1] as string);
-    const r = await stub.close(decodeURIComponent(m[2] as string), close);
+    const stub = chatStub(env, chatId);
+    const r = await stub.close(decodeURIComponent(turnId), close);
     if (r.error) return json(502, { closed: false, error: r.error });
     if (r.deliver) ctx.waitUntil(logAsync("deliver", stub.deliver(r.deliver)));
     return json(200, r.closed ? { closed: true, nextTurn: r.nextTurn === true } : { closed: false });

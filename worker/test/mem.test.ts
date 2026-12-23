@@ -1,6 +1,7 @@
 import { reset } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
-import { blob, call, frames, postJson, putBlob, readFrames, sha1 } from "./helpers";
+import { isString, shape } from "../src/check";
+import { blob, call, frames, postJson, putBlob, readAs, readFrames, sha1 } from "./helpers";
 
 afterEach(() => reset());
 
@@ -36,7 +37,8 @@ describe("objects", () => {
   });
 
   it("round-trips a framed batch, with a missing record as 0xFFFFFFFF", async () => {
-    const objs = [blob("a"), blob("bb"), blob("ccc")];
+    const [first, second, third] = [blob("a"), blob("bb"), blob("ccc")] as const;
+    const objs = [first, second, third];
     const ids = await Promise.all(objs.map(sha1));
     const put = await call("/mem/objects", { method: "POST", body: frames(objs) });
     expect(put.status).toBe(200);
@@ -49,12 +51,12 @@ describe("objects", () => {
     // wire check of the missing record: 4 bytes of 0xFF, nothing after it
     const recs = readFrames(raw);
     expect(recs).toHaveLength(3);
-    expect(recs[0]).toEqual(objs[2]);
+    expect(recs[0]).toEqual(third);
     expect(recs[1]).toBeNull();
-    expect(recs[2]).toEqual(objs[0]);
-    const firstLen = 4 + (objs[2] as Uint8Array).length;
+    expect(recs[2]).toEqual(first);
+    const firstLen = 4 + third.length;
     expect([...raw.slice(firstLen, firstLen + 4)]).toEqual([255, 255, 255, 255]);
-    expect(raw.length).toBe(firstLen + 4 + 4 + (objs[0] as Uint8Array).length);
+    expect(raw.length).toBe(firstLen + 4 + 4 + first.length);
   });
 
   it("accepts an empty batch", async () => {
@@ -158,13 +160,14 @@ describe("refs", () => {
     const base = await putBlob("base");
     await cas("refs/race", null, base);
     for (let round = 0; round < 5; round++) {
-      const cur = (await (await call("/mem/ref?name=refs/race")).json()) as { id: string };
+      const cur = await readAs(await call("/mem/ref?name=refs/race"), shape<{ id: string }>({ id: isString }));
       const x = await putBlob(`x${round}`);
       const y = await putBlob(`y${round}`);
       const results = await Promise.all([cas("refs/race", cur.id, x), cas("refs/race", cur.id, y)]);
       const statuses = results.map((r) => r.status).sort();
       expect(statuses).toEqual([200, 409]);
-      const loser = results.find((r) => r.status === 409) as Response;
+      const loser = results.find((r) => r.status === 409);
+      if (loser === undefined) throw new Error("no CAS lost");
       const winnerId = results[0]!.status === 200 ? x : y;
       expect(await loser.json()).toEqual({ ok: false, current: winnerId });
       expect(await (await call("/mem/ref?name=refs/race")).json()).toEqual({ id: winnerId });
@@ -200,8 +203,10 @@ describe("refs", () => {
     expect(notes).toEqual({ refs: { "refs/notes/summaries/c1": a } });
     const none = await (await call("/mem/refs?prefix=refs/zzz/")).json();
     expect(none).toEqual({ refs: {} });
-    const all = (await (await call("/mem/refs?prefix=refs/")).json()) as { refs: Record<string, string> };
-    expect(Object.keys(all.refs)).toHaveLength(3);
+    const all: unknown = await (await call("/mem/refs?prefix=refs/")).json();
+    expect(all).toEqual({
+      refs: { "refs/agents/one": a, "refs/agents/two": b, "refs/notes/summaries/c1": a },
+    });
     expect((await call("/mem/refs?prefix=" + encodeURIComponent("refs/a b"))).status).toBe(400);
   });
 });

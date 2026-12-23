@@ -1,3 +1,4 @@
+import { arrayOf, isString } from "./check";
 import type { Env } from "./env";
 import { RefStore } from "./refstore";
 import {
@@ -76,9 +77,9 @@ export async function handleMem(req: Request, env: Env, url: URL): Promise<Respo
   const path = url.pathname;
   const method = req.method;
 
-  const m = /^\/mem\/object\/([^/]+)$/.exec(path);
-  if (m) {
-    const id = decodeURIComponent(m[1] as string);
+  const segment = /^\/mem\/object\/([^/]+)$/.exec(path)?.[1];
+  if (segment !== undefined) {
+    const id = decodeURIComponent(segment);
     if (method === "GET") {
       checkId(id);
       const o = await env.MEM.get(`objects/${id}`);
@@ -108,14 +109,12 @@ export async function handleMem(req: Request, env: Env, url: URL): Promise<Respo
     if (method !== "POST") return json(405, { error: "method not allowed" });
     const body = await readJson(req);
     if (!isObject(body) || !Array.isArray(body.ids)) throw bad("expected {\"ids\":[...]}");
-    const ids = body.ids as unknown[];
+    const ids: unknown[] = body.ids;
     if (ids.length > MAX_BATCH_GET) throw bad(`at most ${MAX_BATCH_GET} ids`);
-    for (const id of ids) {
-      if (typeof id !== "string") throw bad("ids must be strings");
-      checkId(id);
-    }
+    if (!arrayOf(isString)(ids)) throw bad("ids must be strings");
+    ids.forEach(checkId);
     const records = await Promise.all(
-      (ids as string[]).map(async (id) => {
+      ids.map(async (id) => {
         const o = await env.MEM.get(`objects/${id}`);
         return o === null ? null : new Uint8Array(await o.arrayBuffer());
       }),
@@ -151,7 +150,7 @@ export async function handleMem(req: Request, env: Env, url: URL): Promise<Respo
       throw bad("expected must be an object id or null");
     }
     if (typeof next !== "string" || !ID_RE.test(next)) throw bad("new must be an object id");
-    const r = await refs(env).cas(name, expected as string | null, next);
+    const r = await refs(env).cas(name, expected, next);
     if (r.ok) return json(200, { ok: true });
     if (r.status === 409) return json(409, { ok: false, current: r.current });
     return json(422, { ok: false, missing: r.missing });

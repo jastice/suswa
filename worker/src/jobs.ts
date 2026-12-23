@@ -1,3 +1,4 @@
+import { arrayOf, isNumber, isString, literal, shape } from "./check";
 import type { Env } from "./env";
 import type { JobMessage, JobRecord, JobSpec } from "./types";
 import { bad, intVar, isObject, json, KEY_RE, readJson, sha256Hex, utf8 } from "./util";
@@ -43,10 +44,35 @@ async function parseSpec(v: unknown, models: string[]): Promise<JobSpec> {
   return { key, compactor, model, system, prompt };
 }
 
+const isPending = shape<Extract<JobRecord, { status: "pending" }>>({
+  status: literal("pending"),
+  queuedAt: isNumber,
+  model: isString,
+  system: isString,
+  prompt: isString,
+});
+const isDone = shape<Extract<JobRecord, { status: "done" }>>({
+  status: literal("done"),
+  text: isString,
+  model: isString,
+  finishedAt: isNumber,
+});
+const isFailed = shape<Extract<JobRecord, { status: "failed" }>>({
+  status: literal("failed"),
+  error: isString,
+  finishedAt: isNumber,
+});
+
+async function parseRecord(key: string, o: R2ObjectBody): Promise<JobRecord> {
+  const v: unknown = await o.json();
+  if (isPending(v) || isDone(v) || isFailed(v)) return v;
+  throw new Error(`corrupt job record: ${key}`);
+}
+
 async function readRecord(env: Env, key: string): Promise<JobRecord | null> {
   const o = await env.MEM.get(`jobs/${key}`);
   if (o === null) return null;
-  return (await o.json()) as JobRecord;
+  return parseRecord(key, o);
 }
 
 export async function handleJobs(req: Request, env: Env, url: URL): Promise<Response | null> {
@@ -57,7 +83,8 @@ export async function handleJobs(req: Request, env: Env, url: URL): Promise<Resp
     const models = allowedModels(env);
     const specs: JobSpec[] = [];
     const seen = new Set<string>();
-    for (const j of body.jobs as unknown[]) {
+    const jobs: unknown[] = body.jobs;
+    for (const j of jobs) {
       const spec = await parseSpec(j, models);
       if (seen.has(spec.key)) continue;
       seen.add(spec.key);
@@ -83,7 +110,7 @@ export async function handleJobs(req: Request, env: Env, url: URL): Promise<Resp
       // Known key: only a failed one is re-queued (pending and done are skipped).
       const existing = await env.MEM.get(`jobs/${s.key}`);
       if (existing === null) continue;
-      if (((await existing.json()) as JobRecord).status !== "failed") continue;
+      if ((await parseRecord(s.key, existing)).status !== "failed") continue;
       const re = await env.MEM.put(`jobs/${s.key}`, JSON.stringify(rec), {
         onlyIf: { etagMatches: existing.etag },
       });
@@ -108,13 +135,13 @@ export async function handleJobs(req: Request, env: Env, url: URL): Promise<Resp
     if (req.method !== "POST") return json(405, { error: "method not allowed" });
     const body = await readJson(req);
     if (!isObject(body) || !Array.isArray(body.keys)) throw bad("expected {\"keys\":[...]}");
-    const keys = body.keys as unknown[];
+    const keys: unknown[] = body.keys;
     if (keys.length > MAX_STATUS_KEYS) throw bad(`at most ${MAX_STATUS_KEYS} keys`);
-    for (const k of keys) {
-      if (typeof k !== "string" || !KEY_RE.test(k)) throw bad("keys must be 64 lowercase hex strings");
+    if (!arrayOf(isString)(keys) || !keys.every((k) => KEY_RE.test(k))) {
+      throw bad("keys must be 64 lowercase hex strings");
     }
     const results = await Promise.all(
-      (keys as string[]).map(async (key) => {
+      keys.map(async (key) => {
         const rec = await readRecord(env, key);
         if (rec === null) return { key, status: "unknown" };
         if (rec.status === "done") return { key, status: "done", text: rec.text };
@@ -158,7 +185,7 @@ async function runJob(env: Env, key: string): Promise<void> {
     });
     return;
   }
-  const res = await (env.AI as unknown as { run(model: string, input: unknown): Promise<unknown> }).run(
+  const res = await env.AI.run(
     rec.model,
     {
       messages: [
