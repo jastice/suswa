@@ -209,6 +209,11 @@ this turn's messages in full. The design and the prompts are those of
   age of a line, in messages, divided by how many messages it covers.
 - After a summary job that succeeded, the service posts the jobs that its line made possible, so
   the tree is finished between turns.
+- The model server keeps the last few prompts it read, and summary jobs would push the
+  memory out. So after each turn and each job the service sends the next turn's request
+  as far as it is known, with one token to write. While the memory is still kept this
+  takes 0.1 to 0.3 seconds, and reading 90 KB anew takes 15 to 20. A turn that comes
+  meanwhile waits for it. If it fails, that is logged and nothing else happens.
 
 ## Images
 

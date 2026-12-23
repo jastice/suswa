@@ -8771,11 +8771,8 @@ them from the prompt cache. The handler keeps at most four breakpoints in all.
 suswa.harness.loop.internal.memoryBlocks : TurnMemory -> [Block]
 suswa.harness.loop.internal.memoryBlocks m =
   use List :+
-  use PromptBlock text
   use Text ++
-  one b =
-    if PromptBlock.cache b then CachedText (text b) else TextBlock (text b)
-  List.map one (ViewPrompt.blocks (TurnMemory.prompt m))
+  List.map viewBlock (ViewPrompt.blocks (TurnMemory.prompt m))
     :+ TextBlock (TurnMemory.missing m ++ footer m)
 
 {{
@@ -8913,12 +8910,49 @@ suswa.harness.loop.internal.schema key desc =
   schemaOf [(key, "string", desc, true)]
 
 {{
+A block of the view as a model block: a {CachedText} where the view puts a
+cache breakpoint.
+}}
+suswa.harness.loop.internal.viewBlock : PromptBlock -> Block
+suswa.harness.loop.internal.viewBlock b =
+  t = PromptBlock.text b
+  if PromptBlock.cache b then CachedText t else TextBlock t
+
+{{
 The defaults: {defaultInstructions}, 12 rounds, 8192 output tokens per call
 (adaptive thinking counts toward the cap, so 4096 was too tight).
 }}
 suswa.harness.loop.LoopConfig.default : LoopConfig
 suswa.harness.loop.LoopConfig.default =
   LoopConfig defaultInstructions 12 8192 true
+
+{{
+The part of the next turn's first request that is known before it: the
+instructions, the tools and the memory's lines, up to the first message whose
+line isn't written yet. That part only grows at its end until lines are merged.
+So a server that keeps read prompts has read it when the turn comes, if it gets
+this request before. The answer is of no use, so it is one token long. `others`
+are the tools besides those for the memory, as the turn offers them. `None` for
+a chat without a memory.
+}}
+suswa.harness.loop.memoryRequest :
+  LoopConfig
+  -> TurnConfig
+  -> ChatId
+  -> [ToolSpec]
+  ->{MemStore, Exception} Optional model.Request
+suswa.harness.loop.memoryRequest lc tcfg chat others =
+  use Nat +
+  h = Head.load tcfg chat
+  if isNone (Head.id h) then None
+  else
+    v = buildTurnView tcfg (Head.state h) (sinceView (Head.record h)) false
+    (lines, _) =
+      splitAge ViewEntry.rendering (ViewManifest.entries (manifest v))
+    known =
+      List.take (List.size lines + 1) (ViewPrompt.blocks (TurnView.prompt v))
+    msg = model.Message.Message model.Role.User (List.map viewBlock known)
+    Some (Request (LoopConfig.instructions lc) [msg] (toolSpecs lc others) 1)
 
 {{
 Run one turn of a chat: `begin` the Worker's open turn, then call the model
@@ -13920,6 +13954,31 @@ suswa.local.Service.keepPrompt sv chat tid req =
           ++ internal.oneLine 1000 (Failure.message e))
 
 {{
+Have the model read a chat's memory again, so that the next turn finds it in
+the model server's cache ({loop.memoryRequest}). A server keeps a few prompts
+only, and those of summary jobs push it out. While the memory is still in the
+cache this takes a fraction of a second. Otherwise it takes as long as it would
+have in the turn: 15 to 20 seconds for 90 KB.
+}}
+suswa.local.Service.readMemory : Service -> ChatId ->{IO, Exception} ()
+suswa.local.Service.readMemory sv chat =
+  use List ++ map
+  use tools.Tool Tool
+  s = Service.settings sv
+  sources = map (v -> Source.Source v "") (vaults (obsidian s))
+  others =
+    map (cases Tool t -> t@spec) (knowledge.tools sources)
+      ++ map (cases Tool t -> t@spec) (Service.tools sv)
+  known = 
+    GitStore.run (store sv) do
+      memoryRequest (loopConfigWith sources) (turnConfig s) chat others
+  match known with
+    None     -> ()
+    Some req ->
+      _ = Service.model sv 120000 (_ -> ()) req
+      ()
+
+{{
 Run a chat's open turn, and the turns that open after it, until none is open. A
 turn that fails is tried again after a pause; after `maxStarts` starts it is
 given up and its messages wait for the next message.
@@ -14086,6 +14145,10 @@ possible are posted ({Service.advance}), at the start and after a job that
 succeeded. A failed job waits for the next turn or success. A turn that starts
 during a job doesn't wait for it.
 
+After each turn and each job the model reads the memory of the chat that had
+the last turn again ({Service.readMemory}), so the next turn doesn't have to. A
+turn that starts meanwhile waits for that, since it needs the same reading.
+
 `rest` is called about once a second, between jobs. `ready` is called before
 the open turns are looked up. So a turn opened at any time is either told to
 that function or found.
@@ -14098,27 +14161,60 @@ suswa.local.Service.work :
   ->{IO, Exception} ()
 suswa.local.Service.work rest retired ready sv =
   use Dispatcher dispatch
+  use Failure message
+  use IO ref
+  use Inbox chats
   use Nat + >
-  use Ref write
-  d = Dispatcher.new (chat _ -> runChatUntil retired sv chat)
+  use Ref read write
+  use Text ++
+  use concurrent sleep
+  use internal oneLine
+  forgotten = ref None
+  reading = ref false
+  last = ref None
+  awaitRead _ =
+    if read reading then
+      sleep (milliseconds +50)
+      awaitRead()
+    else ()
+  runTurns chat _ =
+    awaitRead()
+    runChatUntil retired sv chat
+    write last (Some chat)
+    write forgotten (Some chat)
+  d = Dispatcher.new runTurns
   ready (dispatch d)
   List.foreach (cases (chat, t) -> dispatch d chat t) (openChats (inbox sv))
-  pause = do concurrent.sleep (seconds +1)
-  more = IO.ref true
+  pause = do sleep (seconds +1)
+  more = ref true
   written spec =
+    if isNone (read last) then write last (List.head (chats (inbox sv)))
+    else ()
+    write forgotten (read last)
     line = Service.summarize sv spec
     write more true
     line
   goOn _ =
-    if Ref.read more then
+    if read more then
       write more false
       n =
         List.foldLeft
-          (n chat -> n + Service.advance sv chat) 0 (Inbox.chats (inbox sv))
+          (n chat -> n + Service.advance sv chat) 0 (chats (inbox sv))
+      write forgotten (read last)
       n > 0
     else false
+  readAgain chat =
+    write forgotten None
+    write reading true
+    result = catchAll do if busy d === 0 then readMemory sv chat else ()
+    write reading false
+    match result with
+      Right _ -> ()
+      Left e ->
+        logLine
+          ("suswa.local: reading the memory again: "
+            ++ oneLine 1000 (message e))
   loop _ =
-    use Text ++
     idle = busy d === 0
     if retired() then
       if idle then ()
@@ -14127,18 +14223,19 @@ suswa.local.Service.work rest retired ready sv =
         loop()
     else
       _ = catchAll rest
-      job =
-        do
-          if Boolean.not idle then false
-          else if runJob (inbox sv) written then true else goOn()
-      worked =
-        match catchAll job with
-          Right b -> b
-          Left e ->
-            logLine
-              ("suswa.local: summary job: "
-                ++ internal.oneLine 1000 (Failure.message e))
-            false
+      job = do
+        if Boolean.not idle then false
+        else
+          match read forgotten with
+            Some chat ->
+              readAgain chat
+              true
+            None      -> if runJob (inbox sv) written then true else goOn()
+      worked = match catchAll job with
+        Right b -> b
+        Left e  ->
+          logLine ("suswa.local: summary job: " ++ oneLine 1000 (message e))
+          false
       if worked then () else pause()
       loop()
   loop()
