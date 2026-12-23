@@ -108,7 +108,7 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_VAULTS` | none | names of the Obsidian vaults the agent may search and read, comma-separated, the default one first. Without it there are no knowledge tools |
 | `SUSWA_OBSIDIAN` | `/usr/local/bin/obsidian` | Obsidian's command line program |
 | `SUSWA_CODEBASE` | none | the codebase that the agent's programs are compiled against, a `unison.sqlite3`. `run.sh` and `swap.sh` set it to this build's. Without it, or if it's empty, there is no `run` tool |
-| `UNISON_UCM` | set by the launcher | the UCM that runs the process. It also compiles the programs |
+| `UNISON_UCM` | set by the launcher | the UCM that Bazel pins and ships with the build. It compiles the programs. Nothing on the machine's `PATH` is used |
 
 ## The model
 
@@ -306,6 +306,8 @@ Three steps, each with its own protection:
 - **Not limited: memory.** A program that fills it takes the service down. The
   turn then counts as started, so after three times it is given up.
 - **Loaded code stays** until the service restarts, a few KB for each program.
+- **A swapped version** brings its own codebase and UCM, so `run` also works in a
+  service that was started before there was one.
 - **After another build** without a swap, the codebase in `SUSWA_CODEBASE` can be
   newer than the service. If the types that both use differ, a program is refused.
 - **Only on macOS.** Without `sandbox-exec` the session doesn't start, and `run`

@@ -37,9 +37,9 @@ type suswa.code.Limits
 
 {{
 Where suswa gets what it needs to compile Unison code: the file of a codebase
-(its `unison.sqlite3`) and the UCM program. The codebase is only copied. UCM
-must be the version that runs this process, since the compiled code is loaded
-into it.
+(its `unison.sqlite3`) and the UCM program. The codebase is only copied. Both
+come with the build: UCM is the one that Bazel pins and ships with each
+program. A version that is swapped in brings its own.
 }}
 type suswa.code.Ucm
   = Ucm {codebase: Text, program: Text}
@@ -556,9 +556,9 @@ Settings of the local service, from environment variables
   has no address and no key.
 
 * `code`: the codebase that the agent's programs are compiled against
-  (`SUSWA_CODEBASE`, its `unison.sqlite3`) and the UCM that runs this process
-  (`UNISON_UCM`, set by the program's launcher). The agent can run code only
-  with both.
+  (`SUSWA_CODEBASE`, its `unison.sqlite3`) and the UCM that comes with the
+  build (`UNISON_UCM`, set by the program's launcher). The agent can run code
+  only with both.
 
 `model` holds the key, so never print a whole `Settings`.
 }}
@@ -15015,13 +15015,7 @@ suswa.local.Settings.complete own s =
             ("its model is at "
               ++ address
               ++ ", and the service has no key for that address, so it needs a restart")
-    ucm = cases
-      Ucm u ->
-        Optional.map
-          (path -> Ucm {codebase: u@codebase, program: path})
-          (own "UNISON_UCM")
     s
-      |> Settings.code.modify (Optional.flatMap ucm)
       |> Settings.model.modify (apiKey.set key)
       |> local.Settings.stateDir.set (local.Settings.stateDir p)
       |> Settings.port.set (Settings.port p)
@@ -15160,8 +15154,6 @@ suswa.local.Settings.portable s =
     |> local.Settings.stateDir.set ""
     |> Settings.port.set 0
     |> webDir.set None
-    |> Settings.code.modify
-         (Optional.map cases Ucm u -> Ucm {codebase: u@codebase, program: ""})
 
 {{
 The variables that a version takes from the process that runs it: where it
@@ -16580,7 +16572,6 @@ suswa.local.tests.settings dir port =
 test> suswa.local.tests.settingsParse = 
   test.verify do
     use Map delete get insert
-    use Settings code
     use test ensureEqual raiseFailure
     env =
       Map.fromList
@@ -16661,24 +16652,22 @@ test> suswa.local.tests.settingsParse =
     coding =
       env |> insert "SUSWA_CODEBASE" "/c/db" |> insert "UNISON_UCM" "/bin/ucm"
     codeOf = cases
-      Right s -> code s
+      Right s -> Settings.code s
       Left e  -> raiseFailure e ()
     ucm path = Some (Ucm {codebase: "/c/db", program: path})
     labeled "running code needs a codebase and UCM" do
       ensureEqual (codeOf (parse coding)) (ucm "/bin/ucm")
       ensureEqual (codeOf (parse (delete "UNISON_UCM" coding))) None
       ensureEqual (codeOf (parse (delete "SUSWA_CODEBASE" coding))) None
-    labeled "a version takes UCM from the process that runs it" do
+    labeled "a version brings its own codebase and UCM" do
       match parse coding with
         Left e -> raiseFailure e ()
         Right s ->
-          carried = portable s
-          process m = Settings.complete (k -> get k m) carried
-          ensureEqual (code carried) (ucm "")
+          process m = Settings.complete (k -> get k m) (portable s)
+          ensureEqual (codeOf (process env)) (ucm "/bin/ucm")
           ensureEqual
             (codeOf (process (insert "UNISON_UCM" "/other/ucm" env)))
-            (ucm "/other/ucm")
-          ensureEqual (codeOf (process env)) None
+            (ucm "/bin/ucm")
 
 {{
 What the model was shown, as one text.

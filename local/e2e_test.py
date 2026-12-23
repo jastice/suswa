@@ -6,8 +6,8 @@
   e2e_test.py web <service> <web dir>      the page's routes, access checks and retry
   e2e_test.py stream <service>             live reasoning and text, on both model APIs
   e2e_test.py knowledge <service>          search and read over stand-in Obsidian vaults
-  e2e_test.py code <service> <codebase>    programs in `run`: good, wrong and hostile ones
-  e2e_test.py code-limits <service> <codebase>   programs that never end
+  e2e_test.py code <service> <codebase> <swap>  programs in `run`: good, wrong and hostile ones
+  e2e_test.py code-limits <service> <codebase> <swap>  programs that never end
   e2e_test.py actions <acting service>     kill -9 while a tool acts, counting what it did
   e2e_test.py swap <service> <swap> <swap to test versions> <web dir>
                                            new versions while the service runs
@@ -766,7 +766,7 @@ sneaky act =
 """
 
 
-def code(launcher, state, codebase, limits=False):
+def code(launcher, state, codebase, swapper, limits=False):
     root = os.path.join(os.path.dirname(state), "vaults")
     os.makedirs(os.path.join(root, "life"))
     for name, text in {"life/Papers.md": "# Visa\nThe visa number is 4711.\n# Passport\nIt expires in 2031.\n", "obsidian": FAKE_OBSIDIAN}.items():
@@ -887,6 +887,25 @@ tried what act =
         s.env["SUSWA_CODEBASE"] = ""
         s.start()
         check(use(program('"x"'))[0][1] and ToolModel.tools == ["zoom", "note", "search", "read"], "run without a codebase")
+
+        # A version brings its codebase and its UCM, also into a process whose
+        # launcher, from before there was `run`, doesn't say where UCM is.
+        s.kill()
+        old = os.path.join(root, "old_launcher")
+        with open(launcher) as f:
+            text = f.read()
+        check(text.count("export UNISON_UCM=") == 1, "the launcher doesn't say where UCM is")
+        with open(old, "w") as f:
+            f.write(text.replace("export UNISON_UCM=", "unset UNISON_UCM\nUNISON_UCM="))
+        os.chmod(old, 0o755)
+        s.env.setdefault("RUNFILES_DIR", launcher + ".runfiles")
+        s.launcher = old
+        s.start()
+        check(use(program('"x"'))[0][1] and "run" not in ToolModel.tools, "run before the swap")
+        r = subprocess.run([os.path.abspath(swapper)], env={**s.env, "SUSWA_MODEL_KEY": "none", "SUSWA_CODEBASE": os.path.abspath(codebase)},
+                           capture_output=True, text=True, timeout=60)
+        check(r.returncode == 0, "the version was refused: " + r.stdout + r.stderr)
+        works("a program after a swap", use(program('"swapped in"'))[0], "swapped in")
         print("OK: programs in run")
     finally:
         if s.proc.poll() is None:

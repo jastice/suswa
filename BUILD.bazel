@@ -164,9 +164,11 @@ py_test(
             what,
             "$(rootpath :local_service)",
             "$(rootpath //codebase:snapshot)",
+            "$(rootpath :local_swap)",
         ],
         data = [
             ":local_service",
+            ":local_swap",
             "//codebase:snapshot",
         ],
         local = True,  # A tag would also change how the shared e2e_test.py is compiled.
