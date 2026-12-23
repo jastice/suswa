@@ -181,11 +181,41 @@ adds to it, so only the last one is kept.
 - It is the loop's request, before it is turned into one of the two APIs.
   Pictures are only named, in `images`.
 - The first message has one block per entry of the memory view, so the page can
-  tell summaries, notes and messages apart by an entry's first line.
+  tell the memory's lines and this turn's messages apart by an entry's first line.
 - If the file can't be written, that is logged and the turn goes on.
 - Summary jobs aren't kept here; their files have their prompts.
 - Nothing deletes these files. Each holds the whole view (at most 128 KiB) and
   what the tools returned in the turn.
+
+## Memory
+
+The chat is a binary tree. Its leaves are the messages, and every message and every
+node has one line of at most 512 bytes. The view is a list of these lines, and then
+this turn's messages in full. The design and the prompts are those of
+[Unii](https://github.com/VictorTaelin/uniichat), adapted.
+
+- A line is `<id>|<text>`. The ID is the first 12 hex digits of the message's or
+  node's hash. `zoom` takes it, or the whole hash, and answers with the two lines
+  under it, or with the message.
+- A message that fits is its own line. For a longer one the model writes the line,
+  and until then the view has the message in full. Two lines that fit in one are
+  joined without the model.
+- For a merge the model gets the two lines, and as detail the finest lines under
+  them that fit in 8 KiB. It gets nothing from outside the node, because the line is
+  stored under the node's hash and is good for every chat that has it.
+- If a line is too long, the model is told by how much and tries again. If it then
+  cuts the line to under half of the limit, it is asked for more. After 5 tries the
+  longest line that fits is kept, or the shortest if none does.
+- Lines are added at the end, so the prompt cache holds. When the view would be over
+  128,000 bytes, pairs are merged until it is at half. The most due come first: the
+  age of a line, in messages, divided by how many messages it covers.
+- After a summary job that succeeded, the service posts the jobs that its line made possible, so
+  the tree is finished between turns.
+- The model server keeps the last few prompts it read, and summary jobs would push the
+  memory out. So after each turn and each job the service sends the next turn's request
+  as far as it is known, with one token to write. While the memory is still kept this
+  takes 0.1 to 0.3 seconds, and reading 90 KB anew takes 15 to 20. A turn that comes
+  meanwhile waits for it. If it fails, that is logged and nothing else happens.
 
 ## Images
 
@@ -376,8 +406,8 @@ one memory for everything.
   news every 0.4 seconds while a turn runs, every 5 seconds otherwise, and not at
   all while the page is hidden.
 - A second small icon there opens what the model was given for that answer, in
-  sections: system prompt, tools, memory (summaries and notes), previous
-  messages, this message, tool calls and pictures. Answers from before this was kept say so.
+  sections: system prompt, tools, memory (its lines), messages
+  whose line isn't written yet, this message, tool calls and pictures. Answers from before this was kept say so.
 - While the model writes, the page shows its text as it comes. A small icon
   above each answer, also for past turns, shows the reasoning as plain text. It
   sits beside the question, so it takes no line of its own. The

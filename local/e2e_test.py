@@ -123,16 +123,41 @@ def blocks_text(messages):
     return "\n".join(b.get("text", "") for m in messages if isinstance(m["content"], list) for b in m["content"])
 
 
-class ScriptedModel(BaseHTTPRequestHandler):
+class ModelServer(BaseHTTPRequestHandler):
+    """A model server. `reads` are the requests that only have it read the memory
+    again; the rest go to `answer`."""
+    reads = []
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if req["max_tokens"] == 1:
+            type(self).reads.append(req)
+            self.answer_read(req)
+        else:
+            self.answer(req)
+
+    def answer_read(self, req):
+        out = json.dumps({"id": "m", "type": "message", "role": "assistant", "model": req["model"], "content": [{"type": "text", "text": "I"}],
+                          "stop_reason": "max_tokens", "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+        try:
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+        except OSError:
+            pass  # the service was killed
+
+
+class ScriptedModel(ModelServer):
     """Sometimes a note first, always a reply. A request without tools is a summary
-    job: the summary lists the messages it covers."""
+    job: the summary lists the messages it covers. No view gets so long that lines are merged."""
     last_view, n = "", 0
 
     def log_message(self, *a):
         pass
 
-    def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers["content-length"])))
+    def answer(self, req):
         time.sleep(random.uniform(0, 0.08))
         cls = ScriptedModel
         cls.n += 1
@@ -173,7 +198,8 @@ def crash(launcher, state):
             killer.start()
             while killer.is_alive():
                 n += 1
-                text = "msg-%d." % n
+                # Every third one is too long to be its own line.
+                text = "msg-%d." % n + " and more" * (70 if n % 3 == 0 else 0)
                 try:
                     (accepted if s.say(text) else unsure).append(text)
                 except OSError:
@@ -201,7 +227,7 @@ def crash(launcher, state):
         s.say("msg-probe.")
         s.wait(30, lambda: len(s.turns()) > len(turns) and not s.chat()["waiting"], "the probe")
         view = ScriptedModel.last_view
-        for t in got:
+        for t in (t.split()[0] for t in got):
             check(view.count(t) == 1, "memory holds %s %d times" % (t, view.count(t)))
         fsck = subprocess.run(["git", "--git-dir", os.path.join(state, "memory.git"), "fsck", "--full"], capture_output=True, text=True)
         check(fsck.returncode == 0, "git fsck: " + fsck.stderr)
@@ -268,8 +294,7 @@ class FixedModel(ScriptedModel):
     """Answers with a set reply, or fails while `down` is set."""
     down, reply = False, "fine"
 
-    def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers["content-length"])))
+    def answer(self, req):
         ok = not FixedModel.down
         out = json.dumps({"id": "m", "type": "message", "role": "assistant", "model": req["model"], "stop_reason": "tool_use",
                           "content": [{"type": "tool_use", "id": "t1", "name": "reply", "input": {"text": FixedModel.reply}}],
@@ -380,13 +405,13 @@ def web(launcher, state, web_dir):
             s.kill()
 
 
-class StreamModel(BaseHTTPRequestHandler):
+class StreamModel(ModelServer):
     """Streams scripted answers, as the Messages API or as chat completions. A
     script is a list of steps: ("reasoning", t), ("text", t), ("note", t), a
     function to wait for, or "break", which drops the connection. The bytes go out
     in small pieces, cut inside lines and characters."""
     protocol_version = "HTTP/1.1"
-    scripts, requests, piece, pause = [], [], 7, 0
+    scripts, requests, piece, pause, broken, gate = [], [], 7, 0, False, None
 
     def log_message(self, *a):
         pass
@@ -400,12 +425,20 @@ class StreamModel(BaseHTTPRequestHandler):
     def event(self, e):
         self.send(("data: %s\n\n" % (e if isinstance(e, str) else json.dumps(e, ensure_ascii=False))).encode())
 
-    def do_POST(self):
+    def answer_read(self, req):
+        self.stream([lambda: self.gate is None or self.gate.wait(30), ("text", "I")])
+
+    def answer(self, req):
         cls = type(self)
-        req = json.loads(self.rfile.read(int(self.headers["content-length"])))
         cls.requests.append(req)
-        messages_api = self.path == "/v1/messages"
+        if cls.broken and not req.get("tools"):
+            self.send_error(400)
+            return
         script = cls.scripts.pop(0) if req.get("tools") else [("reasoning", "Short."), ("text", "A summary: “ä”\n- one 🙂")]
+        self.stream(script)
+
+    def stream(self, script):
+        messages_api = self.path == "/v1/messages"
         self.send_response(200)
         self.send_header("content-type", "text/event-stream; charset=utf-8")
         self.send_header("transfer-encoding", "chunked")
@@ -474,7 +507,7 @@ def stream(launcher, state):
 
 def stream_with(launcher, state, api):
     class Model(StreamModel):
-        scripts, requests = [], []
+        scripts, requests, reads, broken = [], [], [], False
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -528,11 +561,55 @@ def stream_with(launcher, state, api):
 
         # Summary jobs go through the same client, without tools.
         Model.scripts[:] = [[("text", "Read %d." % i)] for i in range(80)]
+        # Only long messages need the model for their line.
         for i in range(45):
-            check(s.say("day %d" % i), "refused")
+            check(s.say("day %d" % i + " and on" * (100 if i % 9 == 0 else 0)), "refused")
         s.wait(30, lambda: not s.chat()["waiting"], api + ": the diary turns")
         s.wait(30, lambda: s.jobs("done") and not s.jobs("pending"), api + ": the summary jobs")
         check(not s.jobs("failed"), api + ": summary jobs failed: %s" % failures(state))
+        # The line of a long message takes its place, in one line.
+        Model.scripts[:] = [[("text", "Fine.")]]
+        # After the jobs the server has read the memory as the next turn sends it.
+        def text(q):
+            c = [m for m in q["messages"] if m["role"] == "user"][0]["content"]
+            return c if isinstance(c, str) else "".join(b.get("text", "") for b in c)
+        s.wait(30, lambda: "A summary: " in text(Model.reads[-1]), api + ": the memory to be read again")
+        time.sleep(1.5)
+        read = Model.reads[-1]
+        check(s.say("how was it?"), "refused")
+        s.wait(20, lambda: not s.chat()["waiting"], api + ": the turn after the diary")
+        asked = [q for q in Model.requests if q.get("tools")][-1]
+        # Cache marks aren't part of what the model reads.
+        unmarked = lambda q: json.loads(json.dumps(q), object_hook=lambda o: {k: v for k, v in o.items() if k != "cache_control"})
+        rest = lambda q: {k: v for k, v in unmarked(q).items() if k not in ("messages", "max_tokens")}
+        check(rest(asked) == rest(read), api + ": the turn and the reading differ in more than the message")
+        check(text(asked).startswith(text(read)) and "how was" in text(asked)[len(text(read)):][:200],
+              api + ": the turn sent other memory than was read: %s" % text(asked)[len(text(read)) - 200:][:600])
+        view = json.dumps([q for q in Model.requests if q.get("tools")][-1]["messages"], ensure_ascii=False)
+        check("|A summary: “ä” - one 🙂" in view and "and on and on" not in view, api + ": the view: %s" % view[-3000:])
+
+        # A summary job that fails isn't tried again and again.
+        s.wait(30, lambda: not s.jobs("pending"), api + ": the jobs of the last turn")
+        before, Model.broken, Model.scripts[:] = len(Model.requests), True, [[("text", "Noted.")]]
+        check(s.say("a long one" + " and so on" * 80), "refused")
+        s.wait(20, lambda: s.jobs("failed"), api + ": a failed summary job")
+        time.sleep(4)
+        tries = [q for q in Model.requests[before:] if not q.get("tools")]
+        check(1 <= len(tries) <= 3, api + ": %d tries of a failing job" % len(tries))
+        Model.broken = False
+
+        # A turn that comes while the memory is read waits for that, and then runs.
+        asked = lambda: len([q for q in Model.requests if q.get("tools")])
+        time.sleep(1.5)
+        n, m, Model.gate, Model.scripts[:] = len(Model.reads), asked(), threading.Event(), [[("text", "One.")], [("text", "Two.")]]
+        check(s.say("first"), "refused")
+        s.wait(20, lambda: len(Model.reads) > n and asked() == m + 1, api + ": the memory to be read after a turn")
+        check(s.say("second"), "refused")
+        time.sleep(1)
+        check(asked() == m + 1 and s.chat()["waiting"], api + ": a turn didn't wait for the reading")
+        Model.gate.set()
+        s.wait(20, lambda: s.chat()["turns"][-1]["reply"] == "Two." and not s.chat()["waiting"], api + ": the turn that waited")
+        check(asked() == m + 2, api + ": the turn ran more than once")
 
         s.kill()
         s.start()
@@ -641,11 +718,11 @@ else:
 
 class ToolModel(ScriptedModel):
     """Makes the tool calls in `calls`, then answers. Keeps the results."""
-    calls, results, tools, system = [], [], [], ""
+    calls, results, tools, system, asked = [], [], [], "", {}
 
-    def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers["content-length"])))
+    def answer(self, req):
         cls, last = ToolModel, req["messages"][-1]["content"]
+        cls.asked = req
         cls.system = json.dumps(req.get("system", ""), ensure_ascii=False)
         cls.tools = [t["name"] for t in req.get("tools", [])]
         if len(req["messages"]) == 1:
@@ -822,6 +899,12 @@ def code(launcher, state, codebase, swapper, limits=False):
         first, _ = use(program('"6 times 7 is " Text.++ Nat.toText (6 Nat.* 7)'), "x = 1")
         works("a program", first, "6 times 7 is 42")
         check(ToolModel.tools == ["zoom", "note", "search", "read", "run"], "wrong tools: %s" % ToolModel.tools)
+        # What the server is given to read between turns starts as a turn does, or
+        # its cache is of no use.
+        s.wait(20, lambda: ToolModel.reads, "the memory to be read again")
+        unmarked = lambda v: json.loads(json.dumps(v), object_hook=lambda o: {k: x for k, x in o.items() if k != "cache_control"})
+        for part in ("system", "tools"):
+            check(unmarked(ToolModel.reads[-1][part]) == unmarked(ToolModel.asked[part]), "the reading differs from a turn in its " + part)
         told = re.findall(r"```unison\n(.*?)```", ToolModel.system.encode().decode("unicode_escape") if "\\n" in ToolModel.system else ToolModel.system, re.S)
         check(len(told) == 2, "no examples in the instructions")
 
@@ -919,8 +1002,7 @@ class ActingModel(ScriptedModel):
     state = log = None
     replayed = unknown = told = 0
 
-    def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers["content-length"])))
+    def answer(self, req):
         cls, last = ActingModel, req["messages"][-1]["content"]
         cls.n += 1
         text = json.load(open(os.path.join(cls.state, "relay", CHAT[1:], "state.json")))["inbox"][0]["text"]
@@ -1007,13 +1089,13 @@ class HeldModel(StreamModel):
     """Streams "answer <n> ", waits for `go`, and ends with "done"."""
     go, asked, keys, scripts, requests = threading.Event(), [], [], [], []
 
-    def do_POST(self):
+    def answer(self, req):
         cls = HeldModel
         n = len(cls.asked) + 1
         cls.scripts.append([("text", "answer %d " % n), lambda: cls.go.wait(60), ("text", "done")])
         cls.asked.append(n)
         cls.keys.append(self.headers["x-api-key"])
-        super().do_POST()
+        super().answer(req)
 
     @classmethod
     def tools(cls, n):
@@ -1151,14 +1233,14 @@ class NamedModel(StreamModel):
         self.end_headers()
         self.wfile.write(b"{}")
 
-    def do_POST(self):
+    def answer(self, req):
         def hold():
             if "slow" in blocks_text(NamedModel.requests[-1]["messages"]):
                 open(os.path.join(self.root, "held"), "w").close()
                 while not os.path.exists(os.path.join(self.root, "go")):
                     time.sleep(0.05)
         NamedModel.scripts.append([("text", "I am "), hold, ("text", self.name)])
-        super().do_POST()
+        super().answer(req)
 
 
 def alive(pid):

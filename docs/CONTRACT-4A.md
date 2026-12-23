@@ -79,7 +79,7 @@ suswa.harness.loop.runTurn :
   that the answer must go through the `reply` tool. The memory's own system
   prompt is already inside the memory blocks. `tools` holds exactly three
   tools:
-  - `zoom {"id": "<40 hex>"}` calls `turn.zoom cfg chat id`, and the result
+  - `zoom {"id": "<hex>"}` calls `turn.zoom cfg chat id`, and the result
     text is the tool result.
   - `note {"text": "..."}` calls `turn.note cfg chat (Some t) text`, and the
     tool result is `noted <object id>`.
