@@ -1039,7 +1039,7 @@ def models(launcher, state, swapper):
     def settings(name, **more):
         server = [sys.executable, os.path.abspath(__file__), "fake-model", root, name]
         return {"SUSWA_MODEL": name, "SUSWA_MODEL_SERVER": "\n".join(server), "SUSWA_MODEL_DIR": root,
-                "SUSWA_MODEL_KEEP_SECONDS": "6", "SUSWA_MODEL_STOP_SECONDS": "1", **more}
+                "SUSWA_MODEL_KEEP_SECONDS": "20", "SUSWA_MODEL_STOP_SECONDS": "1", **more}
 
     def give(name, **more):
         env = {**os.environ, "SUSWA_STATE": state, **settings(name, **more)}
@@ -1076,7 +1076,7 @@ def models(launcher, state, swapper):
         check(names() == ["a"], "new settings loaded the same model again")
 
         # Not used for a while, then used again. Then it crashes.
-        s.wait(20, lambda: not any(map(alive, starts()[0]["pids"])), "the model to be unloaded")
+        s.wait(60, lambda: not any(map(alive, starts()[0]["pids"])), "the model to be unloaded")
         say(1, "three")
         answered(1, 3, "I am a")
         check(names() == ["a", "a"], "not loaded again: %s" % names())

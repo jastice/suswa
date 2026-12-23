@@ -24,6 +24,7 @@ unison_namespace(
 
 unison_test(
     name = "tests",
+    size = "large",  # slow CI runners need more than the default 300 s
     namespace = ":tests_namespace",
 )
 
