@@ -1,56 +1,164 @@
-{{
+unique[suswa.mem.AgentCommit] type suswa.mem.AgentCommit
+  = { state : AgentState, parents : [ObjectId], who : Person, message : Text }
+
+unique[suswa.mem.AgentMeta] type suswa.mem.AgentMeta
+  = { config : Text,
+      compactor : CompactorId,
+      frame : Text,
+      base : Optional ObjectId }
+
+unique[suswa.mem.AgentState] type suswa.mem.AgentState
+  = { spine : Spine, frames : Frames, view : ViewManifest, meta : AgentMeta }
+
+unique[suswa.mem.CompactorId] type suswa.mem.CompactorId
+  = CompactorId ObjectId
+
+unique[suswa.mem.Elem] type suswa.mem.Elem
+  = ElemLeaf Leaf
+  | ElemNode mem.Node
+
+unique[suswa.mem.Encoded] type suswa.mem.Encoded
+  = { root : Object, parts : [Object] }
+
+unique[suswa.mem.Envelope] type suswa.mem.Envelope
+  = { keyId : KeyId, ciphertext : Bytes }
+
+unique[suswa.mem.FrameHash] type suswa.mem.FrameHash
+  = FrameHash ObjectId
+
+unique[suswa.mem.FrameKey] type suswa.mem.FrameKey
+  = { node : ObjectId, frame : FrameHash }
+
+unique[suswa.mem.Frames] type suswa.mem.Frames
+  = Frames (Map FrameKey ObjectId)
+
+unique[suswa.mem.KeyId] type suswa.mem.KeyId
+  = KeyId Text
+
+unique[suswa.mem.Kind] type suswa.mem.Kind
+  = Message
+  | Report
+
+unique[suswa.mem.Leaf] type suswa.mem.Leaf
+  = { meta : Meta, body : LeafBody, sub : Optional ObjectId }
+
+unique[suswa.mem.LeafBody] type suswa.mem.LeafBody
+  = Plain Bytes
+  | Sealed Envelope
+
+unique[suswa.mem.MemStore] ability suswa.mem.MemStore where
+  casRef : RefName -> Optional ObjectId -> ObjectId ->{MemStore} Boolean
+  get : ObjectId ->{MemStore} Optional Object
+  put : Object ->{MemStore} ObjectId
+  ref : RefName ->{MemStore} Optional ObjectId
+
+unique[suswa.mem.MemStore.Mem] type suswa.mem.MemStore.Mem
+  = { objects : Map ObjectId Object, refs : Map RefName ObjectId }
+
+unique[suswa.mem.Meta] type suswa.mem.Meta
+  = { role : mem.Role, kind : Kind, time : Int, tool : Optional ToolRef }
+
+unique[suswa.mem.Node] type suswa.mem.Node
+  = Node [ObjectId]
+
+unique[suswa.mem.NotesInsert] type suswa.mem.NotesInsert
+  = Inserted ObjectId
+  | Present ObjectId
+
+unique[suswa.mem.NotesResult] type suswa.mem.NotesResult
+  = Written ObjectId
+  | Existing ObjectId
+
+unique[suswa.mem.Rendering] type suswa.mem.Rendering
+  = Raw
+  | Line
+  | Tombstone
+  | Stub
+  | Summarised ObjectId
+
+unique[suswa.mem.Retraction] type suswa.mem.Retraction
+  = { reason : Text, author : Text, time : Int, nodes : [ObjectId] }
+
+unique[suswa.mem.Role] type suswa.mem.Role
+  = User
+  | Assistant
+  | System
+  | Tool
+
+unique[suswa.mem.Spine] type suswa.mem.Spine
+  = Spine [[ObjectId]]
+
+unique[suswa.mem.Summary] type suswa.mem.Summary
+  = { compactor : CompactorId,
+      frame : Optional FrameHash,
+      retractionsSeen : Optional ObjectId,
+      encryptedInputs : [KeyId],
+      text : Text }
+
+unique[suswa.mem.SummaryEntry] type suswa.mem.SummaryEntry
+  = Locked Envelope
+  | Open Summary
+
+unique[suswa.mem.tests.History] type suswa.mem.tests.History
+  = { c1 : ObjectId,
+      f1 : ObjectId,
+      f2 : ObjectId,
+      p2 : ObjectId,
+      report : ObjectId,
+      l2 : ObjectId,
+      l3 : ObjectId,
+      n1 : ObjectId,
+      sealed : ObjectId }
+
+unique[suswa.mem.ToolRef] type suswa.mem.ToolRef
+  = ToolCall Text Text
+  | ToolResult Text
+
+unique[suswa.mem.ViewEntry] type suswa.mem.ViewEntry
+  = { node : ObjectId, rendering : Rendering }
+
+unique[suswa.mem.ViewManifest] type suswa.mem.ViewManifest
+  = { summaryCommits : [(CompactorId, ObjectId)],
+      retractionsCommit : Optional ObjectId,
+      entries : [ViewEntry] }
+
+suswa.mem.AgentCommit.doc = {{
 One commit on `refs/agents/<id>`: the state, the parents, the person and the
 message. Author and committer are the same person. Parents: none for an agent's
 very first turn; the previous turn for a normal turn; for a sub-agent's first
 commit the parent agent's commit (see {AgentCommit.fork}); for a graft turn the
 previous turn and then the sub-agent's head (see {graft}).
 }}
-type suswa.mem.AgentCommit
-  = { state : AgentState, parents : [ObjectId], who : Person, message : Text }
 
-{{
+suswa.mem.AgentMeta.doc = {{
 The `meta` blob of an agent commit: the agent's configuration text, its active
 compactor, its frame text, and, for a sub-agent, the commit it forked from.
 Encoding: lines `compactor:`, `base:` (only when present), `config:` and
 `frame:`, the two texts escaped onto one line each.
 }}
-type suswa.mem.AgentMeta
-  = { config : Text,
-      compactor : CompactorId,
-      frame : Text,
-      base : Optional ObjectId }
 
-{{
+suswa.mem.AgentState.doc = {{
 The tree of an agent commit: `frames/`, `meta`, `spine/` and `view`, and
 nothing else.
 }}
-type suswa.mem.AgentState
-  = { spine : Spine, frames : Frames, view : ViewManifest, meta : AgentMeta }
 
-{{
+suswa.mem.CompactorId.doc = {{
 A compactor's identity: SHA-1 (as an object ID) of its prompt builder, model
 and parameters.
 }}
-type suswa.mem.CompactorId
-  = CompactorId ObjectId
 
-{{
+suswa.mem.Elem.doc = {{
 A decoded tree of the node schema: a leaf or a structural node.
 }}
-type suswa.mem.Elem
-  = ElemLeaf Leaf
-  | ElemNode mem.Node
 
-{{
+suswa.mem.Encoded.doc = {{
 A pure encoding result: the `root` object plus every object it references that
 the encoding made (`parts`), so the caller can write them all. Parts that
 already exist elsewhere (such as the children of a structural node, or a
 sub-agent's sealed root) are not repeated here.
 }}
-type suswa.mem.Encoded
-  = { root : Object, parts : [Object] }
 
-{{
+suswa.mem.Envelope.doc = {{
 An encrypted blob: the ID of the key and the ciphertext. Schema only; there is
 no cryptography in this library. Encoding: the line `suswa-envelope v1`, a line
 `key: <escaped key ID>`, then the ciphertext bytes verbatim. The first line is
@@ -59,62 +167,44 @@ an integrity check on a blob already known to be an envelope (a leaf's
 to decide whether a blob is an envelope: that is decided by where the blob is
 stored.
 }}
-type suswa.mem.Envelope
-  = { keyId : KeyId, ciphertext : Bytes }
 
-{{
+suswa.mem.FrameHash.doc = {{
 The identity of an agent's frame: SHA-1 over the frame text and the compactor
 ID.
 }}
-type suswa.mem.FrameHash
-  = FrameHash ObjectId
 
-{{
+suswa.mem.FrameKey.doc = {{
 Key of a framed summary: the structural node and the frame it was made under.
 Entry name `<nodeHash>-<frameHash>`.
 }}
-type suswa.mem.FrameKey
-  = { node : ObjectId, frame : FrameHash }
 
-{{
+suswa.mem.Frames.doc = {{
 The `frames/` directory: framed summaries, as `<nodeHash>-<frameHash>` entries
 pointing at summary blobs.
 }}
-type suswa.mem.Frames
-  = Frames (Map FrameKey ObjectId)
 
-{{
+suswa.mem.KeyId.doc = {{
 The ID of an encryption key (the key itself lives outside the repo). Any text.
 }}
-type suswa.mem.KeyId
-  = KeyId Text
 
-{{
+suswa.mem.Kind.doc = {{
 What a leaf holds: an ordinary message, or a sub-agent's report.
 }}
-type suswa.mem.Kind
-  = Message
-  | Report
 
-{{
+suswa.mem.Leaf.doc = {{
 A leaf: one message, or a sub-agent's report. A report carries `sub`, the
 sealed root tree of the sub-agent; a message has `sub = None`. {Leaf.decode}
 rejects a leaf whose `kind` and `sub` disagree.
 }}
-type suswa.mem.Leaf
-  = { meta : Meta, body : LeafBody, sub : Optional ObjectId }
 
-{{
+suswa.mem.LeafBody.doc = {{
 A leaf body: plaintext bytes (tree entry `body`), or a sealed {type Envelope}
 (tree entry `body.enc`). Which one it is comes from the entry name and nothing
 else; the bytes are never inspected to decide. Plaintext bodies are identical
 blobs and deduplicate across agents.
 }}
-type suswa.mem.LeafBody
-  = Plain Bytes
-  | Sealed Envelope
 
-{{
+suswa.mem.MemStore.doc = {{
 Storage for git objects and refs. Everything above it (nodes, summaries, agent
 state) is a pure encoding on top; handlers only store bytes and refs.
 
@@ -144,27 +234,18 @@ Handler laws, tested for every handler:
 4. A held lock (a concurrent writer of the same ref) is retried inside the
    handler. Only a value mismatch returns `false`.
 }}
-ability suswa.mem.MemStore where
-  casRef : RefName -> Optional ObjectId -> ObjectId ->{MemStore} Boolean
-  get : ObjectId ->{MemStore} Optional Object
-  put : Object ->{MemStore} ObjectId
-  ref : RefName ->{MemStore} Optional ObjectId
 
-{{
+suswa.mem.MemStore.Mem.doc = {{
 In-memory contents of a store: every object by ID, and the refs.
 }}
-type suswa.mem.MemStore.Mem
-  = { objects : Map ObjectId Object, refs : Map RefName ObjectId }
 
-{{
+suswa.mem.Meta.doc = {{
 The `meta` blob of a leaf. `time` is Unix milliseconds. It is the only thing
 besides `role`, `kind` and `tool` that the leaf records, so two messages with
 the same body but different `meta` are different leaves.
 }}
-type suswa.mem.Meta
-  = { role : mem.Role, kind : Kind, time : Int, tool : Optional ToolRef }
 
-{{
+suswa.mem.Node.doc = {{
 A structural node: the IDs of its child trees (leaves or nodes), in order. Its
 tree has entries `c00`, `c01`, ... and nothing else, so its hash covers the
 children and nothing else (no summary, no timestamp).
@@ -176,38 +257,24 @@ maximum fanout is 16 (4 x 2^2) and stays far below that, and hex digits would
 sort correctly too but give no extra room that is needed. Build a node with
 {Node.make}, which enforces the limit.
 }}
-type suswa.mem.Node
-  = Node [ObjectId]
 
-{{
+suswa.mem.NotesInsert.doc = {{
 Result of inserting into a notes tree.
 }}
-type suswa.mem.NotesInsert
-  = Inserted ObjectId
-  | Present ObjectId
 
-{{
+suswa.mem.NotesResult.doc = {{
 Result of a notes commit: our commit moved the ref, or the annotation was left
 as it was.
 }}
-type suswa.mem.NotesResult
-  = Written ObjectId
-  | Existing ObjectId
 
-{{
+suswa.mem.Rendering.doc = {{
 How the view showed a tree: a leaf in full (`Raw`), a leaf short enough to be
 its own line (`Line`), a summary blob, a tombstone (unreadable or retracted),
 or a stub (a fixed-size pointer to zoom into, shown when the tree has no usable
 summary or does not fit the budget).
 }}
-type suswa.mem.Rendering
-  = Raw
-  | Line
-  | Tombstone
-  | Stub
-  | Summarised ObjectId
 
-{{
+suswa.mem.Retraction.doc = {{
 A retraction record: why a leaf was retracted, by whom, when (Unix
 milliseconds), and the structural nodes above the leaf when it was recorded. It
 is stored on `refs/notes/retractions`, keyed by the leaf's ID. Encoding: header
@@ -215,19 +282,12 @@ lines `author:` (escaped), `time:`, one `node:` per node (hex, sorted and
 without repeats), a blank line, then the reason verbatim. {Retraction.toText}
 sorts and dedupes; {Retraction.parse} rejects anything else.
 }}
-type suswa.mem.Retraction
-  = { reason : Text, author : Text, time : Int, nodes : [ObjectId] }
 
-{{
+suswa.mem.Role.doc = {{
 Who produced a message.
 }}
-type suswa.mem.Role
-  = User
-  | Assistant
-  | System
-  | Tool
 
-{{
+suswa.mem.Spine.doc = {{
 The open right edge of the summary tree: for each level (index 0 is the leaves'
 parents' children, that is, the open chunk of leaves), the list of child IDs of
 the chunk still open at that level. Written as a tree `lNN` (two decimal
@@ -235,10 +295,8 @@ digits, so at most 100 levels) of subtrees with `cNN` entries (the same layout
 as a {type mem.Node}); levels with an empty chunk have no entry. Trailing empty
 levels cannot be represented: {Spine.normalize} drops them.
 }}
-type suswa.mem.Spine
-  = Spine [[ObjectId]]
 
-{{
+suswa.mem.Summary.doc = {{
 A summary blob: the text plus a provenance header.
 
 * `compactor`: which compactor made it.
@@ -257,49 +315,25 @@ the text verbatim. The key lines are sorted and without repeats;
 {Summary.toText} sorts and dedupes, {Summary.parse} rejects anything else, so a
 decoded summary re-encodes to the same bytes.
 }}
-type suswa.mem.Summary
-  = { compactor : CompactorId,
-      frame : Optional FrameHash,
-      retractionsSeen : Optional ObjectId,
-      encryptedInputs : [KeyId],
-      text : Text }
 
-{{
+suswa.mem.SummaryEntry.doc = {{
 What the summary notes hold for a node: a readable summary, or a sealed one.
 }}
-type suswa.mem.SummaryEntry
-  = Locked Envelope
-  | Open Summary
 
-{{
+suswa.mem.tests.History.doc = {{
 The IDs named by the history scenario.
 }}
-type suswa.mem.tests.History
-  = { c1 : ObjectId,
-      f1 : ObjectId,
-      f2 : ObjectId,
-      p2 : ObjectId,
-      report : ObjectId,
-      l2 : ObjectId,
-      l3 : ObjectId,
-      n1 : ObjectId,
-      sealed : ObjectId }
 
-{{
+suswa.mem.ToolRef.doc = {{
 Tool-call information on a message. `ToolCall id name` is a model's request to
 call tool `name`; `ToolResult id` is the answer to the call with that `id`.
 }}
-type suswa.mem.ToolRef
-  = ToolCall Text Text
-  | ToolResult Text
 
-{{
+suswa.mem.ViewEntry.doc = {{
 One rendered node of the view.
 }}
-type suswa.mem.ViewEntry
-  = { node : ObjectId, rendering : Rendering }
 
-{{
+suswa.mem.ViewManifest.doc = {{
 The `view` blob: what the model saw. `summaryCommits` are the summary-index
 commits used (per compactor, sorted by compactor ID with no repeats),
 `retractionsCommit` the retraction notes commit used, then each rendered node
@@ -309,10 +343,6 @@ in order (`entries` is ordered and is not sorted). Encoding: header `view: v1`,
 `<hex> raw`, `<hex> line`, `<hex> tombstone`, `<hex> stub` or
 `<hex> summary <blob hex>`.
 }}
-type suswa.mem.ViewManifest
-  = { summaryCommits : [(CompactorId, ObjectId)],
-      retractionsCommit : Optional ObjectId,
-      entries : [ViewEntry] }
 
 {{
 The checks on a commit that need no other object: at most two parents (a turn,
@@ -1160,7 +1190,7 @@ compare-and-sets a ref to belongs to an object it `put` first, so the laws hold
 for handlers that refuse dangling refs, like the HTTP one. The `expected`
 argument, which is only compared, may be a random ID.
 }}
-suswa.mem.MemStore.laws : '{MemStore, Exception, Random, Label} ()
+suswa.mem.MemStore.laws : '{Exception, MemStore, Random, Label} ()
 suswa.mem.MemStore.laws =
   do
     use Boolean not
@@ -1234,7 +1264,7 @@ unrelated ID, or an older one (must fail unless it happens to match). The new
 value is always the ID of a freshly stored object.
 }}
 suswa.mem.MemStore.laws.casWalk :
-  Nat -> RefName -> Optional ObjectId -> '{MemStore, Exception, Random} ()
+  Nat -> RefName -> Optional ObjectId -> '{Exception, MemStore, Random} ()
 suswa.mem.MemStore.laws.casWalk steps name model = do
   if steps Nat.== 0 then ()
   else
@@ -1263,7 +1293,7 @@ as `IO`). To test a handler `h`:
 MemStore.laws.verify h
 }}
 suswa.mem.MemStore.laws.verify :
-  ('{MemStore, Exception, Random, Label} () ->{g, Exception, Random, Label} ())
+  ('{Exception, MemStore, Random, Label} () ->{g, Exception, Random, Label} ())
   ->{g} [Result]
 suswa.mem.MemStore.laws.verify handler = test.verify do handler MemStore.laws
 
@@ -1602,6 +1632,7 @@ suswa.mem.Notes.annotate ref who msg target value =
 The annotations added or changed between two notes trees: '''
 (annotated object, old annotation, new
 annotation)
+
 '''.
 }}
 suswa.mem.Notes.changes :
@@ -2744,7 +2775,7 @@ test> suswa.mem.tests.history.readBack =
 The store holds one small agent's history: summaries, a retraction, a
 sub-agent, a graft.
 }}
-suswa.mem.tests.history.scenario : '{MemStore, Exception} History
+suswa.mem.tests.history.scenario : '{Exception, MemStore} History
 suswa.mem.tests.history.scenario =
   do
     use MemStore casRef

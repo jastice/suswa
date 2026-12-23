@@ -1,47 +1,26 @@
-{{
-A process that a test started. It and everything it starts are in a process
-group of their own, which is killed when `input` is closed, also if the test
-dies.
-}}
-type suswa.testing.Proc
+unique[suswa.testing.Proc] type suswa.testing.Proc
   = { input : Handle, process : Process }
 
-{{
-An HTTP request as a test server reads it. Header names are in lower case.
-}}
-type suswa.testing.Req
+unique[suswa.testing.Req] type suswa.testing.Req
   = { method : Text,
       path : Text,
       query : Text,
       headers : [(Text, Text)],
       body : Bytes }
 
-{{
-An HTTP response as the test client reads it. Header names are in lower case.
-}}
-type suswa.testing.Resp
+unique[suswa.testing.Resp] type suswa.testing.Resp
   = { status : Nat, headers : [(Text, Text)], body : Bytes }
 
-{{
-An answer of the fake Worker: status, content type and body.
-}}
-type suswa.testing.worker.Answer
+unique[suswa.testing.worker.Answer] type suswa.testing.worker.Answer
   = Answer Nat Text Bytes
 
-{{
-One chat of the fake Worker. A turn is its ID and the messages in it.
-}}
-type suswa.testing.worker.Chat
+unique[suswa.testing.worker.Chat] type suswa.testing.worker.Chat
   = { inbox : [Json],
       turn : Optional (Text, [Json]),
       view : Text,
       head : Optional Text }
 
-{{
-Everything the fake Worker holds. Chats are keyed by the digits of their ID.
-`log` has `METHOD path` for every request outside `/_test/`, the newest last.
-}}
-type suswa.testing.worker.State
+unique[suswa.testing.worker.State] type suswa.testing.worker.State
   = { token : Text,
       models : [Text],
       objects : Map Text Bytes,
@@ -53,6 +32,33 @@ type suswa.testing.worker.State
       nextTurn : Nat,
       failed : Set Text,
       refusals : Nat }
+
+suswa.testing.Proc.doc = {{
+A process that a test started. It and everything it starts are in a process
+group of their own, which is killed when `input` is closed, also if the test
+dies.
+}}
+
+suswa.testing.Req.doc = {{
+An HTTP request as a test server reads it. Header names are in lower case.
+}}
+
+suswa.testing.Resp.doc = {{
+An HTTP response as the test client reads it. Header names are in lower case.
+}}
+
+suswa.testing.worker.Answer.doc = {{
+An answer of the fake Worker: status, content type and body.
+}}
+
+suswa.testing.worker.Chat.doc = {{
+One chat of the fake Worker. A turn is its ID and the messages in it.
+}}
+
+suswa.testing.worker.State.doc = {{
+Everything the fake Worker holds. Chats are keyed by the digits of their ID.
+`log` has `METHOD path` for every request outside `/_test/`, the newest last.
+}}
 
 {{
 Asks `probe` every 50 ms until it has a value, for at most `seconds`. A probe

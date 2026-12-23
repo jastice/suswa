@@ -1,10 +1,4 @@
-{{
-A commit. `extraHeaders` come after `committer`, in order (for example
-`encoding`, `gpgsig`). A header value is the logical value: when it spans
-several lines, its newlines are plain `\n`, and {Object.body} writes git's
-continuation form (newline followed by a space).
-}}
-type suswa.git.CommitData
+unique[suswa.git.CommitData] type suswa.git.CommitData
   = { tree : ObjectId,
       parents : [ObjectId],
       author : Person,
@@ -12,122 +6,65 @@ type suswa.git.CommitData
       extraHeaders : [(Text, Text)],
       message : Text }
 
-{{
-Git tree-entry file modes.
-}}
-type suswa.git.Mode
+unique[suswa.git.Mode] type suswa.git.Mode
   = File
   | Executable
   | Symlink
   | Directory
   | Gitlink
 
-{{
-A git object.
-}}
-type suswa.git.Object
+unique[suswa.git.Object] type suswa.git.Object
   = Blob Bytes
   | Commit CommitData
   | Tree [TreeEntry]
 
-{{
-A git SHA-1 object ID: exactly 20 raw bytes. Build one with {fromRaw} or
-{ObjectId.fromHex}.
-}}
-type suswa.git.ObjectId
+unique[suswa.git.ObjectId] type suswa.git.ObjectId
   = ObjectId Bytes
 
-{{
-Resolved objects, keyed by (pack path, offset), with their total body size.
-Bounded: when an insert would pass {{
-docLink (docEmbedTermLink do maxCacheBytes) }} the map restarts from the new
-entry.
-}}
-type suswa.git.pack.internal.Cache
+unique[suswa.git.pack.internal.Cache] type suswa.git.pack.internal.Cache
   = { bytes : Nat, entries : Map (Text, Nat) RawObject }
 
-{{
-The header of a pack entry, parsed from the bytes starting at the entry: `kind`
-1 commit, 2 tree, 3 blob, 4 tag, 6 OFS_DELTA, 7 REF_DELTA; `size` is the
-inflated size of the entry's data; `baseOffset` the OFS_DELTA distance back to
-the base; `baseId` the REF_DELTA base; `dataStart` where the zlib stream
-begins.
-}}
-type suswa.git.pack.internal.Entry
+unique[suswa.git.pack.internal.Entry] type suswa.git.pack.internal.Entry
   = { kind : Nat,
       size : Nat,
       baseOffset : Nat,
       baseId : Optional ObjectId,
       dataStart : Nat }
 
-type suswa.git.pack.internal.RefValue
+unique[suswa.git.pack.internal.RefValue] type suswa.git.pack.internal.RefValue
   = Direct ObjectId
   | Symbolic Text
 
-{{
-One `.pack` with its `.idx`. `extents` caches, once needed, a map from every
-entry offset to the offset where the next entry (or the 20-byte trailer)
-starts, which is how an entry's compressed extent is found.
-}}
-type suswa.git.pack.Pack
+unique[suswa.git.pack.Pack] type suswa.git.pack.Pack
   = { packPath : Text,
       size : Nat,
       index : PackIndex,
       extents : Ref {IO} (Optional (Map Nat Nat)) }
 
-{{
-Pack index version 2, held as its raw bytes: magic and version, 256 fanout
-words, the sorted object IDs, a CRC-32 per object, 32-bit offsets (a set top
-bit means "index into the 64-bit table"), the 64-bit offset table and the two
-trailing checksums. Build one with {PackIndex.parse}.
-}}
-type suswa.git.pack.PackIndex
+unique[suswa.git.pack.PackIndex] type suswa.git.pack.PackIndex
   = { bytes : Bytes, count : Nat }
 
-{{
-A git object as stored in a repository: its type name (`blob`, `tree`, `commit`
-or `tag`) and its body, with no decoding. Foreign repositories can hold objects
-that {Object.decode} refuses (tags, non-canonical trees), so the pack reader
-works on this.
-}}
-type suswa.git.pack.RawObject
+unique[suswa.git.pack.RawObject] type suswa.git.pack.RawObject
   = { typeName : Text, body : Bytes }
 
-{{
-An opened repository: where its git directory is, its packs (listed at
-Repo.open and re-listed when a read misses or a pack file has vanished) and the
-resolved-base cache. A Repo holds no open file handles (every read opens, reads
-and closes), so it needs no close and can simply be dropped. `readToEnd` is for
-measurement only: when set, a pack entry is inflated from its offset to the end
-of the pack instead of to the next offset.
-}}
-type suswa.git.pack.Repo
+unique[suswa.git.pack.Repo] type suswa.git.pack.Repo
   = { gitDir : Text,
       packs : Ref {IO} [Pack],
       cache : Ref {IO} internal.Cache,
       readToEnd : Boolean }
 
-{{
-How an entry of a hand-built pack is stored. `OfsDelta i` points at the i-th
-entry, `OfsDist n` at a distance given outright (possibly a bad one), and `Raw`
-is written as is.
-}}
-type suswa.git.pack.tests.build.Entry
+unique[suswa.git.pack.tests.build.Entry] type suswa.git.pack.tests.build.Entry
   = Plain Nat Bytes
   | OfsDelta Nat Bytes
   | OfsDist Nat Bytes
   | Raw Bytes
   | RefDelta ObjectId Bytes
 
-{{
-What a test delta does: copy `size` bytes at `offset` from the source, or
-insert literal bytes.
-}}
-type suswa.git.pack.tests.build.Instr
+unique[suswa.git.pack.tests.build.Instr] type suswa.git.pack.tests.build.Instr
   = Copy Nat Nat
   | Insert Bytes
 
-type suswa.git.pack.tests.io.hb.Broken
+unique[suswa.git.pack.tests.io.hb.Broken] type suswa.git.pack.tests.io.hb.Broken
   = { label : Text,
       entries : [build.Entry],
       ids : [ObjectId],
@@ -135,20 +72,119 @@ type suswa.git.pack.tests.io.hb.Broken
       readId : ObjectId,
       needle : Text }
 
-{{
+unique[suswa.git.Person] type suswa.git.Person
+  = { name : Text, email : Text, time : Int, tzOffsetMinutes : Int }
+
+unique[suswa.git.RefName] type suswa.git.RefName
+  = RefName Text
+
+unique[suswa.git.store.GitStore] type suswa.git.store.GitStore
+  = { gitDir : Text,
+      libc : Libc,
+      refCache : Ref {IO} (Map Text ObjectId),
+      reader : MVar (Optional CatFile),
+      touched : Ref {IO} (Set Text),
+      syncLock : MVar (),
+      writerLock : Text,
+      pid : Text,
+      lockTimeoutMicros : Nat }
+
+unique[suswa.git.store.internal.CatFile] type suswa.git.store.internal.CatFile
+  = { input : Handle,
+      output : Handle,
+      errors : Handle,
+      process : Process,
+      buffer : Ref {IO} Bytes,
+      errorTail : Ref {IO} Bytes }
+
+unique[suswa.git.TreeEntry] type suswa.git.TreeEntry
+  = { mode : Mode, name : Text, id : ObjectId }
+
+suswa.git.CommitData.doc = {{
+A commit. `extraHeaders` come after `committer`, in order (for example
+`encoding`, `gpgsig`). A header value is the logical value: when it spans
+several lines, its newlines are plain `\n`, and {Object.body} writes git's
+continuation form (newline followed by a space).
+}}
+
+suswa.git.Mode.doc = {{
+Git tree-entry file modes.
+}}
+
+suswa.git.Object.doc = {{
+A git object.
+}}
+
+suswa.git.ObjectId.doc = {{
+A git SHA-1 object ID: exactly 20 raw bytes. Build one with {fromRaw} or
+{ObjectId.fromHex}.
+}}
+
+suswa.git.pack.internal.Cache.doc = {{
+Resolved objects, keyed by (pack path, offset), with their total body size.
+Bounded: when an insert would pass {{
+docLink (docEmbedTermLink do maxCacheBytes) }} the map restarts from the new
+entry.
+}}
+
+suswa.git.pack.internal.Entry.doc = {{
+The header of a pack entry, parsed from the bytes starting at the entry: `kind`
+1 commit, 2 tree, 3 blob, 4 tag, 6 OFS_DELTA, 7 REF_DELTA; `size` is the
+inflated size of the entry's data; `baseOffset` the OFS_DELTA distance back to
+the base; `baseId` the REF_DELTA base; `dataStart` where the zlib stream
+begins.
+}}
+
+suswa.git.pack.Pack.doc = {{
+One `.pack` with its `.idx`. `extents` caches, once needed, a map from every
+entry offset to the offset where the next entry (or the 20-byte trailer)
+starts, which is how an entry's compressed extent is found.
+}}
+
+suswa.git.pack.PackIndex.doc = {{
+Pack index version 2, held as its raw bytes: magic and version, 256 fanout
+words, the sorted object IDs, a CRC-32 per object, 32-bit offsets (a set top
+bit means "index into the 64-bit table"), the 64-bit offset table and the two
+trailing checksums. Build one with {PackIndex.parse}.
+}}
+
+suswa.git.pack.RawObject.doc = {{
+A git object as stored in a repository: its type name (`blob`, `tree`, `commit`
+or `tag`) and its body, with no decoding. Foreign repositories can hold objects
+that {Object.decode} refuses (tags, non-canonical trees), so the pack reader
+works on this.
+}}
+
+suswa.git.pack.Repo.doc = {{
+An opened repository: where its git directory is, its packs (listed at
+Repo.open and re-listed when a read misses or a pack file has vanished) and the
+resolved-base cache. A Repo holds no open file handles (every read opens, reads
+and closes), so it needs no close and can simply be dropped. `readToEnd` is for
+measurement only: when set, a pack entry is inflated from its offset to the end
+of the pack instead of to the next offset.
+}}
+
+suswa.git.pack.tests.build.Entry.doc = {{
+How an entry of a hand-built pack is stored. `OfsDelta i` points at the i-th
+entry, `OfsDist n` at a distance given outright (possibly a bad one), and `Raw`
+is written as is.
+}}
+
+suswa.git.pack.tests.build.Instr.doc = {{
+What a test delta does: copy `size` bytes at `offset` from the source, or
+insert literal bytes.
+}}
+
+suswa.git.Person.doc = {{
 Author or committer. `time` is Unix seconds; `tzOffsetMinutes` is the offset
 east of UTC (+0530 is 330).
 }}
-type suswa.git.Person
-  = { name : Text, email : Text, time : Int, tzOffsetMinutes : Int }
 
-{{
+suswa.git.RefName.doc = {{
 A git ref name such as `refs/agents/a1`.
 }}
-type suswa.git.RefName
-  = RefName Text
 
-{{
+suswa.git.store.GitStore.doc = {{
 An open git repository used as a `MemStore` (see `GitStore.run`).
 
 * `gitDir`: the absolute git directory (`.git` of a work tree, or a bare repo).
@@ -168,18 +204,8 @@ An open git repository used as a `MemStore` (see `GitStore.run`).
 Build one with `GitStore.open` and release it with `GitStore.close` (or use
 `GitStore.using`).
 }}
-type suswa.git.store.GitStore
-  = { gitDir : Text,
-      libc : Libc,
-      refCache : Ref {IO} (Map Text ObjectId),
-      reader : MVar (Optional CatFile),
-      touched : Ref {IO} (Set Text),
-      syncLock : MVar (),
-      writerLock : Text,
-      pid : Text,
-      lockTimeoutMicros : Nat }
 
-{{
+suswa.git.store.internal.CatFile.doc = {{
 A `cat-file --batch` process, the bytes read from its output that have not been
 consumed yet, and the last 4 KiB of its stderr (drained by a background thread
 so the process never blocks on it).
@@ -187,16 +213,6 @@ so the process never blocks on it).
 Internal to {type GitStore}: it is shared state, and {type GitStore} hands it
 to one reader at a time through an `MVar`.
 }}
-type suswa.git.store.internal.CatFile
-  = { input : Handle,
-      output : Handle,
-      errors : Handle,
-      process : Process,
-      buffer : Ref {IO} Bytes,
-      errorTail : Ref {IO} Bytes }
-
-type suswa.git.TreeEntry
-  = { mode : Mode, name : Text, id : ObjectId }
 
 {{
 Inverse of {Mode.toText}.
@@ -5697,7 +5713,7 @@ Minimal `MemStore` law checks for any handler:
 
 Ref names are random under `refs/laws/`, so existing contents don't matter.
 }}
-suswa.git.store.tests.laws.program : '{MemStore, Exception, Random, Label} ()
+suswa.git.store.tests.laws.program : '{Exception, MemStore, Random, Label} ()
 suswa.git.store.tests.laws.program _ =
   use List map
   use Nat range toText

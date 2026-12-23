@@ -1,4 +1,25 @@
-{{
+unique[suswa.code.Codebase] ability suswa.code.Codebase where
+  find : Text ->{Codebase} [Text]
+  typecheck : Text ->{Codebase} Either Text Text
+  view : Text ->{Codebase} Text
+  docs : Text ->{Codebase} Text
+
+unique[suswa.code.internal.Event] type suswa.code.internal.Event
+  = Checked Text (MVar (Either Text Text))
+  | Ended (Either Failure Text)
+  | Found Text (MVar [Text])
+  | Opened DocId Nat (MVar (Either Text Page))
+  | Searched (Optional Text) Text Nat (MVar (Either Text [Hit]))
+  | Viewed Text (MVar Text)
+  | Documented Text (MVar Text)
+
+unique[suswa.code.Limits] type suswa.code.Limits
+  = Limits {millis: Nat, requests: Nat}
+
+unique[suswa.code.Ucm] type suswa.code.Ucm
+  = Ucm {codebase: Text, program: Text}
+
+suswa.code.Codebase.doc = {{
 Looking things up in the codebase that code for {type Codebase} is compiled
 against.
 
@@ -9,40 +30,23 @@ against.
 * `typecheck source`: `Right` with the signatures of the definitions in the
   source, or `Left` with what is wrong.
 }}
-ability suswa.code.Codebase where
-  find : Text ->{Codebase} [Text]
-  typecheck : Text ->{Codebase} Either Text Text
-  view : Text ->{Codebase} Text
-  docs : Text ->{Codebase} Text
 
-{{
+suswa.code.internal.Event.doc = {{
 What a running snippet asks of the turn it belongs to, with where the answer
 goes, or how the snippet ended.
 }}
-type suswa.code.internal.Event
-  = Checked Text (MVar (Either Text Text))
-  | Ended (Either Failure Text)
-  | Found Text (MVar [Text])
-  | Opened DocId Nat (MVar (Either Text Page))
-  | Searched (Optional Text) Text Nat (MVar (Either Text [Hit]))
-  | Viewed Text (MVar Text)
-  | Documented Text (MVar Text)
 
-{{
+suswa.code.Limits.doc = {{
 Limits of a running snippet: how long it may compute, not counting the time its
 requests take, and how many requests it may make.
 }}
-type suswa.code.Limits
-  = Limits {millis: Nat, requests: Nat}
 
-{{
+suswa.code.Ucm.doc = {{
 Where suswa gets what it needs to compile Unison code: the file of a codebase
 (its `unison.sqlite3`) and the UCM program. The codebase is only copied. Both
 come with the build: UCM is the one that Bazel pins and ships with each
 program. A version that is swapped in brings its own.
 }}
-type suswa.code.Ucm
-  = Ucm {codebase: Text, program: Text}
 
 {{
 Compiles the source of a snippet, whose `main` is what runs. `Left` with what
@@ -51,7 +55,7 @@ is wrong with it.
 suswa.code.compile :
   Ucm
   -> Text
-  ->{IO, Exception} Either Text ('{Exception, Knowledge, Codebase} Text)
+  ->{IO, Exception} Either Text ('{Exception, Codebase, Knowledge} Text)
 suswa.code.compile ucm source =
   use Text ++
   defines l = startsWith "main " l || startsWith "main:" l
@@ -85,8 +89,8 @@ thread.
 }}
 suswa.code.execute :
   Limits
-  -> '{Exception, Knowledge, Codebase} Text
-  ->{IO, Exception, Knowledge, Codebase} Text
+  -> '{Exception, Codebase, Knowledge} Text
+  ->{IO, Exception, Codebase, Knowledge} Text
 suswa.code.execute limits snippet =
   use Exception raise
   use Nat >=
@@ -94,15 +98,15 @@ suswa.code.execute limits snippet =
   events : MVar Event
   events = MVar.newEmpty()
   thread = concurrent.fork do internal.perform events snippet
-  stop : Failure ->{IO, Exception, Knowledge, Codebase} Text
+  stop : Failure ->{IO, Exception, Codebase, Knowledge} Text
   stop e =
     concurrent.kill thread
     raise e
   say why = stop (Generic.failure why ())
   answer :
     MVar a
-    -> '{IO, Exception, Knowledge, Codebase} a
-    ->{IO, Exception, Knowledge, Codebase} ()
+    -> '{IO, Exception, Codebase, Knowledge} a
+    ->{IO, Exception, Codebase, Knowledge} ()
   answer to work = match catch work with
     Right a -> MVar.put to a
     Left e  ->
@@ -116,7 +120,7 @@ suswa.code.execute limits snippet =
       else
         concurrent.sleep (milliseconds +2)
         wait end
-  go : Nat -> Nat ->{IO, Exception, Knowledge, Codebase} Text
+  go : Nat -> Nat ->{IO, Exception, Codebase, Knowledge} Text
   go left asked =
     use Nat + - / toText
     use Text ++
@@ -210,12 +214,13 @@ UCM's error doesn't name them.
 }}
 suswa.code.internal.advice : Text -> [Text]
 suswa.code.internal.advice source =
-  use List any drop zip
+  use List any
   use Text ++
   lines = List.map withoutTexts (Text.lines source)
   uses parts =
     any (l -> any (p -> Text.contains p (" " ++ l ++ " ")) parts) lines
   quoted l =
+    use List drop zip
     cs = toCharList l
     any
       (cases (a, (_, c)) -> a === ?\' && c === ?\')
@@ -334,7 +339,7 @@ to the file `result`. The type of its argument is what a snippet may do. An
 ability that isn't in it is a type error.
 }}
 suswa.code.internal.emit :
-  '{Exception, Knowledge, Codebase} Text -> '{IO, Exception} ()
+  '{Exception, Codebase, Knowledge} Text -> '{IO, Exception} ()
 suswa.code.internal.emit snippet = do
   use Value value
   v = value snippet
@@ -431,7 +436,7 @@ may be one of the runtime's operations with side effects, such as {type IO} and
 calls of C functions.
 }}
 suswa.code.internal.load :
-  Bytes ->{IO, Exception} '{Exception, Knowledge, Codebase} Text
+  Bytes ->{IO, Exception} '{Exception, Codebase, Knowledge} Text
 suswa.code.internal.load bytes =
   use Link Term
   use List map
@@ -518,7 +523,7 @@ suswa.code.internal.namesAt source numbers =
 The snippet's thread: runs it, passes its requests on, and reports its end.
 }}
 suswa.code.internal.perform :
-  MVar Event -> '{Exception, Knowledge, Codebase} Text ->{IO} ()
+  MVar Event -> '{Exception, Codebase, Knowledge} Text ->{IO} ()
 suswa.code.internal.perform events snippet =
   run : '{IO, Exception} Text
   run =
@@ -800,7 +805,7 @@ suswa.code.tests.io.execute = do
 What becomes of a snippet, with stand-ins for what it can ask.
 }}
 suswa.code.tests.outcome :
-  Limits -> '{Exception, Knowledge, Codebase} Text ->{IO} Either Text Text
+  Limits -> '{Exception, Codebase, Knowledge} Text ->{IO} Either Text Text
 suswa.code.tests.outcome limits snippet =
   answering : abilities.Request {Codebase} a ->{IO, Exception} a
   answering = cases

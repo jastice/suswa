@@ -1,14 +1,7 @@
-{{
-An open file descriptor, from {createExclusive} or inside {withLock}. Release
-it with {posix.close}.
-}}
-type suswa.posix.Fd
+unique[suswa.posix.Fd] type suswa.posix.Fd
   = Fd Int
 
-{{
-Raw C calls looked up by {Libc.load}. Each returns -1 on failure.
-}}
-type suswa.posix.internal.Raw
+unique[suswa.posix.internal.Raw] type suswa.posix.internal.Raw
   = { os : Os,
       openC : Pinned {IO} -> Int ->{IO} Int,
       fchmodC : Int -> Int ->{IO} Int,
@@ -18,19 +11,30 @@ type suswa.posix.internal.Raw
       linkC : Pinned {IO} -> Pinned {IO} ->{IO} Int,
       errnoC : '{IO} Int }
 
-{{
+unique[suswa.posix.Libc] type suswa.posix.Libc
+  = Libc internal.Raw
+
+unique[suswa.posix.Os] type suswa.posix.Os
+  = Darwin
+  | Linux
+
+suswa.posix.Fd.doc = {{
+An open file descriptor, from {createExclusive} or inside {withLock}. Release
+it with {posix.close}.
+}}
+
+suswa.posix.internal.Raw.doc = {{
+Raw C calls looked up by {Libc.load}. Each returns -1 on failure.
+}}
+
+suswa.posix.Libc.doc = {{
 A loaded C library: get one with {{ docLink (docEmbedTermLink do Libc.load) }}
 and pass it to the functions in `suswa.posix`.
 }}
-type suswa.posix.Libc
-  = Libc internal.Raw
 
-{{
+suswa.posix.Os.doc = {{
 The operating systems {type Libc} supports. Read it with {Libc.os}.
 }}
-type suswa.posix.Os
-  = Darwin
-  | Linux
 
 {{
 `close(2)` on the descriptor. Raises on failure. Not retried on `EINTR`: the

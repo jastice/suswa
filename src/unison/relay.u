@@ -1,47 +1,65 @@
-{{
-The number that names a chat. The interface that posts to it picks it.
-}}
-type suswa.relay.ChatId
+unique[suswa.relay.ChatId] type suswa.relay.ChatId
   = ChatId Int
 
-{{
-A message waiting in a chat's inbox. `updateId` grows with every message of the
-chat, so a turn can skip messages already appended. `date` is Unix seconds.
-}}
-type suswa.relay.InMessage
+unique[suswa.relay.InMessage] type suswa.relay.InMessage
   = { updateId : Nat, from : Text, date : Nat, text : Text }
 
-{{
-The key of a summary job: lowercase hex SHA-256 of the compactor ID's hex, a
-NUL byte, the system text, a NUL byte and the prompt text (UTF-8). Equal
-requests get equal keys, so posting a job twice is harmless.
-}}
-type suswa.relay.JobKey
+unique[suswa.relay.JobKey] type suswa.relay.JobKey
   = JobKey Text
 
-{{
-A summary job for the Worker's summariser: the compactor it belongs to, the
-Workers AI model to run (part of the compactor's identity, so the Worker runs
-exactly this one or fails the job), and the request {Compactor.summarize} would
-get.
-}}
-type suswa.relay.JobSpec
+unique[suswa.relay.JobSpec] type suswa.relay.JobSpec
   = { key : JobKey,
       compactor : CompactorId,
       model : Text,
       system : Text,
       prompt : Text }
 
-{{
-Where a posted summary job stands.
-}}
-type suswa.relay.JobStatus
+unique[suswa.relay.JobStatus] type suswa.relay.JobStatus
   = Done Text
   | Failed Text
   | Pending
   | Unknown
 
-{{
+unique[suswa.relay.Relay] ability suswa.relay.Relay where
+  closeTurn :
+    ChatId -> TurnId -> Optional Text -> Text -> ObjectId ->{Relay} ()
+  jobResults : [JobKey] ->{Relay} [JobStatus]
+  openTurn : ChatId ->{Relay} Optional Turn
+  postJobs : [JobSpec] ->{Relay} ()
+
+unique[suswa.relay.Turn] type suswa.relay.Turn
+  = { turnId : TurnId, messages : [InMessage] }
+
+unique[suswa.relay.TurnId] type suswa.relay.TurnId
+  = TurnId Text
+
+suswa.relay.ChatId.doc = {{
+The number that names a chat. The interface that posts to it picks it.
+}}
+
+suswa.relay.InMessage.doc = {{
+A message waiting in a chat's inbox. `updateId` grows with every message of the
+chat, so a turn can skip messages already appended. `date` is Unix seconds.
+}}
+
+suswa.relay.JobKey.doc = {{
+The key of a summary job: lowercase hex SHA-256 of the compactor ID's hex, a
+NUL byte, the system text, a NUL byte and the prompt text (UTF-8). Equal
+requests get equal keys, so posting a job twice is harmless.
+}}
+
+suswa.relay.JobSpec.doc = {{
+A summary job for the Worker's summariser: the compactor it belongs to, the
+Workers AI model to run (part of the compactor's identity, so the Worker runs
+exactly this one or fails the job), and the request {Compactor.summarize} would
+get.
+}}
+
+suswa.relay.JobStatus.doc = {{
+Where a posted summary job stands.
+}}
+
+suswa.relay.Relay.doc = {{
 The Worker's turn and summary operations, as the Grok Bot computer sees them.
 The HTTP form is in `docs/CONTRACT-4G.md`.
 
@@ -54,22 +72,12 @@ The HTTP form is in `docs/CONTRACT-4G.md`.
 * `postJobs jobs` queues summary jobs; known keys are ignored.
 * `jobResults keys` returns the status of each key, in order.
 }}
-ability suswa.relay.Relay where
-  closeTurn :
-    ChatId -> TurnId -> Optional Text -> Text -> ObjectId ->{Relay} ()
-  jobResults : [JobKey] ->{Relay} [JobStatus]
-  openTurn : ChatId ->{Relay} Optional Turn
-  postJobs : [JobSpec] ->{Relay} ()
 
-{{
+suswa.relay.Turn.doc = {{
 The chat's open turn as the Worker holds it: its ID and the inbox messages
 delivered with it, oldest first.
 }}
-type suswa.relay.Turn
-  = { turnId : TurnId, messages : [InMessage] }
 
-{{
+suswa.relay.TurnId.doc = {{
 The Worker's ID for one turn of a chat: opaque text, unique per turn.
 }}
-type suswa.relay.TurnId
-  = TurnId Text

@@ -1,30 +1,46 @@
-{{
+unique[suswa.tools.Action] type suswa.tools.Action
+  = Action {input: Json, result: Optional (Either Text Text), tool: Text}
+
+unique[suswa.tools.Effect] type suswa.tools.Effect
+  = Acts
+  | Reads
+
+unique[suswa.tools.Journal] type suswa.tools.Journal g
+  = Journal
+      {earlier: [Action], start: Text -> Json ->{g} Either Text Text ->{g} ()}
+
+unique[suswa.tools.Tool] type suswa.tools.Tool g
+  = Tool
+      { effect: Effect,
+        most: Optional Nat,
+        run: Json
+      ->{g, Exception} Text,
+        spec: ToolSpec}
+
+unique[suswa.tools.Tools] ability suswa.tools.Tools where
+  call : Text -> Json ->{Tools} Either Text Text
+  earlier : {Tools} [Action]
+  offered : {Tools} [ToolSpec]
+
+suswa.tools.Action.doc = {{
 A call of a tool that {Acts}, made in an earlier try of a turn: the tool, its
 arguments, and its result. `Left` is an error, and `None` means that the try
 stopped before the result was known, so it may have happened or not.
 }}
-type suswa.tools.Action
-  = Action {input: Json, result: Optional (Either Text Text), tool: Text}
 
-{{
+suswa.tools.Effect.doc = {{
 What a call of a tool does. `Reads`: nothing that matters if it happens again.
 `Acts`: it changes something, so {{ docLink (docEmbedTermLink do tools.run) }}
 records it and doesn't repeat it when a turn is started again.
 }}
-type suswa.tools.Effect
-  = Acts
-  | Reads
 
-{{
+suswa.tools.Journal.doc = {{
 The record of the calls that act. `earlier` are those of the earlier tries of
 this turn, oldest first. `start tool input` records that a call begins, before
 it runs, and returns the function that records its result.
 }}
-type suswa.tools.Journal g
-  = Journal
-      {earlier: [Action], start: Text -> Json ->{g} Either Text Text ->{g} ()}
 
-{{
+suswa.tools.Tool.doc = {{
 A tool the model may call.
 
 * `spec`: what the model is told about it.
@@ -34,25 +50,14 @@ A tool the model may call.
 * `run`: does the work, from the JSON arguments. A failure it raises becomes an
   error result for the model.
 }}
-type suswa.tools.Tool g
-  = Tool
-      { effect: Effect,
-        most: Optional Nat,
-        run: Json
-      ->{g, Exception} Text,
-        spec: ToolSpec}
 
-{{
+suswa.tools.Tools.doc = {{
 The tools a turn has besides those for its own memory.
 
 * `offered`: what the model is told about them.
 * `earlier`: the calls that earlier tries of this turn made.
 * `call name input` runs a tool. `Left` says for the model what went wrong.
 }}
-ability suswa.tools.Tools where
-  call : Text -> Json ->{Tools} Either Text Text
-  earlier : {Tools} [Action]
-  offered : {Tools} [ToolSpec]
 
 {{
 What the model is told about the calls of earlier tries. `None` if there are

@@ -1,18 +1,7 @@
-{{
-What requests are answered from: the settings, the relay and what the versions
-share. There is no memory repository here, since only the working version has
-it.
-}}
-type suswa.local.api.Site
+unique[suswa.local.api.Site] type suswa.local.api.Site
   = Site {inbox: Inbox, settings: local.Settings, shared: Shared}
 
-{{
-What the local relay keeps for one chat: the last number given out (messages
-and turns share the counter), the inbox (oldest first), the open turn, why the
-last turn was given up, if it was, and the keys of the last messages sent with
-one, oldest first, so that sending a message again doesn't add it twice.
-}}
-type suswa.local.ChatState
+unique[suswa.local.ChatState] type suswa.local.ChatState
   = ChatState
       { inbox: [InMessage],
         last: Nat,
@@ -20,13 +9,7 @@ type suswa.local.ChatState
         problem: Optional Text,
         sent: [Text]}
 
-{{
-A finished turn: its messages, the reply sent (none if it ended without one),
-the agent commit the reply was recorded in, when it closed (Unix milliseconds),
-and the model's reasoning, if it gave any. The reasoning is for the page only:
-it is not part of the agent's memory.
-}}
-type suswa.local.ClosedTurn
+unique[suswa.local.ClosedTurn] type suswa.local.ClosedTurn
   = ClosedTurn
       { closedAt: Nat,
         head: Text,
@@ -35,51 +18,152 @@ type suswa.local.ClosedTurn
         reasoning: Optional Text,
         reply: Optional Text}
 
-{{
-The local service as a test runs it. `env` is added to the test's variables.
-}}
-type suswa.local.e2e.Service
+unique[suswa.local.e2e.Service] type suswa.local.e2e.Service
   = { launcher : Text,
       state : Text,
       port : Nat,
       env : Ref {IO} [(Text, Text)],
       proc : Ref {IO} (Optional Proc) }
 
-{{
-A step of a streamed answer.
-}}
-type suswa.local.e2e.Step
+unique[suswa.local.e2e.Step] type suswa.local.e2e.Step
   = Break
   | Hold ('{IO, Exception} ())
   | Reasoning Text
   | Said Text
   | Noting Text
 
-{{
-What a streaming model server was asked and how it answers. A script is the
-steps of one answer. `requests` are those it had to answer, `reads` those that
-only read the memory. While `broken` is set, a request without tools is
-refused. `gate` holds back a read while it is false.
-}}
-type suswa.local.e2e.Streaming
+unique[suswa.local.e2e.Streaming] type suswa.local.e2e.Streaming
   = { scripts : Ref {IO} [[Step]],
       requests : Ref {IO} [Json],
       reads : Ref {IO} [Json],
       broken : Ref {IO} Boolean,
       gate : Ref {IO} Boolean }
 
-{{
-A model that makes the tool calls in `calls`, then answers. It keeps the
-results (text and whether it is an error) and the last request.
-}}
-type suswa.local.e2e.Tooled
+unique[suswa.local.e2e.Tooled] type suswa.local.e2e.Tooled
   = { calls : Ref {IO} [(Text, Json)],
       results : Ref {IO} [(Text, Boolean)],
       asked : Ref {IO} Json,
       reads : Ref {IO} [Json],
       url : Text }
 
-{{
+unique[suswa.local.Inbox] type suswa.local.Inbox
+  = Inbox {libc: Libc, lock: MVar (), root: Text}
+
+unique[suswa.local.Live] type suswa.local.Live
+  = { reasoning : Text, text : Text }
+
+unique[suswa.local.ModelApi] type suswa.local.ModelApi
+  = AnthropicApi
+  | OpenAiApi [(Text, Json)]
+
+unique[suswa.local.ModelServer] type suswa.local.ModelServer
+  = { dir : Text, command : [Text], stamp : Text, keep : Nat, grace : Nat }
+
+unique[suswa.local.ModelServer.Loaded] type suswa.local.ModelServer.Loaded
+  = { key : ([Text], Text),
+      port : Nat,
+      input : Handle,
+      process : Process,
+      active : Nat,
+      last : Nat }
+
+unique[suswa.local.OpenTurn] type suswa.local.OpenTurn
+  = OpenTurn {attempts: Nat, name: Text, size: Nat}
+
+unique[suswa.local.Service] type suswa.local.Service
+  = { settings : local.Settings,
+      inbox : Inbox,
+      store : GitStore,
+      model :
+  Nat
+  -> (Delta ->{IO, Exception} ())
+  -> model.Request
+  ->{IO, Exception} Response,
+      live : Ref {IO} (Map (ChatId, TurnId) Live),
+      tools : [tools.Tool {IO, Exception}] }
+
+unique[suswa.local.Settings] type suswa.local.Settings
+  = { model : anthropic.Config,
+      build : Text,
+      stateDir : Text,
+      port : Nat,
+      hosts : [Text],
+      user : Text,
+      turnMillis : Nat,
+      retryPause : Duration,
+      maxStarts : Nat,
+      summaryTokens : Nat,
+      logins : [Text],
+      webDir : Optional Text,
+      api : ModelApi,
+      images : Boolean,
+      obsidian : Obsidian,
+      server : Optional ModelServer,
+      code : Optional Ucm }
+
+unique[suswa.local.swap.Program] type suswa.local.swap.Program
+  = Program (Shared ->{IO, Exception} Running)
+
+unique[suswa.local.swap.Running] type suswa.local.swap.Running
+  = Running
+      { answer: HttpRequest
+      ->{IO, Exception} HttpResponse,
+        work: '{IO} Boolean
+      -> ((ChatId -> TurnId ->{IO} ()) ->{IO} ())
+      ->{IO, Exception} ()}
+
+unique[suswa.local.swap.Shared] type suswa.local.swap.Shared
+  = Shared
+      { id: Text,
+        live: Ref {IO} (Map (ChatId, TurnId) Live),
+        lock: MVar (),
+        page: Map Text Text,
+        server: MVar (Optional Loaded),
+        wake: ChatId
+      -> TurnId
+      ->{IO} ()}
+
+suswa.local.api.Site.doc = {{
+What requests are answered from: the settings, the relay and what the versions
+share. There is no memory repository here, since only the working version has
+it.
+}}
+
+suswa.local.ChatState.doc = {{
+What the local relay keeps for one chat: the last number given out (messages
+and turns share the counter), the inbox (oldest first), the open turn, why the
+last turn was given up, if it was, and the keys of the last messages sent with
+one, oldest first, so that sending a message again doesn't add it twice.
+}}
+
+suswa.local.ClosedTurn.doc = {{
+A finished turn: its messages, the reply sent (none if it ended without one),
+the agent commit the reply was recorded in, when it closed (Unix milliseconds),
+and the model's reasoning, if it gave any. The reasoning is for the page only:
+it is not part of the agent's memory.
+}}
+
+suswa.local.e2e.Service.doc = {{
+The local service as a test runs it. `env` is added to the test's variables.
+}}
+
+suswa.local.e2e.Step.doc = {{
+A step of a streamed answer.
+}}
+
+suswa.local.e2e.Streaming.doc = {{
+What a streaming model server was asked and how it answers. A script is the
+steps of one answer. `requests` are those it had to answer, `reads` those that
+only read the memory. While `broken` is set, a request without tools is
+refused. `gate` holds back a read while it is false.
+}}
+
+suswa.local.e2e.Tooled.doc = {{
+A model that makes the tool calls in `calls`, then answers. It keeps the
+results (text and whether it is an error) and the last request.
+}}
+
+suswa.local.Inbox.doc = {{
 The local relay: the turns and summary jobs the Worker keeps in Phase 4G, as
 files under one directory.
 
@@ -94,26 +178,19 @@ Every file is written under a temporary name, synced and renamed, so a crash
 leaves the old file or the new one. One lock serialises all changes, so open a
 directory once per process.
 }}
-type suswa.local.Inbox
-  = Inbox {libc: Libc, lock: MVar (), root: Text}
 
-{{
+suswa.local.Live.doc = {{
 What the model has written so far in an open turn: its reasoning in all the
 turn's model calls, and the text of the current one. The text is the answer
 only if the call ends without calling a tool. It is kept in memory only.
 }}
-type suswa.local.Live
-  = { reasoning : Text, text : Text }
 
-{{
+suswa.local.ModelApi.doc = {{
 Which API the model server speaks: the Anthropic Messages API, or OpenAI-style
 chat completions with these sampling fields in each request.
 }}
-type suswa.local.ModelApi
-  = AnthropicApi
-  | OpenAiApi [(Text, Json)]
 
-{{
+suswa.local.ModelServer.doc = {{
 How to start a model server on this machine.
 
 * `dir`: the directory to start it in.
@@ -126,50 +203,28 @@ How to start a model server on this machine.
 
 Two versions with the same `command` and `stamp` use the same server.
 }}
-type suswa.local.ModelServer
-  = { dir : Text, command : [Text], stamp : Text, keep : Nat, grace : Nat }
 
-{{
+suswa.local.ModelServer.Loaded.doc = {{
 A model server that runs: its command and stamp, its port, its process and that
 one's input, how many requests it's working on, and when the last one ended, in
 milliseconds. It stops when `input` is closed, and so also with this process,
 however that ends.
 }}
-type suswa.local.ModelServer.Loaded
-  = { key : ([Text], Text),
-      port : Nat,
-      input : Handle,
-      process : Process,
-      active : Nat,
-      last : Nat }
 
-{{
+suswa.local.OpenTurn.doc = {{
 The turn a chat has open: its ID, how many messages at the front of the inbox
 belong to it, and how often it has been started.
 }}
-type suswa.local.OpenTurn
-  = OpenTurn {attempts: Nat, name: Text, size: Nat}
 
-{{
+suswa.local.Service.doc = {{
 The running service: its settings, the relay, the memory repository, the model
 (a function of the most milliseconds a call may take, what to do with each
 piece of its answer as it comes, and the request), what the model has written
 so far in each turn that is being worked on, and the agent's tools besides
 those for its memory and its knowledge.
 }}
-type suswa.local.Service
-  = { settings : local.Settings,
-      inbox : Inbox,
-      store : GitStore,
-      model :
-  Nat
-  -> (Delta ->{IO, Exception} ())
-  -> model.Request
-  ->{IO, Exception} Response,
-      live : Ref {IO} (Map (ChatId, TurnId) Live),
-      tools : [tools.Tool {IO, Exception}] }
 
-{{
+suswa.local.Settings.doc = {{
 Settings of the local service, from environment variables
 ({local.Settings.parse}):
 
@@ -224,32 +279,12 @@ Settings of the local service, from environment variables
 
 `model` holds the key, so never print a whole `Settings`.
 }}
-type suswa.local.Settings
-  = { model : anthropic.Config,
-      build : Text,
-      stateDir : Text,
-      port : Nat,
-      hosts : [Text],
-      user : Text,
-      turnMillis : Nat,
-      retryPause : Duration,
-      maxStarts : Nat,
-      summaryTokens : Nat,
-      logins : [Text],
-      webDir : Optional Text,
-      api : ModelApi,
-      images : Boolean,
-      obsidian : Obsidian,
-      server : Optional ModelServer,
-      code : Optional Ucm }
 
-{{
+suswa.local.swap.Program.doc = {{
 A version of the service, as code. A running service can load one and start it.
 }}
-type suswa.local.swap.Program
-  = Program (Shared ->{IO, Exception} Running)
 
-{{
+suswa.local.swap.Running.doc = {{
 A version that has been started.
 
 * `answer` answers requests. It works for as long as the process runs, also
@@ -259,15 +294,8 @@ A version that has been started.
   repository has one writer. Once it has the repository, it gives `ready` the
   function that starts a chat's turn, and then runs the turns that are open.
 }}
-type suswa.local.swap.Running
-  = Running
-      { answer: HttpRequest
-      ->{IO, Exception} HttpResponse,
-        work: '{IO} Boolean
-      -> ((ChatId -> TurnId ->{IO} ()) ->{IO} ())
-      ->{IO, Exception} ()}
 
-{{
+suswa.local.swap.Shared.doc = {{
 What the process gives every version of the service that it runs: the version's
 ID, the page's files (name and text), the lock for changes to the relay
 directory, what the model has written so far in the turns being worked on, and
@@ -275,21 +303,12 @@ how to say that a chat has an open turn. Whichever version runs the turns then
 hears of it. `server` holds the model server that runs, if any. Versions share
 it, so that one with the same model needn't load it again.
 }}
-type suswa.local.swap.Shared
-  = Shared
-      { id: Text,
-        live: Ref {IO} (Map (ChatId, TurnId) Live),
-        lock: MVar (),
-        page: Map Text Text,
-        server: MVar (Optional Loaded),
-        wake: ChatId
-      -> TurnId
-      ->{IO} ()}
 
 {{
 Whether the sender may use the service. A request that came through '''
   tailscale
   serve
+
 ''' needs an allowed `Tailscale-User-Login`; Serve sets that header itself and
 drops one the client sent. A request counts as coming through Serve unless its
 `Host` is the service's own address and it has none of the headers a proxy
@@ -861,6 +880,7 @@ suswa.local.codec.optional f = cases
 A request to the model as JSON, for the page: '''
   {at, model, system, tools,
   messages, images}
+
 '''. `at` is when it was sent (Unix milliseconds), and `images` the names of
 the pictures that went with it. Each message has its `role` and its `blocks`,
 by `type`: `text`, `call` (a tool call, its `input` as JSON text), `result` (of
@@ -1443,7 +1463,7 @@ suswa.local.e2e.code limits self launcher codebase swapper state =
       Service.until s 20 "the memory to be read again" do
         not (List.isEmpty reads())
       lastRead = getOrElse Null (List.last reads())
-      part name j = unmarked (at [name] j)
+      part name j = e2e.unmarked (at [name] j)
       List.foreach
         (name ->
           check
@@ -3433,7 +3453,7 @@ suswa.local.e2e.streamWith launcher state api =
     wait 20 "the turn after the diary" do not waiting()
     asked = getOrElse Null (last withTools())
     rest q =
-      match unmarked q with
+      match e2e.unmarked q with
         Object fields ->
           Object
             (filter
@@ -4270,23 +4290,6 @@ suswa.local.images.ending bytes =
   else if take 3 bytes === 0xsffd8ff then Some "jpg" else None
 
 {{
-The media type of a stored image, from its name: 64 lower-case hex digits (the
-SHA-256 of the file) and `.png` or `.jpg`. `None` for every other text, so a
-name that passes is safe in a path.
-}}
-suswa.local.images.kind : Text -> Optional Text
-suswa.local.images.kind name =
-  digits = toCharList "0123456789abcdef"
-  hash = Text.take 64 name
-  isHash =
-    Text.size hash === 64
-      && List.all (c -> List.contains c digits) (toCharList hash)
-  match Text.drop 64 name with
-    ".png" | isHash -> Some "image/png"
-    ".jpg" | isHash -> Some "image/jpeg"
-    _      -> None
-
-{{
 The largest image the service takes, in bytes. The page makes them smaller than
 that.
 }}
@@ -4298,29 +4301,6 @@ How many images a model call gets: the newest ones in the view.
 }}
 suswa.local.images.newest : Nat
 suswa.local.images.newest = 8
-
-{{
-Cut a text after each `[image <name>]` in it. Each piece ends with such a mark
-and has its name, except the last one. The pieces together are the text.
-}}
-suswa.local.images.pieces : Text -> [(Text, Optional Text)]
-suswa.local.images.pieces t =
-  use List :+
-  use Text ++ drop take
-  mark = "[image "
-  step :
-    ([(Text, Optional Text)], Text) -> Text -> ([(Text, Optional Text)], Text)
-  step acc piece =
-    (out, before) = acc
-    name = take 68 piece
-    if isSome (images.kind name) && take 1 (drop 68 piece) === "]" then
-      (out :+ (before ++ mark ++ name ++ "]", Some name), drop 69 piece)
-    else (out, before ++ mark ++ piece)
-  match splitOnText mark t with
-    []            -> []
-    first +: rest ->
-      (out, end) = List.foldLeft step ([], first) rest
-      out :+ (end, None)
 
 suswa.local.images.tests.attaches.doc = {{
 Images go right after their mention, only the last ones, and the text stays the
@@ -4381,7 +4361,8 @@ directory.
 test> suswa.local.images.tests.names = 
   test.verify do
     use Text ++ repeat
-    use images ending kind
+    use images ending
+    use pictures kind
     use test ensureEqual
     h = repeat 64 "0"
     ensureEqual (kind (h ++ ".png")) (Some "image/png")
@@ -4509,7 +4490,7 @@ A stored image and its media type. `None` if there is none of that name.
 suswa.local.Inbox.image :
   Inbox -> Text ->{IO, Exception} Optional (Text, Bytes)
 suswa.local.Inbox.image i name =
-  match (images.kind name, imagePath i name) with
+  match (pictures.kind name, imagePath i name) with
     (Some kind, Some path) ->
       if FilePath.exists (FilePath path) then
         Some (kind, readFile (FilePath path))
@@ -4523,7 +4504,7 @@ suswa.local.Inbox.imagePath : Inbox -> Text -> Optional Text
 suswa.local.Inbox.imagePath i name =
   use Text ++
   (Inbox r) = i
-  Optional.map (_ -> r@root ++ "/images/" ++ name) (images.kind name)
+  Optional.map (_ -> r@root ++ "/images/" ++ name) (pictures.kind name)
 
 suswa.local.Inbox.internal.jobPath : Inbox -> Text -> JobKey -> Text
 suswa.local.Inbox.internal.jobPath i kind key =
@@ -4913,7 +4894,7 @@ suswa.local.loopConfig =
     [ "You are the personal assistant of one person, in a private chat on a web page."
     , "Your memory of the chat is in the first message: a view of the conversation so far, with this turn's new messages at the end."
     , "It is a list of one-line summaries, id|text, that starts with how to read it. To see what is under a line, call zoom with its id. What a line only hints at, open before you rely on it."
-    , "A line like [image <name>] in a message stands for a picture the person sent. The newest pictures are attached right after their lines. Of an older one you see only the line: say so if you need it again, and don't guess what it showed."
+    , "A line like [image <name>] in a message stands for a picture the person sent. It is attached right after its line, so zoom to a message to see its picture again. A line that sums up several messages only tells what their pictures showed. When a picture is not attached, don't guess what it showed."
     , "Use note for facts worth keeping across turns, such as names, preferences and decisions. Notes appear in later views."
     , "If you need tools, call them first, without writing the answer yet. Your answer is the text you write in the response that calls no tool. It ends the turn, so it must be complete. You may use Markdown. To quote a source that is HTML, such as a table from an encyclopedia, put its HTML in the answer as it is, on lines of its own: the page shows it as an excerpt, without images, scripts and styles."
     ]
@@ -5027,6 +5008,7 @@ starts.
 suswa.local.ModelServer.rest :
   MVar (Optional Loaded) -> Optional ModelServer ->{IO, Exception} ()
 suswa.local.ModelServer.rest slot mine =
+  use ModelServer keep
   use Nat * - >=
   use Text ++
   why l =

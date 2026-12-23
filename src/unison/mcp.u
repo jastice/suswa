@@ -1,20 +1,22 @@
-{{
-A stdio MCP server: its name and version (for `serverInfo`) and its tools.
-}}
-type suswa.mcp.Server
+unique[suswa.mcp.Server] type suswa.mcp.Server
   = { name : Text, version : Text, tools : [mcp.Tool] }
 
-{{
+unique[suswa.mcp.Tool] type suswa.mcp.Tool
+  = { name : Text,
+      description : Text,
+      inputSchema : Json,
+      handler : Json ->{IO, Exception} Text }
+
+suswa.mcp.Server.doc = {{
+A stdio MCP server: its name and version (for `serverInfo`) and its tools.
+}}
+
+suswa.mcp.Tool.doc = {{
 A tool the server offers. `handler` receives the `arguments` object of the
 `tools/call` request (an empty JSON object when the client sent none) and
 returns the text of the result. An exception raised by the handler becomes a
 tool result with `isError: true`, not a protocol error.
 }}
-type suswa.mcp.Tool
-  = { name : Text,
-      description : Text,
-      inputSchema : Json,
-      handler : Json ->{IO, Exception} Text }
 
 {{
 The version to answer `initialize` with: the client's if supported, else the

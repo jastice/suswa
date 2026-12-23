@@ -228,6 +228,9 @@ this turn's messages in full. The design and the prompts are those of
   view, so a later question can still be about an earlier image. Of older ones
   the model sees only the line. `zoom` brings an old image back, because its
   result has the line in it.
+- A line of the memory that stands for one message keeps the image's line, so
+  the image stays attached to it. A summary job that merges lines gets their
+  images, says in words what they showed, and its line names them no more.
 - With `SUSWA_IMAGES=no` the lines stay text. So a chat with images still works
   after a change to a model that can't see.
 - Nothing deletes images, also not one that was added and never sent.

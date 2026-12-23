@@ -1,12 +1,4 @@
-{{
-Settings for the Anthropic Messages API handler: `apiKey` (sent as the
-`x-api-key` header and never put in an error message), the `model` ID, the
-`baseUrl` (no trailing slash), `maxAttempts`, the number of tries in all for a
-call, retries included, `callTimeout`, how long one try may take, and `effort`,
-how much the model should think (`output_config.effort`; `None` leaves it to
-the server).
-}}
-type suswa.model.anthropic.Config
+unique[suswa.model.anthropic.Config] type suswa.model.anthropic.Config
   = { apiKey : Text,
       model : Text,
       baseUrl : Text,
@@ -14,7 +6,84 @@ type suswa.model.anthropic.Config
       callTimeout : Duration,
       effort : Optional Text }
 
-{{
+unique[suswa.model.anthropic.internal.Partial] type suswa.model.anthropic.internal.Partial
+  = { head : Json,
+      blocks : [Json],
+      open : Optional (Json, Text),
+      ended : Boolean,
+      problem : Optional Json }
+
+unique[suswa.model.Block] type suswa.model.Block
+  = ImageBlock Text Text
+  | Opaque Json
+  | TextBlock Text
+  | CachedText Text
+  | ToolResult Text Text Boolean
+  | ToolUse Text Text Json
+
+unique[suswa.model.Delta] type suswa.model.Delta
+  = TextDelta Text
+  | ReasoningDelta Text
+
+unique[suswa.model.Message] type suswa.model.Message
+  = { role : model.Role, content : [Block] }
+
+unique[suswa.model.Model] ability suswa.model.Model where
+  complete : model.Request ->{Model} Response
+
+unique[suswa.model.openai.Config] type suswa.model.openai.Config
+  = { server : anthropic.Config, sampling : [(Text, Json)] }
+
+unique[suswa.model.openai.internal.Partial] type suswa.model.openai.internal.Partial
+  = { content : Text,
+      reasoning : Text,
+      calls : [Json],
+      finish : Optional Json,
+      model : Json,
+      usage : Json,
+      ended : Boolean,
+      problem : Optional Json }
+
+unique[suswa.model.Request] type suswa.model.Request
+  = { system : Text,
+      messages : [model.Message],
+      tools : [ToolSpec],
+      maxTokens : Nat }
+
+unique[suswa.model.Response] type suswa.model.Response
+  = { content : [Block], stop : StopReason, usage : Usage, model : Text }
+
+unique[suswa.model.Role] type suswa.model.Role
+  = User
+  | Assistant
+
+unique[suswa.model.sse.Reader] type suswa.model.sse.Reader s
+  = { start : s,
+      step : Json -> s -> (s, Optional Delta),
+      finish : s -> Optional Json }
+
+unique[suswa.model.StopReason] type suswa.model.StopReason
+  = EndTurn
+  | StopToolUse
+  | MaxTokens
+  | StopOther Text
+
+unique[suswa.model.ToolSpec] type suswa.model.ToolSpec
+  = { name : Text, description : Text, inputSchema : Json }
+
+unique[suswa.model.Usage] type suswa.model.Usage
+  = { input : Nat, output : Nat, cacheRead : Nat, cacheWrite : Nat }
+
+suswa.model.anthropic.Config.doc = {{
+Settings for the Anthropic Messages API handler: `apiKey` (sent as the
+`x-api-key` header and never put in an error message), the `model` ID, the
+`baseUrl` (no trailing slash), `maxAttempts`, the number of tries in all for a
+call, retries included, `callTimeout`, how long one try may take, and `effort`,
+how much the model should think (`output_config.effort`; `None` leaves it to
+the server).
+}}
+
+suswa.model.anthropic.internal.Partial.doc = {{
 A streamed Messages API reply, as far as it has been read.
 
 * `head`: the `message` object of `message_start`, with the stop reason and the
@@ -24,14 +93,8 @@ A streamed Messages API reply, as far as it has been read.
 * `ended`: whether `message_stop` or an `error` event has come.
 * `problem`: the `error` event.
 }}
-type suswa.model.anthropic.internal.Partial
-  = { head : Json,
-      blocks : [Json],
-      open : Optional (Json, Text),
-      ended : Boolean,
-      problem : Optional Json }
 
-{{
+suswa.model.Block.doc = {{
 One piece of a message.
 
 * `TextBlock text`: plain text.
@@ -54,125 +117,77 @@ One piece of a message.
   loop appends it to the history without looking inside. It is neither text nor
   a tool call, so a response made only of opaque blocks counts as empty.
 }}
-type suswa.model.Block
-  = ImageBlock Text Text
-  | Opaque Json
-  | TextBlock Text
-  | CachedText Text
-  | ToolResult Text Text Boolean
-  | ToolUse Text Text Json
 
-{{
+suswa.model.Delta.doc = {{
 A piece of a model's answer, reported while the model is still writing: text of
 the answer, or text of the reasoning before it.
 }}
-type suswa.model.Delta
-  = TextDelta Text
-  | ReasoningDelta Text
 
-{{
+suswa.model.Message.doc = {{
 A message in a conversation with the model: its role and its blocks, in order.
 }}
-type suswa.model.Message
-  = { role : model.Role, content : [Block] }
 
-{{
+suswa.model.Model.doc = {{
 Calling a chat model. Each provider is a handler (the Anthropic Messages API
 first, see `docs/CONTRACT-4A.md`). `complete` raises through the handler's
 `Exception` when the call fails after the handler's retries.
 }}
-ability suswa.model.Model where
-  complete : model.Request ->{Model} Response
 
-{{
+suswa.model.openai.Config.doc = {{
 How to reach an OpenAI-style chat completions server, such as Meta's
 `muse-inference`. `server` holds the address, model, key, retries, timeout and
 effort, as for the Anthropic handler. `sampling` are extra number fields of
 each request, such as `temperature`. A server that gets none uses its own
 defaults, which for `muse-inference` means greedy decoding.
 }}
-type suswa.model.openai.Config
-  = { server : anthropic.Config, sampling : [(Text, Json)] }
 
-{{
+suswa.model.openai.internal.Partial.doc = {{
 A streamed chat completion, as far as it has been read: the text, the
 reasoning, the tool calls (as the API writes them), why it stopped, the last
 event's model and token counts, whether `[DONE]` has come, and an `error`
 event.
 }}
-type suswa.model.openai.internal.Partial
-  = { content : Text,
-      reasoning : Text,
-      calls : [Json],
-      finish : Optional Json,
-      model : Json,
-      usage : Json,
-      ended : Boolean,
-      problem : Optional Json }
 
-{{
+suswa.model.Request.doc = {{
 One model call, independent of the provider. `system` is the system prompt,
 `messages` the conversation so far (it starts with a {model.Role.User} message
 and alternates), `tools` the tools the model may call, and `maxTokens` caps the
 output. The handler picks the model ID and decides where cache breakpoints go.
 }}
-type suswa.model.Request
-  = { system : Text,
-      messages : [model.Message],
-      tools : [ToolSpec],
-      maxTokens : Nat }
 
-{{
+suswa.model.Response.doc = {{
 The model's answer: its blocks (text and tool calls, in order), why it stopped,
 the token counts, and the model ID that answered.
 }}
-type suswa.model.Response
-  = { content : [Block], stop : StopReason, usage : Usage, model : Text }
 
-{{
+suswa.model.Role.doc = {{
 Who wrote a {type model.Message}: the harness ({model.Role.User}, which also
 carries tool results) or the model ({model.Role.Assistant}).
 }}
-type suswa.model.Role
-  = User
-  | Assistant
 
-{{
+suswa.model.sse.Reader.doc = {{
 How to put a streamed reply together. `start` is the state before the first
 event; `step` takes in one event and may report a piece of text; `finish` gives
 the body the server would have sent without streaming, once the last event has
 come.
 }}
-type suswa.model.sse.Reader s
-  = { start : s,
-      step : Json -> s -> (s, Optional Delta),
-      finish : s -> Optional Json }
 
-{{
+suswa.model.StopReason.doc = {{
 Why the model stopped: it finished ({StopReason.EndTurn}), it wants tools run
 ({StopReason.StopToolUse}), it hit `maxTokens` ({StopReason.MaxTokens}), or
 anything else the provider reports ({StopReason.StopOther}, with its name).
 }}
-type suswa.model.StopReason
-  = EndTurn
-  | StopToolUse
-  | MaxTokens
-  | StopOther Text
 
-{{
+suswa.model.ToolSpec.doc = {{
 A tool the model may call: its name, a description for the model, and a JSON
 Schema for its input (an object schema).
 }}
-type suswa.model.ToolSpec
-  = { name : Text, description : Text, inputSchema : Json }
 
-{{
+suswa.model.Usage.doc = {{
 Token counts for one call. `cacheRead` and `cacheWrite` are the input tokens
 read from or written to the provider's prompt cache. They are 0 where the
 provider doesn't report them.
 }}
-type suswa.model.Usage
-  = { input : Nat, output : Nat, cacheRead : Nat, cacheWrite : Nat }
 
 {{
 The default settings for an API key: model `claude-sonnet-5-5`, base URL
