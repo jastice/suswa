@@ -229,7 +229,7 @@ suswa.harness.e2e.main =
           seen = IO.ref []
           worker = worker.start "tok"
           model = e2e.anthropic seen
-          port = tests.freePort()
+          port = freePort()
           url p = "http://127.0.0.1:" ++ Nat.toText p
           proc =
             spawn
@@ -258,7 +258,6 @@ suswa.harness.e2e.main =
             message =
               object
                 [ ("updateId", nat n)
-                , ("messageId", nat n)
                 , ("from", Json.text "Ann")
                 , ("date", nat (1700000000 + n))
                 , ("text", Json.text text)
@@ -374,11 +373,11 @@ short.
 suswa.harness.loop.defaultInstructions : Text
 suswa.harness.loop.defaultInstructions =
   lines =
-    [ "You are the assistant of a Telegram chat. The chat may be a group with several senders; each message says who wrote it."
+    [ "You are the assistant of a chat. The chat may be a group with several senders; each message says who wrote it."
     , "Your memory of the chat is in the first message: a view of the conversation so far, with this turn's new messages at the end."
     , "It is a list of one-line summaries, id|text, that starts with how to read it. To see what is under a line, call zoom with its id. What a line only hints at, open before you rely on it."
     , "Use note for facts worth keeping across turns, such as names, preferences and decisions. Notes appear in later views."
-    , "Answer exactly once, by calling reply with your answer. That ends the turn. Write plain text for Telegram: short, no Markdown headings or tables."
+    , "Answer exactly once, by calling reply with your answer. That ends the turn. Write plain text: short, no Markdown headings or tables."
     ]
   Text.join "\n\n" lines
 
@@ -413,7 +412,7 @@ suswa.harness.loop.internal.callTool :
   -> ChatId
   -> TurnId
   -> (Text, Text, Json)
-  ->{MemStore, Exception, Relay, Tools} (Block, Optional ObjectId)
+  ->{Relay, MemStore, Exception, Tools} (Block, Optional ObjectId)
 suswa.harness.loop.internal.callTool tcfg chat t = cases
   (id, name, input) ->
     if name Text.== "reply" then
@@ -504,7 +503,7 @@ The tools for the agent's own memory in a turn. A note is part of the turn's
 memory, not an action in the world, so it isn't recorded as one.
 }}
 suswa.harness.loop.internal.memoryTools :
-  TurnConfig -> ChatId -> TurnId -> [tools.Tool {g, MemStore, Relay}]
+  TurnConfig -> ChatId -> TurnId -> [tools.Tool {g, Relay, MemStore}]
 suswa.harness.loop.internal.memoryTools tcfg chat t =
   use tools.Tool Tool
   look input = capResult (turn.zoom tcfg chat (textArg "id" input))
@@ -560,7 +559,7 @@ suswa.harness.loop.internal.rounds :
   -> [model.Message]
   -> Nat
   -> Usage
-  ->{MemStore, Exception, Model, Relay, Tools} TurnOutcome
+  ->{Relay, MemStore, Exception, Model, Tools} TurnOutcome
 suswa.harness.loop.internal.rounds lc tcfg chat t msgs n usage =
   use List :+ filterMap
   use Nat + >=
@@ -568,7 +567,7 @@ suswa.harness.loop.internal.rounds lc tcfg chat t msgs n usage =
   use model.Message Message
   use model.Role Assistant User
   if n >= maxRounds lc then
-    loop.internal.fail
+    pack.internal.fail
       ("harness: no reply after "
         Text.++ Nat.toText n
         Text.++ " rounds; the turn stays open for a retry")
@@ -617,7 +616,7 @@ suswa.harness.loop.internal.runCalls :
   -> TurnId
   -> [(Text, Text, Json)]
   -> [Block]
-  ->{MemStore, Exception, Relay, Tools} ([Block], Optional ObjectId)
+  ->{Relay, MemStore, Exception, Tools} ([Block], Optional ObjectId)
 suswa.harness.loop.internal.runCalls tcfg chat t calls acc =
   match calls with
     [] -> (acc, None)
@@ -710,7 +709,7 @@ suswa.harness.loop.runTurn :
   LoopConfig
   -> TurnConfig
   -> ChatId
-  ->{MemStore, Exception, Model, Relay} TurnOutcome
+  ->{Relay, MemStore, Exception, Model} TurnOutcome
 suswa.harness.loop.runTurn lc tcfg chat = 
   tools.none do runTurnWith lc tcfg chat
 
@@ -723,7 +722,7 @@ suswa.harness.loop.runTurnWith :
   LoopConfig
   -> TurnConfig
   -> ChatId
-  ->{MemStore, Exception, Model, Relay, Tools} TurnOutcome
+  ->{Relay, MemStore, Exception, Model, Tools} TurnOutcome
 suswa.harness.loop.runTurnWith lc tcfg chat = match begin tcfg chat with
   NoOpenTurn      -> NoTurn
   Answered t _ _  -> AlreadyAnswered t
@@ -748,7 +747,7 @@ suswa.harness.loop.testing.drive :
   LoopConfig
   -> TurnConfig
   -> [Response]
-  -> '{MemStore, Relay} Either Failure (TurnOutcome, [model.Request])
+  -> '{Relay, MemStore} Either Failure (TurnOutcome, [model.Request])
 suswa.harness.loop.testing.drive lc tcfg responses =
   driveWith lc tcfg (runModel.pick responses)
 
@@ -760,7 +759,7 @@ suswa.harness.loop.testing.driveRefusingClose :
   LoopConfig
   -> TurnConfig
   -> [Response]
-  -> '{MemStore, Relay} Either Failure (TurnOutcome, [model.Request])
+  -> '{Relay, MemStore} Either Failure (TurnOutcome, [model.Request])
 suswa.harness.loop.testing.driveRefusingClose lc tcfg responses =
   do
     catch do
@@ -775,7 +774,7 @@ suswa.harness.loop.testing.driveWith :
   LoopConfig
   -> TurnConfig
   -> (Nat -> model.Request ->{Exception} Response)
-  -> '{MemStore, Relay} Either Failure (TurnOutcome, [model.Request])
+  -> '{Relay, MemStore} Either Failure (TurnOutcome, [model.Request])
 suswa.harness.loop.testing.driveWith lc tcfg f =
   do catch do runModelWith f do runTurn lc tcfg testing.chat
 
@@ -810,15 +809,15 @@ suswa.harness.loop.testing.lastBlocks req =
 
 {{
 Pass every `Relay` operation on, except that `closeTurn` raises: the Worker
-refusing the close (Telegram down). The close is not applied.
+refusing the close. The close is not applied.
 }}
 suswa.harness.loop.testing.refuseClose :
-  '{g, Relay} a ->{g, Exception, Relay} a
+  '{g, Relay} a ->{g, Relay, Exception} a
 suswa.harness.loop.testing.refuseClose thunk =
   handle thunk() with refuseClose.handler
 
 suswa.harness.loop.testing.refuseClose.handler :
-  abilities.Request {Relay} a ->{Exception, Relay} a
+  abilities.Request {Relay} a ->{Relay, Exception} a
 suswa.harness.loop.testing.refuseClose.handler = cases
   { a } -> a
   { closeTurn _ _ _ _ _ -> _ } -> raiseGeneric "fake relay: close refused" ()
@@ -1042,14 +1041,14 @@ suswa.harness.loop.tests.convOne prev m =
       Some p ->
         if Message.role p === role then ["roles do not alternate"] else []
   empty = if List.isEmpty blocks then ["empty message"] else []
-  texts = if List.any emptyText blocks then ["empty text block"] else []
+  texts = if List.any isBlankText blocks then ["empty text block"] else []
   pairing =
     match prev with
       Some p ->
         if Message.role p === model.Role.Assistant then
           uses = filterMap useId (content p)
-          results = filterMap resultId (List.takeWhile isResult blocks)
-          total = size (List.filter isResult blocks)
+          results = filterMap resultId (List.takeWhile isToolResult blocks)
+          total = size (List.filter isToolResult blocks)
           stray =
             if total === size results then []
             else ["tool result after other blocks"]
@@ -1094,12 +1093,6 @@ test> suswa.harness.loop.tests.emptyReplyIsToolError =
       [("a", _, true)] -> ()
       other            -> test.raiseFailure "expected one error result" other
     ensureEqual (List.map Close.reply (closes relay)) [Some "Real answer"]
-
-suswa.harness.loop.tests.emptyText : Block -> Boolean
-suswa.harness.loop.tests.emptyText = cases
-  TextBlock t  -> Text.isEmpty (trim t)
-  CachedText t -> Text.isEmpty (trim t)
-  _            -> false
 
 test> suswa.harness.loop.tests.emptyTextNudged = 
   test.verify do
@@ -1163,19 +1156,15 @@ test> suswa.harness.loop.tests.instructionsText = test.verify do
   has "zoom"
   has "note"
   has "reply"
-  has "Telegram"
+  has "plain text"
   has "group"
   test.ensureEqual (maxRounds default) 12
 
-suswa.harness.loop.tests.isResult : Block -> Boolean
-suswa.harness.loop.tests.isResult = cases
-  Block.ToolResult _ _ _ -> true
-  _                      -> false
-
-{{
+suswa.harness.loop.tests.knowledgeTools.doc = {{
 The tools `search` and `read` in a turn: arguments, results, errors as results,
 several pages at once, and the reading limit.
 }}
+
 test> suswa.harness.loop.tests.knowledgeTools = 
   test.verify do
     use List map
@@ -1279,13 +1268,14 @@ test> suswa.harness.loop.tests.maxRoundsBoundary =
         Left _  -> ()
         Right _ -> raiseFailure "expected a failure" ()
 
-{{
+suswa.harness.loop.tests.memoryFirstMessage.doc = {{
 The first message of a turn holds the view as one block per prompt block, a
 `CachedText` where the view has a cache breakpoint, and ends with one plain
 block holding the footer. Everything that changes every turn (the turn ID, the
 head) is in that last block, after the breakpoints: the header that `begin`
 gives the Bot is not in the message.
 }}
+
 test> suswa.harness.loop.tests.memoryFirstMessage = 
   test.verify do
     use Boolean not
@@ -1315,7 +1305,7 @@ test> suswa.harness.loop.tests.memoryFirstMessage =
         labeled "the last block is the footer, without a breakpoint" do
           match List.last bs with
             Some (TextBlock t) ->
-              ensure (startsWith "(End of memory: Telegram chat" t)
+              ensure (startsWith "(End of memory: chat" t)
               ensure (contains "turn t1" t)
             other -> raiseFailure "expected a plain last block" other
         labeled "no view block names the turn or holds the header" do
@@ -1365,11 +1355,12 @@ suswa.harness.loop.tests.nth n xs = match List.at n xs with
   Some x -> x
   None   -> raiseGeneric "no such element" n
 
-{{
+suswa.harness.loop.tests.opaqueOnlyNudged.doc = {{
 A response of only an opaque block (the model thought and said nothing) counts
 as empty: it is nudged, the empty response is not kept in the history, and the
 turn is answered by the next round.
 }}
+
 test> suswa.harness.loop.tests.opaqueOnlyNudged = 
   test.verify do
     use List last map
@@ -1415,10 +1406,11 @@ suswa.harness.loop.tests.replied = cases
   Replied t h n u -> (t, h, n, u)
   o               -> raiseGeneric "expected Replied" o
 
-{{
+suswa.harness.loop.tests.replyCloses.doc = {{
 The first request of a turn carries the system prompt and the default output
 limit: 8192 tokens (adaptive thinking counts toward it).
 }}
+
 test> suswa.harness.loop.tests.replyCloses = 
   test.verify do
     use List map size
@@ -1447,7 +1439,7 @@ test> suswa.harness.loop.tests.replyCloses =
         (Request.system req1, Request.maxTokens req1)
         (LoopConfig.instructions default, 8192)
       ensureEqual (map Message.role (Request.messages req1)) [model.Role.User]
-      ensure (Text.contains "(End of memory: Telegram chat" (firstText req1))
+      ensure (Text.contains "(End of memory: chat" (firstText req1))
 
 test> suswa.harness.loop.tests.replyFailurePropagates = 
   test.verify do
@@ -1480,11 +1472,12 @@ test> suswa.harness.loop.tests.replyFailurePropagates =
       refused res3
       ensureEqual (size (closes relay3)) 0
 
-{{
+suswa.harness.loop.tests.resultCap.doc = {{
 A tool result over 20000 characters is cut to 20000 plus a note that says it
 was cut and that a child ID can be zoomed into; a result of exactly 20000 or
 less is untouched.
 }}
+
 test> suswa.harness.loop.tests.resultCap = test.verify do
   use Text ++ contains
   use test ensureEqual
@@ -1533,10 +1526,11 @@ test> suswa.harness.loop.tests.secondRequestCarriesRound =
     ensureEqual
       (map (cases (i, _, e) -> (i, e)) results) [("c1", false), ("c2", true)]
 
-{{
+suswa.harness.loop.tests.textAnswer.doc = {{
 Without the `reply` tool: it isn't offered, text next to a tool call isn't the
 answer, and an empty response is asked for text, not for the tool.
 }}
+
 test> suswa.harness.loop.tests.textAnswer = 
   test.verify do
     use List last map
@@ -1601,11 +1595,12 @@ suswa.harness.loop.tests.thinkingBlock =
       , ("signature", text "EqQBsig==")
       ])
 
-{{
+suswa.harness.loop.tests.thinkingPassedBack.doc = {{
 A round whose response is a thinking block plus a tool call: the next request
 carries that assistant message unchanged, the thinking block first and
 unmodified.
 }}
+
 test> suswa.harness.loop.tests.thinkingPassedBack = 
   test.verify do
     use Message content
@@ -1804,7 +1799,7 @@ suswa.harness.loop.toolSpecs.reply : ToolSpec
 suswa.harness.loop.toolSpecs.reply =
   ToolSpec
     "reply"
-    "Answer the chat. Call it exactly once; it ends the turn. Plain text suited to Telegram."
+    "Answer the chat. Call it exactly once; it ends the turn. Plain text."
     (schema "text" "The message to send to the chat")
 
 {{
@@ -2307,7 +2302,7 @@ suswa.harness.server.tests.io.server =
       use Tuple at1
       use test ensureEqual
       use tests call
-      port = tests.freePort()
+      port = freePort()
       log = IO.ref []
       posOne = new()
       negOne = new()
@@ -2389,9 +2384,10 @@ suswa.harness.server.tests.io.survivesFailure =
       waitIdle d 5000
       ensureEqual (Ref.read log) ["ok1", "ok2"]
 
-{{
+suswa.harness.server.tests.limits.doc = {{
 Body size limit and strict `Bearer` parsing, without HTTP.
 }}
+
 test> suswa.harness.server.tests.limits = 
   test.verify do
     use Text ++
@@ -2429,9 +2425,10 @@ test> suswa.harness.server.tests.limits =
         (statusOf (decide cfg (req POST "/turn" ["Basic s3cret"] (pad 10))))
         (Some 401)
 
-{{
+suswa.harness.server.tests.oneLine.doc = {{
 Pure checks of the log helper.
 }}
+
 test> suswa.harness.server.tests.oneLine = 
   test.verify do
     use internal oneLine
@@ -2479,9 +2476,10 @@ suswa.harness.server.tests.req method path auth body =
     [] -> base
     a  -> setHeader "Authorization" a base
 
-{{
+suswa.harness.server.tests.routing.doc = {{
 Routing, auth and body checks without HTTP.
 }}
+
 test> suswa.harness.server.tests.routing = 
   test.verify do
     use test ensureEqual
@@ -2597,12 +2595,13 @@ suswa.harness.server.tests.statusOf = cases
   Reply r      -> Some (Status.code (HttpResponse.status r))
   Dispatch _ _ -> None
 
-{{
+suswa.harness.server.tests.steps.doc = {{
 `claim` and `release` as pure steps: the first claim starts a run, later ones
 leave a pending mark (the newest turn wins), `release` hands the mark back
 while keeping the chat claimed, and frees the chat once nothing is pending. A
 dispatch after the free claims again.
 }}
+
 test> suswa.harness.server.tests.steps = 
   test.verify do
     use internal release
@@ -2875,9 +2874,10 @@ suswa.harness.tests.secrets : [Text]
 suswa.harness.tests.secrets =
   ["tok-SECRET-1", "sk-ant-SECRET-2", "hook-SECRET-3"]
 
-{{
+suswa.harness.tests.settingsAllSet.doc = {{
 Every variable set: each value ends up in its field.
 }}
+
 test> suswa.harness.tests.settingsAllSet = 
   test.verify do
     use Duration seconds
@@ -2902,11 +2902,12 @@ test> suswa.harness.tests.settingsAllSet =
         (seconds +60)
     test.ensureEqual (harness.Settings.parse (tests.env env)) (Right expected)
 
-{{
+suswa.harness.tests.settingsBadNumbers.doc = {{
 A bad `HARNESS_PORT` (not a number, zero, too big, negative) or
 `HARNESS_TURN_TIMEOUT_SECONDS` (not a number, zero) is an error that names the
 variable.
 }}
+
 test> suswa.harness.tests.settingsBadNumbers = 
   test.verify do
     use List foreach
@@ -2929,10 +2930,11 @@ test> suswa.harness.tests.settingsBadNumbers =
             (tests.env (setVar "HARNESS_PORT" "65535" minimalEnv)))))
       (Some 65535)
 
-{{
+suswa.harness.tests.settingsBadUrl.doc = {{
 A URL that is not http or https fails in `Config.make`: the error names the
 URL, never the token or the other keys.
 }}
+
 test> suswa.harness.tests.settingsBadUrl = test.verify do
   use Boolean not
   use Text contains
@@ -2959,10 +2961,11 @@ test> suswa.harness.tests.settingsBaseUrl =
     labeled "set, slash dropped" do ensureEqual (url env) "http://127.0.0.1:9"
     labeled "default" do ensureEqual (url dflt) "https://api.anthropic.com"
 
-{{
+suswa.harness.tests.settingsBlankIsUnset.doc = {{
 A blank value (empty or only spaces) is the same as unset: an optional one
 takes its default and a required one is an error that names it.
 }}
+
 test> suswa.harness.tests.settingsBlankIsUnset = 
   test.verify do
     use Text contains
@@ -2980,10 +2983,11 @@ test> suswa.harness.tests.settingsBlankIsUnset =
     e2 = errorOf (setVar "ANTHROPIC_API_KEY" "" minimalEnv)
     ensure (contains "ANTHROPIC_API_KEY" e2)
 
-{{
+suswa.harness.tests.settingsDefaults.doc = {{
 Only the required variables set: the defaults (model, port 8787, state
 directory, 840 seconds, and the loopback address).
 }}
+
 test> suswa.harness.tests.settingsDefaults = 
   test.verify do
     expected =
@@ -2996,10 +3000,11 @@ test> suswa.harness.tests.settingsDefaults =
     test.ensureEqual
       (harness.Settings.parse (tests.env minimalEnv)) (Right expected)
 
-{{
+suswa.harness.tests.settingsRequired.doc = {{
 Each required variable missing gives an error that names it, and no error holds
 a secret.
 }}
+
 test> suswa.harness.tests.settingsRequired = 
   test.verify do
     required =
@@ -3021,10 +3026,11 @@ suswa.harness.tests.setVar k v env =
   use Text !=
   (k, v) +: List.filter (cases (k2, _) -> k2 != k) env
 
-{{
+suswa.harness.tests.turnLogLines.doc = {{
 The log line of each outcome, exactly, and none of them holds anything but the
 IDs and counts.
 }}
+
 test> suswa.harness.tests.turnLogLines = 
   test.verify do
     use Text ++ repeat
@@ -3112,24 +3118,3 @@ suswa.harness.turnLog chat turn outcome =
           ++ ", head "
           ++ ObjectId.toHex h
   who ++ what
-
-suswa.mcp.internal.field : Text -> [(Text, Json)] -> Optional Json
-suswa.mcp.internal.field k = cases
-  [] -> None
-  (k2, v) +: rest ->
-    if k2 Text.== k then Some v else suswa.mcp.internal.field k rest
-
-suswa.testing.freePort : '{IO, Exception} Nat
-suswa.testing.freePort =
-  do
-    (BoundServerSocket sock) =
-      Socket.server (Some (HostName "127.0.0.1")) (Port "0")
-    p = portNumber sock
-    Socket.close sock
-    p
-
-suswa.turn.internal.failWith : Text ->{Exception} a
-suswa.turn.internal.failWith msg = raiseGeneric msg ()
-
----- Anything below this line is ignored by Unison.
-

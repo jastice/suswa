@@ -2,17 +2,15 @@ import { env, exports } from "cloudflare:workers";
 import { vi } from "vitest";
 import { arrayOf, isBoolean, isNumber, isString, nullOr, shape, type Check } from "../src/check";
 import type { WebhookBody } from "../src/preview";
-import type { InMessage } from "../src/types";
+import type { InMessage, Reply } from "../src/types";
 
 export const TOKEN = "test-token";
-export const TG_SECRET = "tg-secret";
 export const GROK_URL = "https://grok.test/hook";
 
 export const appEnv = env;
 
 const isInMessage = shape<InMessage>({
   updateId: isNumber,
-  messageId: isNumber,
   from: isString,
   date: isNumber,
   text: isString,
@@ -33,7 +31,10 @@ const isWebhookBody = shape<WebhookBody>({
   messages: arrayOf(shape<{ from: string; text: string }>({ from: isString, text: isString })),
 });
 
-const isSendMessage = shape<{ chat_id: number; text: string }>({ chat_id: isNumber, text: isString });
+/** The body of `GET /chat/<id>/replies`. */
+export const isReplies = shape<{ replies: Reply[] }>({
+  replies: arrayOf(shape<Reply>({ seq: isNumber, turnId: isString, date: isNumber, text: isString })),
+});
 
 /** The response body, failing the test if it isn't what `check` expects. */
 export async function readAs<T>(res: Response, check: Check<T>): Promise<T> {
@@ -123,10 +124,10 @@ export interface FetchCall {
 
 /**
  * Replaces global fetch (the Worker and its Durable Objects share the test
- * isolate): Grok webhook and Telegram are answered by the supplied handlers,
- * anything else throws, so no test can reach the network.
+ * isolate): the Grok webhook is answered by the supplied handler, anything
+ * else throws, so no test can reach the network.
  */
-export function mockFetch(opts: { grokStatus?: () => number; telegramStatus?: () => number; grokGate?: Promise<void>; telegramGate?: Promise<void> } = {}) {
+export function mockFetch(opts: { grokStatus?: () => number; grokGate?: Promise<void> } = {}) {
   const calls: FetchCall[] = [];
   const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -143,10 +144,6 @@ export function mockFetch(opts: { grokStatus?: () => number; telegramStatus?: ()
       if (opts.grokStatus?.() === -1) throw new Error("connection refused");
     }
     if (url === GROK_URL) return new Response("ok", { status: opts.grokStatus?.() ?? 200 });
-    if (url.startsWith("https://api.telegram.org/")) {
-      await opts.telegramGate;
-      return new Response('{"ok":true}', { status: opts.telegramStatus?.() ?? 200 });
-    }
     throw new Error(`unexpected outbound fetch: ${url}`);
   });
   const checked = <T>(wanted: (url: string) => boolean, check: Check<T>) =>
@@ -160,6 +157,5 @@ export function mockFetch(opts: { grokStatus?: () => number; telegramStatus?: ()
     calls,
     spy,
     grok: () => checked((url) => url === GROK_URL, isWebhookBody),
-    telegram: () => checked((url) => url.startsWith("https://api.telegram.org/"), isSendMessage),
   };
 }

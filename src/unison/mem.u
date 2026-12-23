@@ -314,13 +314,6 @@ type suswa.mem.ViewManifest
       retractionsCommit : Optional ObjectId,
       entries : [ViewEntry] }
 
-suswa.git.tests.gen.id : '{Random} ObjectId
-suswa.git.tests.gen.id _ = ObjectId (Random.bytes 20)
-
-suswa.git.tests.gen.mode : '{Random} Mode
-suswa.git.tests.gen.mode _ =
-  Random.oneOf [File, Executable, Symlink, Directory, Gitlink]
-
 {{
 The checks on a commit that need no other object: at most two parents (a turn,
 or a graft); a commit with a `base` has a parent; and if its first parent is
@@ -1172,8 +1165,7 @@ suswa.mem.MemStore.laws =
   do
     use Boolean not
     use MemStore casRef get put ref
-    use Object canonical
-    use gen objectId refName
+    use gen refName
     use mem.tests.gen object
     use test ensureEqual
     labeled "put returns Object.id" do
@@ -1191,7 +1183,7 @@ suswa.mem.MemStore.laws =
       repeatN 30 do
         o = object()
         _ = put o
-        ensureEqual (get objectId()) None
+        ensureEqual (get gen.id()) None
     labeled "put does not disturb other objects" do
       a = object()
       b = object()
@@ -1211,7 +1203,7 @@ suswa.mem.MemStore.laws =
         ensureEqual (ref name) (Some a)
     labeled "casRef (Some x) on a missing ref fails" do
       name = refName()
-      ensure (not (casRef name (Some objectId()) (put object())))
+      ensure (not (casRef name (Some gen.id()) (put object())))
       ensureEqual (ref name) None
     labeled "casRef matches exactly on the current value" do
       repeatN 20 do
@@ -1248,14 +1240,14 @@ suswa.mem.MemStore.laws.casWalk steps name model = do
   else
     use MemStore ref
     use Nat -
-    use gen objectId
+    use gen id
     use test ensureEqual
     ensureEqual (ref name) model
     expected = match natIn 0 3 with
       0 -> model
       1 -> None
-      2 -> Some objectId()
-      _ -> Optional.map (_ -> objectId()) model
+      2 -> Some id()
+      _ -> Optional.map (_ -> id()) model
     new = MemStore.put mem.tests.gen.object()
     ok = MemStore.casRef name expected new
     ensureEqual ok (expected === model)
@@ -1312,12 +1304,12 @@ suswa.mem.MemStore.Mem.put o mem =
 {{
 Store an object under a given ID (which must be {Object.id} of it). Lets
 callers hash outside a transaction. The object is stored as {{
-docLink (docEmbedTermLink do Object.canonical) }} `o`, which is what a
-git-backed store gives back too.
+docLink (docEmbedTermLink do canonical) }} `o`, which is what a git-backed
+store gives back too.
 }}
 suswa.mem.MemStore.Mem.putAt : ObjectId -> Object -> Mem -> Mem
 suswa.mem.MemStore.Mem.putAt id o mem =
-  Mem.objects.modify (Map.insert id (Object.canonical o)) mem
+  Mem.objects.modify (Map.insert id (canonical o)) mem
 
 {{
 Current value of a ref.
@@ -2405,25 +2397,26 @@ suswa.mem.tests.broken.handler mode mem = cases
           else Mem.casRef name expected new mem
     handle resume ok with suswa.mem.tests.broken.handler mode mem2
 
-test> suswa.mem.tests.fork.shape = test.verify do
-  use AgentCommit state
-  use Object id
-  use Spine empty
-  use test ensureEqual
-  Each.repeat 30
-  parent = gen.objectId()
-  meta = gen.agentMeta()
-  c = AgentCommit.fork parent meta tests.who "fork"
-  ensureEqual (AgentCommit.parents c) [parent]
-  ensureEqual (AgentMeta.base (AgentState.meta (state c))) (Some parent)
-  ensureEqual (AgentState.spine (state c)) empty
-  ensureEqual (Frames.toList (AgentState.frames (state c))) []
-  ensureEqual (id (Encoded.root (Spine.encode empty))) (id (Tree []))
+test> suswa.mem.tests.fork.shape = 
+  test.verify do
+    use AgentCommit state
+    use Spine empty
+    use test ensureEqual
+    Each.repeat 30
+    parent = gen.id()
+    meta = gen.agentMeta()
+    c = AgentCommit.fork parent meta tests.who "fork"
+    ensureEqual (AgentCommit.parents c) [parent]
+    ensureEqual (AgentMeta.base (AgentState.meta (state c))) (Some parent)
+    ensureEqual (AgentState.spine (state c)) empty
+    ensureEqual (Frames.toList (AgentState.frames (state c))) []
+    ensureEqual
+      (Object.id (Encoded.root (Spine.encode empty))) (Object.id (Tree []))
 
 suswa.mem.tests.gen.agentCommit : '{Random} AgentCommit
 suswa.mem.tests.gen.agentCommit =
   do
-    parents = listUpTo 2 gen.objectId
+    parents = listUpTo 2 gen.id
     st = gen.agentState()
     st2 =
       if List.isEmpty parents then
@@ -2438,7 +2431,7 @@ suswa.mem.tests.gen.agentMeta =
       mem.tests.gen.text()
       gen.compactorId()
       mem.tests.gen.text()
-      (Random.optional! gen.objectId)
+      (Random.optional! gen.id)
 
 suswa.mem.tests.gen.agentState : '{Random} AgentState
 suswa.mem.tests.gen.agentState =
@@ -2448,7 +2441,7 @@ suswa.mem.tests.gen.agentState =
 Between 1 and `hi` random child IDs.
 }}
 suswa.mem.tests.gen.children : Nat -> '{Random} [ObjectId]
-suswa.mem.tests.gen.children hi = do List.replicate (natIn 1 hi) gen.objectId
+suswa.mem.tests.gen.children hi = do List.replicate (natIn 1 hi) gen.id
 
 {{
 A random commit.
@@ -2457,32 +2450,32 @@ suswa.mem.tests.gen.commitData : '{Random} CommitData
 suswa.mem.tests.gen.commitData =
   do
     use Text ++
-    use gen objectId
+    use gen id
     use mem.tests.gen person
     nParents = natIn 0 3
     CommitData
-      objectId()
-      (List.replicate nParents objectId)
+      id()
+      (List.replicate nParents id)
       person()
       person()
       []
       (gen.word() ++ "\n")
 
 suswa.mem.tests.gen.compactorId : '{Random} CompactorId
-suswa.mem.tests.gen.compactorId = do CompactorId gen.objectId()
+suswa.mem.tests.gen.compactorId = do CompactorId gen.id()
 
 suswa.mem.tests.gen.envelope : '{Random} Envelope
 suswa.mem.tests.gen.envelope =
   do Envelope gen.keyId() (Random.bytes (natIn 0 50))
 
 suswa.mem.tests.gen.frameHash : '{Random} FrameHash
-suswa.mem.tests.gen.frameHash = do FrameHash gen.objectId()
+suswa.mem.tests.gen.frameHash = do FrameHash gen.id()
 
 suswa.mem.tests.gen.frames : '{Random} Frames
 suswa.mem.tests.gen.frames = do
-  use gen objectId
-  key = do FrameKey objectId() gen.frameHash()
-  Frames (Map.fromList (listUpTo 4 do (key(), objectId())))
+  use gen id
+  key = do FrameKey id() gen.frameHash()
+  Frames (Map.fromList (listUpTo 4 do (key(), id())))
 
 suswa.mem.tests.gen.keyId : '{Random} KeyId
 suswa.mem.tests.gen.keyId = do KeyId mem.tests.gen.text()
@@ -2502,7 +2495,7 @@ suswa.mem.tests.gen.leaf =
       if boolean() then LeafBody.Plain (Random.bytes (natIn 0 40))
       else Sealed gen.envelope()
     if boolean() then Leaf.message meta body
-    else Leaf.report meta body gen.objectId()
+    else Leaf.report meta body gen.id()
 
 {{
 A list of `n` (0 to `hi`) random items.
@@ -2562,7 +2555,7 @@ suswa.mem.tests.gen.rendering = do match natIn 0 5 with
   1 -> Tombstone
   2 -> Stub
   3 -> Line
-  _ -> Summarised gen.objectId()
+  _ -> Summarised gen.id()
 
 suswa.mem.tests.gen.retraction : '{Random} Retraction
 suswa.mem.tests.gen.retraction =
@@ -2572,7 +2565,7 @@ suswa.mem.tests.gen.retraction =
         mem.tests.gen.text()
         mem.tests.gen.text()
         (intIn -5 +2000000000000)
-        (listUpTo 5 gen.objectId))
+        (listUpTo 5 gen.id))
 
 suswa.mem.tests.gen.role : '{Random} mem.Role
 suswa.mem.tests.gen.role =
@@ -2583,7 +2576,7 @@ A normalized spine of up to 5 levels, each chunk of 0 to 8 children.
 }}
 suswa.mem.tests.gen.spine : '{Random} Spine
 suswa.mem.tests.gen.spine =
-  do Spine.normalize (Spine (listUpTo 5 do listUpTo 8 gen.objectId))
+  do Spine.normalize (Spine (listUpTo 5 do listUpTo 8 gen.id))
 
 suswa.mem.tests.gen.summary : '{Random} Summary
 suswa.mem.tests.gen.summary =
@@ -2592,7 +2585,7 @@ suswa.mem.tests.gen.summary =
       (Summary
         gen.compactorId()
         (Random.optional! gen.frameHash)
-        (Random.optional! gen.objectId)
+        (Random.optional! gen.id)
         (listUpTo 3 gen.keyId)
         mem.tests.gen.text())
 
@@ -2618,18 +2611,16 @@ suswa.mem.tests.gen.toolRef =
 A random tree entry.
 }}
 suswa.mem.tests.gen.treeEntry : '{Random} TreeEntry
-suswa.mem.tests.gen.treeEntry =
-  do TreeEntry mem.tests.gen.mode() gen.word() gen.objectId()
+suswa.mem.tests.gen.treeEntry = do TreeEntry gen.mode() gen.word() gen.id()
 
 suswa.mem.tests.gen.view : '{Random} ViewManifest
 suswa.mem.tests.gen.view =
   do
-    use gen objectId
-    sum = do (gen.compactorId(), objectId())
-    entry = do ViewEntry objectId() gen.rendering()
+    use gen id
+    sum = do (gen.compactorId(), id())
+    entry = do ViewEntry id() gen.rendering()
     ViewManifest.normalize
-      (ViewManifest
-        (listUpTo 3 sum) (Random.optional! objectId) (listUpTo 6 entry))
+      (ViewManifest (listUpTo 3 sum) (Random.optional! id) (listUpTo 6 entry))
 
 {{
 A short lowercase word (1 to 8 letters).
@@ -2641,11 +2632,11 @@ suswa.mem.tests.gen.word = do
 
 test> suswa.mem.tests.graft.shape = test.verify do
   use AgentCommit.parents set
-  use gen objectId
+  use gen id
   use tests isLeft
   Each.repeat 30
-  prev = objectId()
-  sub = objectId()
+  prev = id()
+  sub = id()
   turn = AgentCommit gen.agentState() [prev] tests.who "turn"
   match graft sub turn with
     Left e  -> test.raiseFailure e ()
@@ -3207,10 +3198,9 @@ test> suswa.mem.tests.notes.insertLookup =
     use Mem get
     use Notes lookup
     use TreeEntry mode name
-    use gen objectId
     use test ensureEqual
     Each.repeat 30
-    pairs = listUpTo 20 do (objectId(), objectId())
+    pairs = listUpTo 20 do (gen.id(), gen.id())
     step acc pair =
       (root0, mem0) = acc
       (t, v) = pair
@@ -3229,7 +3219,7 @@ test> suswa.mem.tests.notes.insertLookup =
     match root with
       None -> ensure (List.isEmpty pairs)
       Some r ->
-        ensureEqual (runPureFrom mem do lookup r objectId()) (Right None, mem)
+        ensureEqual (runPureFrom mem do lookup r gen.id()) (Right None, mem)
         top = match get r mem with
           Some (Tree es) -> es
           _              -> []
@@ -3985,7 +3975,7 @@ test> suswa.mem.tests.reject.unsorted =
       got = runPure! do
         id = MemStore.put unsorted
         MemStore.get id
-      ensureEqual got (Some (Object.canonical unsorted))
+      ensureEqual got (Some (canonical unsorted))
     labeled "leaf" do
       ensure
         (isLeft
@@ -4324,6 +4314,3 @@ The deep past of a stored view (see
 suswa.mem.ViewManifest.zamani : ViewManifest -> [ViewEntry]
 suswa.mem.ViewManifest.zamani m =
   Tuple.at1 (splitAge ViewEntry.rendering (ViewManifest.entries m))
-
----- Anything below this line is ignored by Unison.
-

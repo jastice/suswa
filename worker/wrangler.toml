@@ -1,4 +1,4 @@
-# Phase 4G Worker: Telegram -> Durable Objects -> Grok Bot routine, plus the
+# Phase 4G Worker: chat endpoints -> Durable Objects -> Grok Bot routine, plus the
 # R2-backed MemStore and the Workers AI summary queue.
 name = "agentmem"
 main = "src/index.ts"
@@ -53,5 +53,5 @@ SUMMARY_MODELS = "@cf/meta/llama-3.1-8b-instruct,@cf/meta/llama-3.3-70b-instruct
 SUMMARY_MAX_TOKENS = "512"
 
 # Secrets (set with `npx wrangler secret put <NAME>`; see README.md):
-#   TELEGRAM_WEBHOOK_SECRET, TELEGRAM_BOT_TOKEN, SUSWA_TOKEN,
+#   SUSWA_TOKEN,
 #   GROK_WEBHOOK_URL, GROK_WEBHOOK_KEY

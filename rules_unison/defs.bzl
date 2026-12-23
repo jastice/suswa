@@ -732,6 +732,8 @@ def unison_source(name, codebase, namespace, src_dir, **kwargs):
       only when the codebase changes.
     - `name_test`: fails if `src_dir` differs from a fresh export.
     - `name_update`: `bazel run` it to replace the `.u` files in `src_dir`.
+    - `name_rebuild_test`: fails if the export does not load back into the
+      codebase with `namespace` deleted, or its tests fail there.
 
     Args:
       name: target name.
@@ -752,6 +754,53 @@ def unison_source(name, codebase, namespace, src_dir, **kwargs):
         update_target = "//%s:%s" % (native.package_name(), update),
         **kwargs
     )
+    _unison_rebuild_test(
+        name = name + "_rebuild_test",
+        size = "large",
+        tags = ["manual"],  # Fails on a `termLink` within the namespace.
+        codebase = codebase,
+        export = name,
+        namespace = namespace,
+        **kwargs
+    )
+
+def _rebuild_test_impl(ctx):
+    codebase = ctx.attr.codebase[UnisonCodebaseInfo]
+    tool = ctx.executable._rebuild_test_tool
+    runner = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(runner, """#!/usr/bin/env bash
+set -euo pipefail
+%s
+exec "$(rlocation %s)" --ucm "$(rlocation %s)" --codebase "$(rlocation %s)" --namespace %s --export "$(rlocation %s)"
+""" % (
+        _rlocation_function(),
+        _shell_quote(_workspace_key(ctx, tool)),
+        _shell_quote(_ucm_runfile_key(ctx)),
+        _shell_quote(_workspace_key(ctx, codebase.slice)),
+        _shell_quote(ctx.attr.namespace),
+        _shell_quote(_workspace_key(ctx, ctx.file.export)),
+    ), is_executable = True)
+
+    runfiles = ctx.runfiles(files = [tool, codebase.slice, ctx.file.export])
+    runfiles = runfiles.merge(ctx.attr._rebuild_test_tool[DefaultInfo].default_runfiles)
+    runfiles = runfiles.merge(_ucm_runfiles_for_runner(ctx))
+    return [DefaultInfo(executable = runner, runfiles = runfiles)]
+
+_unison_rebuild_test = rule(
+    implementation = _rebuild_test_impl,
+    test = True,
+    attrs = {
+        "codebase": attr.label(mandatory = True, providers = [UnisonCodebaseInfo]),
+        "export": attr.label(allow_single_file = True, mandatory = True),
+        "namespace": attr.string(mandatory = True),
+        "_rebuild_test_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:rebuild_test_tool"),
+            executable = True,
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+)
 
 def _codebase_root(db):
     path = db.short_path

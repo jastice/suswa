@@ -34,11 +34,6 @@ cannot be given an environment, which is why a file is the fallback.
 type suswa.remote.Config
   = { baseUrl : Text, token : Text }
 
-suswa.posix.internal.removeQuietly : Text ->{IO} ()
-suswa.posix.internal.removeQuietly path =
-  _ = catch do removeFile (FilePath path)
-  ()
-
 {{
 Uploads every pending object to the Worker in framed `POST /mem/objects`
 batches, removes the markers of the uploaded ones and returns how many objects
@@ -52,7 +47,6 @@ never got an ID back.
 suswa.remote.Cache.flush : remote.Cache ->{IO, Exception} Nat
 suswa.remote.Cache.flush cache =
   use Int >
-  use remote.internal removeQuietly
   ids = Cache.pending cache
   load : ObjectId ->{IO, Exception} Optional (ObjectId, Bytes)
   load id = match readLocal cache id with
@@ -140,10 +134,8 @@ suswa.remote.cat bss =
 {{
 `POST /chat/<chatId>/turns/<turnId>/close`. Succeeds both when the turn was
 closed and when it wasn't open (already closed, or unknown): `Relay.closeTurn`
-is idempotent. When Telegram refuses the reply the Worker answers 502 and keeps
-the turn open; sending the same body again resumes, so a 502 is retried (like
-other 5xx replies: after 0.3 s and 1.2 s) and then raised, with the Worker's
-error text in the message.
+is idempotent, so a 5xx reply is retried (after 0.3 s and 1.2 s) and then
+raised, with the Worker's error text in the message.
 }}
 suswa.remote.closeTurnRemote :
   remote.Config
@@ -252,7 +244,6 @@ suswa.remote.codec.inMessage =
   do
     InMessage
       (object.at! "updateId" Decoder.nat)
-      (object.at! "messageId" Decoder.nat)
       (object.at! "from" Decoder.text)
       (object.at! "date" Decoder.nat)
       (object.at! "text" Decoder.text)
@@ -265,7 +256,6 @@ suswa.remote.codec.inMessageJson m =
   use Json nat
   Json.object
     [ ("updateId", nat (updateId m))
-    , ("messageId", nat (messageId m))
     , ("from", Json.text (InMessage.from m))
     , ("date", nat (InMessage.date m))
     , ("text", Json.text (InMessage.text m))
@@ -1382,7 +1372,7 @@ test> suswa.remote.tests.codecsRoundTrip =
       , "<script>&amp;</script> \8232 \8233"
       , Text.repeat 5000 "long line "
       ]
-    msg n t = InMessage n (n + 1) t 1763800000 t
+    msg n t = InMessage n t 1763800000 t
     msgs =
       map (cases (t, i) -> msg (9007199254740993 + i) t) (List.indexed texts)
     ms = msgs
@@ -1483,7 +1473,6 @@ suswa.remote.tests.io.batchScenario cfg dir =
   use List map size
   use MemStore casRef get
   use Nat +
-  use Object canonical
   use Optional getOrBug
   use Text ++
   use io count
@@ -1644,7 +1633,7 @@ suswa.remote.tests.io.errorsScenario cfg =
   use ObjectId toHex
   use Text ++ toUtf8
   use internal send
-  use io failure has
+  use io failure
   use remote.Config Config
   use remote.tests.io http
   use test ensureEqual
@@ -1746,7 +1735,7 @@ suswa.remote.tests.io.jobsScenario cfg =
   use Nat >= range
   use Relay postJobs
   use Text repeat
-  use io count failure has
+  use io count failure
   use remote jobSpec runRelay
   use test ensureEqual
   c = tests.compactor
@@ -1823,15 +1812,15 @@ suswa.remote.tests.io.relayScenario : remote.Config ->{IO, Exception} [Result]
 suswa.remote.tests.io.relayScenario cfg =
   use Relay openTurn
   use Turn messages turnId
-  use io has testGet
+  use io testGet
   use remote runRelay
   use test ensureEqual
   groupId = Int.negate +1001234
   chat = ChatId groupId
   other = ChatId +77
-  m1 = InMessage 101 11 "Ann Lee" 1763800000 "hello \"world\" 😀\nline two"
-  m2 = InMessage 102 12 "@bob" 1763800001 "second"
-  m3 = InMessage 103 13 "Ann Lee" 1763800002 "third, arrives during the turn"
+  m1 = InMessage 101 "Ann Lee" 1763800000 "hello \"world\" 😀\nline two"
+  m2 = InMessage 102 "@bob" 1763800001 "second"
+  m3 = InMessage 103 "Ann Lee" 1763800002 "third, arrives during the turn"
   head = Object.id (Object.Blob (Text.toUtf8 "head"))
   chatJson n ms =
     Json.toText
@@ -1858,7 +1847,7 @@ suswa.remote.tests.io.relayScenario cfg =
     None   -> TurnId "none"
   replies1 = statusReplies (testGet cfg "/_test/replies")
   chatState = testGet cfg "/_test/chat/-1001234"
-  _ = testPost cfg "/_test/telegram_failures" "{\"count\":2}"
+  _ = testPost cfg "/_test/close_failures" "{\"count\":2}"
   runRelay cfg do closeTurn chat turnId2 (Some "retried") "VIEW 2" head
   turn3 = runRelay cfg do openTurn chat
   replies2 = statusReplies (testGet cfg "/_test/replies")
@@ -1867,48 +1856,40 @@ suswa.remote.tests.io.relayScenario cfg =
   otherId = match openOther with
     Some t -> turnId t
     None   -> TurnId "none"
-  _ = testPost cfg "/_test/telegram_failures" "{\"count\":10}"
+  _ = testPost cfg "/_test/close_failures" "{\"count\":10}"
   giveUp = 
     io.failure do runRelay cfg do closeTurn other otherId (Some "x") "V" head
   stillOpen = runRelay cfg do openTurn other
   runRelay cfg do closeTurn other otherId None "V" head
   closedOther = runRelay cfg do openTurn other
   test.verify do
+    use Optional map
     labeled "openTurn" do
-      use Optional map
       ensureEqual noTurn None
       ensureEqual (map messages turn1) (Some [m1, m2])
       ensureEqual otherTurn None
       ensureEqual (map messages stillTurn1) (Some [m1, m2])
-    labeled
-      "closeTurn sends the reply in 4096-character parts and opens the next turn"
-      do
-      use Optional map
-      ensureEqual replies1 [(long, 2)]
+    labeled "closeTurn keeps the reply and opens the next turn" do
+      ensureEqual replies1 [long]
       ensure (has "VIEW 1" chatState)
       ensureEqual (map messages turn2) (Some [m3])
       ensure (map turnId turn2 !== Some turnId1)
     labeled "a 502 is retried, then raised" do
       ensureEqual turn3 None
-      ensureEqual (List.map (cases (t, _) -> t) replies2) [long, "retried"]
+      ensureEqual replies2 [long, "retried"]
       ensure (has "502" giveUp)
       ensure (isSome stillOpen)
       ensureEqual closedOther None
 
-suswa.remote.tests.io.repliesDecoder : '{Decoder} [(Text, Nat)]
+suswa.remote.tests.io.repliesDecoder : '{Decoder} [Text]
 suswa.remote.tests.io.repliesDecoder =
   do object.at! "replies" (Decoder.array replyDecoder)
 
 {{
-One reply as the fake reports it: its text and how many Telegram parts it was
-sent in.
+The text of one reply as the fake reports it.
 }}
-suswa.remote.tests.io.replyDecoder : '{Decoder} (Text, Nat)
-suswa.remote.tests.io.replyDecoder =
-  do
-    ( object.at! "text" Decoder.text
-    , List.size (object.at! "parts" (Decoder.array Decoder.text))
-    )
+suswa.remote.tests.io.replyDecoder : '{Decoder} Text
+suswa.remote.tests.io.replyDecoder = do object.at! "text" Decoder.text
 
 {{
 Clears the fake's request log.
@@ -1924,10 +1905,9 @@ suswa.remote.tests.io.resumeScenario cfg dir =
   use Cache open
   use List head map
   use MemStore casRef get put
-  use Object canonical
   use Optional getOrBug
   use Text ++
-  use io blob failure has
+  use io blob failure
   use remote.tests.io http
   use test ensureEqual
   name = RefName "refs/test/resume"
@@ -1973,7 +1953,7 @@ suswa.remote.tests.io.sharedScenario cfg dir =
   use Cache open
   use List head map
   use MemStore get
-  use Object Blob canonical
+  use Object Blob
   use Optional getOrBug
   use Text toUtf8
   use io count
@@ -2022,7 +2002,7 @@ suswa.remote.tests.io.sharedScenario cfg dir =
     labeled "a damaged cache file is refetched" do
       ensureEqual repaired (Some (canonical (getOrBug "ids" (head objs))))
 
-suswa.remote.tests.io.statusReplies : Text ->{Exception} [(Text, Nat)]
+suswa.remote.tests.io.statusReplies : Text ->{Exception} [Text]
 suswa.remote.tests.io.statusReplies body =
   match remote.codec.run repliesDecoder body with
     Right r -> r
@@ -2156,9 +2136,3 @@ suswa.remote.uploadBatches items =
 
 suswa.remote.uploadBatchObjects.doc : Doc
 suswa.remote.uploadBatchObjects.doc = {{ Most objects in one upload batch. }}
-
-suswa.turn.testing.has : Text -> Text -> Boolean
-suswa.turn.testing.has needle t = isSome (Text.indexOf needle t)
-
----- Anything below this line is ignored by Unison.
-

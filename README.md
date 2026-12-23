@@ -39,12 +39,13 @@ bazel test --config=fake //rules_unison:all  # ruleset smoke tests, fake UCM
 bazel test //:web_render_test                # needs Chrome; CHROME names the binary (--test_env=CHROME)
 ```
 
-CI also tests the [hosted harness](#the-hosted-harness):
+CI also checks the TypeScript of the [hosted harness](#the-hosted-harness)'s Worker:
 
 ```sh
-fake/e2e-harness.sh                          # the harness against a fake Worker and API
 (cd worker && npm ci && npm run typecheck && npm test)
 ```
+
+Which language to use for what is in [AGENTS.md](AGENTS.md).
 
 ## Change the code
 
@@ -67,20 +68,19 @@ Agents get UCM's MCP server through `.mcp.json`, and the project's skills with
 | Path | What |
 |---|---|
 | `codebase/`, `src/` | The Unison code and its text export |
-| `local/`, `web/` | The local service's scripts, tests and web page |
+| `local/`, `web/` | The local service's scripts, settings and web page |
 | `third_party/` | The ds4 model server's build |
 | `rules_unison/` | Bazel rules for Unison codebases |
 | `tools/git/` | Pre-commit hook and UCM merge driver |
 | `agent/` | Agent skills |
 | `docs/` | How the parts work |
-| `worker/`, `deploy/`, `fake/` | The hosted harness: Cloudflare Worker, host deployment, stand-ins for tests |
-| `mcp/` | Check of the demo of the MCP server library (`suswa.mcp`) |
+| `worker/`, `deploy/` | The hosted harness: Cloudflare Worker and host deployment |
 
 ## The hosted harness
 
-The first shape of suswa, before the local service: a Telegram bot, with a
-Cloudflare Worker for the chat and the memory, and a harness on a host that calls
-the Anthropic API. It is not how suswa runs now. The code and its tests are still
+The first shape of suswa, before the local service: a Cloudflare Worker with
+chat endpoints and the memory, and a harness on a host that calls the Anthropic
+API. It is not how suswa runs now. The code and its tests are still
 here. See [docs/CONTRACT-4A.md](docs/CONTRACT-4A.md),
 [docs/CONTRACT-4G.md](docs/CONTRACT-4G.md) and [deploy/](deploy/README.md).
 

@@ -80,7 +80,7 @@ screen or in chat: `HARNESS_WEBHOOK_KEY` (the Worker's `GROK_WEBHOOK_KEY`) and
    ssh -t "$SUSWA_HOST" 'sudo cloudflared service install <tunnel token>'
    ```
 2. **Worker.** In `worker`, follow its README up to the
-   secrets. Then set these four from the host and the tunnel:
+   secrets. Then set these three from the host and the tunnel:
    ```sh
    get() { ssh "$SUSWA_HOST" "sudo sed -n 's/^$1=//p' /etc/agentmem/agentmem.env"; }
    get SUSWA_TOKEN      | npx wrangler secret put SUSWA_TOKEN
@@ -88,8 +88,6 @@ screen or in chat: `HARNESS_WEBHOOK_KEY` (the Worker's `GROK_WEBHOOK_KEY`) and
    printf 'https://agentmem-hook.<your domain>/turn' | npx wrangler secret put GROK_WEBHOOK_URL
    npx wrangler deploy
    ```
-   `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` are set as the Worker
-   README says. So is Telegram's `setWebhook`.
 3. **Host settings.** Set `SUSWA_URL` to the Worker's URL (no trailing
    slash) and `ANTHROPIC_API_KEY`:
    ```sh
@@ -101,5 +99,5 @@ screen or in chat: `HARNESS_WEBHOOK_KEY` (the Worker's `GROK_WEBHOOK_KEY`) and
    ssh "$SUSWA_HOST" 'sudo systemctl enable --now agentmem; journalctl -u agentmem -n 20'
    ```
 5. **Check.** `curl https://agentmem-hook.<your domain>/health` returns
-   `{"ok":true}`. A Telegram message to the bot shows a `replied` line in
-   `journalctl -u agentmem -f`.
+   `{"ok":true}`. A message posted to `/chat/1/messages` on the Worker shows a
+   `replied` line in `journalctl -u agentmem -f`.

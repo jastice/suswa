@@ -570,7 +570,7 @@ suswa.knowledge.text.score weighted passage =
   norm = 0.3 + 0.9 * fromNat (Text.size low) / 800.0
   one = cases
     (t, w) ->
-      tf = fromNat (text.count t low)
+      tf = fromNat (testing.count t low)
       w * tf * 2.2 / (tf + norm)
   List.foldLeft (acc x -> acc + one x) 0.0 weighted
 
@@ -700,7 +700,7 @@ suswa.knowledge.tools.runRead input =
   go n left got total =
     match Knowledge.read (DocId id) n with
       Left e ->
-        if List.isEmpty got then internal.failWith e
+        if List.isEmpty got then pack.internal.fail e
         else finish (n - 1) total got ("; not more: " ++ e)
       Right p ->
         all = got :+ Page.text p
@@ -716,11 +716,11 @@ suswa.knowledge.tools.runSearch : Json ->{Exception, Knowledge} Text
 suswa.knowledge.tools.runSearch input =
   use Hit heading
   use Text ++
-  use internal failWith
+  use pack.internal fail
   source = match optionalArg "source" input with
     None               -> None
     Some (Json.Text s) -> Some (trim s)
-    Some _             -> failWith "the argument \"source\" must be a string"
+    Some _             -> fail "the argument \"source\" must be a string"
   query = textArg "query" input
   limit = natArg "limit" 8 30 input
   one h =
@@ -730,7 +730,7 @@ suswa.knowledge.tools.runSearch input =
       else ", section \"" ++ heading h ++ "\""
     id ++ " (page " ++ Nat.toText (Hit.page h) ++ section ++ ")\n" ++ snippet h
   match Knowledge.search source query limit with
-    Left e -> failWith e
+    Left e -> fail e
     Right [] ->
       "Nothing found. Try fewer or other keywords, or another language."
     Right hits -> Text.join "\n\n" (List.map one hits)
@@ -761,11 +761,3 @@ suswa.knowledge.tools.searchSpec sources =
       , ("source", "string", "The source to search. Default: " ++ dflt, false)
       , ("limit", "integer", "Most results, 1 to 30. Default: 8", false)
       ])
-
-suswa.turn.testing.count : Text -> Text -> Nat
-suswa.turn.testing.count needle t =
-  use Nat -
-  List.size (splitOnText needle t) - 1
-
----- Anything below this line is ignored by Unison.
-

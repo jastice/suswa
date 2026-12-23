@@ -174,17 +174,6 @@ provider doesn't report them.
 type suswa.model.Usage
   = { input : Nat, output : Nat, cacheRead : Nat, cacheWrite : Nat }
 
-suswa.harness.loop.tests.emptyText : Block -> Boolean
-suswa.harness.loop.tests.emptyText = cases
-  TextBlock t  -> Text.isEmpty (trim t)
-  CachedText t -> Text.isEmpty (trim t)
-  _            -> false
-
-suswa.harness.loop.tests.isResult : Block -> Boolean
-suswa.harness.loop.tests.isResult = cases
-  Block.ToolResult _ _ _ -> true
-  _                      -> false
-
 {{
 The default settings for an API key: model `claude-sonnet-5-5`, base URL
 `https://api.anthropic.com` and 4 attempts.
@@ -609,17 +598,24 @@ suswa.model.anthropic.internal.field k = cases
     findMap (cases (k2, v) -> if k Text.== k2 then Some v else None) fs
   _ -> None
 
-suswa.model.anthropic.internal.isBlankText.doc : Doc
-suswa.model.anthropic.internal.isBlankText.doc =
-  {{
-  Whether a block is a text block ({TextBlock} or {CachedText}) with nothing
-  but whitespace in it. The API rejects those. An opaque block is never blank.
-  Internal to the handler.
-  }}
+{{
+Whether a block is a text block ({TextBlock} or {CachedText}) with nothing but
+whitespace in it. The API rejects those. An opaque block is never blank.
+Internal to the handler.
+}}
+suswa.model.anthropic.internal.isBlankText : Block -> Boolean
+suswa.model.anthropic.internal.isBlankText = cases
+  TextBlock t  -> Text.isEmpty (trim t)
+  CachedText t -> Text.isEmpty (trim t)
+  _            -> false
 
-suswa.model.anthropic.internal.isToolResult.doc : Doc
-suswa.model.anthropic.internal.isToolResult.doc =
-  {{ Whether a block is a tool result. Internal to the handler. }}
+{{
+Whether a block is a tool result. Internal to the handler.
+}}
+suswa.model.anthropic.internal.isToolResult : Block -> Boolean
+suswa.model.anthropic.internal.isToolResult = cases
+  Block.ToolResult _ _ _ -> true
+  _                      -> false
 
 {{
 The most cache breakpoints the Messages API accepts in one request. Internal to
@@ -941,11 +937,12 @@ suswa.model.anthropic.stream cfg hear req =
     (anthropic.internal.mkRequest cfg (Text.toUtf8 (Json.toText j)))
     1
 
-{{
+suswa.model.anthropic.tests.backoff.doc = {{
 Retryable statuses and the backoff: 1 s, 2 s, 4 s from the attempt number,
 `retry-after` taken in seconds when present, and both capped at 60 s. A spent
 spend limit is a 429 that is not retried.
 }}
+
 test> suswa.model.anthropic.tests.backoff = 
   test.verify do
     use List map replicate
@@ -973,12 +970,13 @@ test> suswa.model.anthropic.tests.backoff =
       false
     ensureEqual (spendCapped 500 cap) false
 
-{{
+suswa.model.anthropic.tests.cacheBreakpointCap.doc = {{
 At most four cache breakpoints reach the API, the earliest dropped first: the
 system prompt's, then the earliest `CachedText` blocks (sent as plain text).
 `CachedText` and the system prompt get an hour-long breakpoint, the last
 message's last block a 5-minute one, and a `CachedText` there counts once.
 }}
+
 test> suswa.model.anthropic.tests.cacheBreakpointCap = 
   test.verify do
     use test ensureEqual
@@ -1015,11 +1013,12 @@ test> suswa.model.anthropic.tests.cacheBreakpointCap =
     labeled "a cached last block is one breakpoint, not two" do
       ensureEqual (marks [TextBlock "x", c "y"]) (long, [None, long])
 
-{{
+suswa.model.anthropic.tests.cacheSkipsOpaque.doc = {{
 The cache breakpoint of the last message goes on its last block that is not
 opaque: after a text block that is followed by an opaque one, on the text; on a
 trailing text block as usual; and nowhere when every block is opaque.
 }}
+
 test> suswa.model.anthropic.tests.cacheSkipsOpaque = 
   test.verify do
     use test ensureEqual
@@ -1046,9 +1045,10 @@ test> suswa.model.anthropic.tests.cacheSkipsOpaque =
     labeled "a tool call before opaque blocks gets it" do
       ensureEqual (marks [ToolUse "t" "zoom" (Json.object []), o]) [mark, None]
 
-{{
+suswa.model.anthropic.tests.configDefault.doc = {{
 Config defaults from the contract.
 }}
+
 test> suswa.model.anthropic.tests.configDefault = test.verify do
   use test ensureEqual
   cfg = anthropic.Config.default "k"
@@ -1065,9 +1065,10 @@ suswa.model.anthropic.tests.decodeText :
 suswa.model.anthropic.tests.decodeText t =
   anthropic.decodeResponse (Json.fromText t)
 
-{{
+suswa.model.anthropic.tests.decodeText.answer.doc = {{
 Decoding a plain text answer with all the usage fields.
 }}
+
 test> suswa.model.anthropic.tests.decodeText.answer = 
   test.verify do
     use Text ++
@@ -1085,10 +1086,11 @@ test> suswa.model.anthropic.tests.decodeText.answer =
         "claude-sonnet-5-5"
     test.ensureEqual (decodeText body) (Right expected)
 
-{{
+suswa.model.anthropic.tests.decodeText.errors.doc = {{
 An error body decodes to a `Left` naming the error type and message, and a body
 without content is a `Left` too.
 }}
+
 test> suswa.model.anthropic.tests.decodeText.errors = 
   test.verify do
     use Text ++
@@ -1106,10 +1108,11 @@ test> suswa.model.anthropic.tests.decodeText.errors =
         "{\"content\":[{\"type\":\"tool_use\",\"name\":\"zoom\"}],\"usage\":{}}")
       (Left "anthropic response: a tool_use block lacks its id or name")
 
-{{
+suswa.model.anthropic.tests.decodeText.stops.doc = {{
 The other stop reasons: `max_tokens` is `MaxTokens`, and `refusal`,
 `pause_turn` and `stop_sequence` are `StopOther` with their names.
 }}
+
 test> suswa.model.anthropic.tests.decodeText.stops = test.verify do
   use test ensureEqual
   stopOf : Text ->{Exception} StopReason
@@ -1124,11 +1127,12 @@ test> suswa.model.anthropic.tests.decodeText.stops = test.verify do
   ensureEqual (stopOf "pause_turn") (StopOther "pause_turn")
   ensureEqual (stopOf "stop_sequence") (StopOther "stop_sequence")
 
-{{
+suswa.model.anthropic.tests.decodeText.toolUse.doc = {{
 Decoding a tool call: a `thinking` block is kept as an opaque block, a server
 tool block is skipped, a `tool_use` block is kept with its input, and the stop
 reason is the tool use. The usage fields that are absent or null are 0.
 }}
+
 test> suswa.model.anthropic.tests.decodeText.toolUse = 
   test.verify do
     use Json fromText
@@ -1166,12 +1170,13 @@ test> suswa.model.anthropic.tests.effort =
       (contains "\"output_config\":{\"effort\":\"low\"}" (body (Some "low")))
     ensure (Boolean.not (contains "output_config" (body None)))
 
-{{
+suswa.model.anthropic.tests.encodeGolden.doc = {{
 Golden check of the request body: model, max_tokens, the system block with
 `cache_control`, the tool as `{name, description, input_schema}`, `tool_use`
 and `tool_result` blocks with `is_error` only on the error, and `cache_control`
 on the last block of the last message and nowhere else.
 }}
+
 test> suswa.model.anthropic.tests.encodeGolden = 
   test.verify do
     use Text ++
@@ -1187,10 +1192,11 @@ test> suswa.model.anthropic.tests.encodeGolden =
         ++ "{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"content\":\"ok\",\"cache_control\":{\"type\":\"ephemeral\"}}]}]}"
     test.ensureEqual (Json.toText (anthropic.encodeRequest cfg req)) expected
 
-{{
+suswa.model.anthropic.tests.encodeMinimal.doc = {{
 Without a system prompt, tools or messages, the `system` and `tools` fields are
 left out, and a model from the config is used.
 }}
+
 test> suswa.model.anthropic.tests.encodeMinimal = 
   test.verify do
     cfg = Config.model.set "other-model" (anthropic.Config.default "k")
@@ -1205,11 +1211,12 @@ A fake API key used by the tests. It is distinctive, so a leak is easy to spot.
 suswa.model.anthropic.tests.fakeKey : Text
 suswa.model.anthropic.tests.fakeKey = "sk-ant-TESTKEY-0123456789"
 
-{{
+suswa.model.anthropic.tests.headers.doc = {{
 The request: the API version header is `2026-10-21`, the key goes in
 `x-api-key`, and the body has none of the sampling parameters that version
 rejects.
 }}
+
 test> suswa.model.anthropic.tests.headers = test.verify do
   use Boolean not
   use Text contains
@@ -1276,11 +1283,12 @@ suswa.model.anthropic.tests.io.smoke =
                 _           -> false) (Response.content resp))
       _ -> [Ok "skipped: ANTHROPIC_API_KEY is not set"]
 
-{{
+suswa.model.anthropic.tests.keyNeverInErrors.doc = {{
 The error message for a failed call has the status and the body cut to 1000
 characters, and never the API key, even when the server echoes it back in the
 body. The encoded body has no key either.
 }}
+
 test> suswa.model.anthropic.tests.keyNeverInErrors = 
   test.verify do
     use Boolean not
@@ -1310,12 +1318,13 @@ test> suswa.model.anthropic.tests.keyNeverInErrors =
     req = sampleRequest()
     ensure (not (has key (Json.toText (anthropic.encodeRequest cfg req))))
 
-{{
+suswa.model.anthropic.tests.normalize.doc = {{
 What the API would reject is not sent: blank text blocks (such as the empty
 reply of a model that only thought) are dropped, a message left empty goes with
 them, consecutive same-role messages are merged, tool results come first in a
 user message, and the cache breakpoint lands on the last block that is left.
 }}
+
 test> suswa.model.anthropic.tests.normalize = 
   test.verify do
     use Block ToolResult
@@ -1344,10 +1353,11 @@ test> suswa.model.anthropic.tests.normalize =
       (Json.toText (anthropic.encodeRequest cfg req))
       "{\"model\":\"claude-sonnet-5-5\",\"max_tokens\":5,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\",\"cache_control\":{\"type\":\"ephemeral\"}}]}]}"
 
-{{
+suswa.model.anthropic.tests.redactedThinking.doc = {{
 A `redacted_thinking` block decodes to `Opaque` as well and encodes back
 verbatim.
 }}
+
 test> suswa.model.anthropic.tests.redactedThinking = 
   test.verify do
     use Json fromText
@@ -1366,19 +1376,21 @@ test> suswa.model.anthropic.tests.redactedThinking =
     ensureEqual (decodeText body) (Right expected)
     ensureEqual (Json.toText (encodeBlock true (Opaque (fromText red)))) red
 
-{{
+suswa.model.anthropic.tests.redactEmpty.doc = {{
 An empty API key has nothing to hide, so `redact` leaves the text alone
 (replacing the empty text would mangle it).
 }}
+
 test> suswa.model.anthropic.tests.redactEmpty = test.verify do
   cfg = anthropic.Config.default ""
   test.ensureEqual (redact cfg "abc") "abc"
 
-{{
+suswa.model.anthropic.tests.roundTrip.doc = {{
 Round trip: every kind of block, encoded and then read back as a response
 block, gives the same block for text and tool calls. A tool result encodes with
 `tool_use_id`, `content` and `is_error` exactly when it is an error.
 }}
+
 test> suswa.model.anthropic.tests.roundTrip = 
   test.verify do
     use Block ToolResult
@@ -1418,10 +1430,11 @@ suswa.model.anthropic.tests.sampleRequest = do
   m3 = Message User [ToolResult "t1" "boom" true, ToolResult "t2" "ok" false]
   Request "SYS" [m1, m2, m3] [ToolSpec "zoom" "Zoom" schema] 100
 
-{{
+suswa.model.anthropic.tests.streamed.doc = {{
 A streamed Messages API reply decodes to the same response as one sent whole.
 Without its last event it isn't a reply.
 }}
+
 test> suswa.model.anthropic.tests.streamed = 
   test.verify do
     use Json fromText
@@ -1477,10 +1490,11 @@ test> suswa.model.anthropic.tests.streamed =
             "M")))
     ensureEqual (Tuple.at1 (feed reader (List.dropEnd 1 js))) None
 
-{{
+suswa.model.anthropic.tests.streamProblems.doc = {{
 An error in the middle of a stream is an error, and tool input that was cut off
 is an empty object.
 }}
+
 test> suswa.model.anthropic.tests.streamProblems = 
   test.verify do
     use Json fromText
@@ -1529,10 +1543,11 @@ suswa.model.anthropic.tests.thinkingBody =
     ++ "{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"zoom\",\"input\":{\"id\":\"abc\"}}],"
     ++ "\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}"
 
-{{
+suswa.model.anthropic.tests.thinkingDecode.doc = {{
 Decoding keeps a `thinking` block as `Opaque` holding the block's whole JSON
 object, in its place before the text and the tool call.
 }}
+
 test> suswa.model.anthropic.tests.thinkingDecode = 
   test.verify do
     use Json fromText
@@ -1547,11 +1562,12 @@ test> suswa.model.anthropic.tests.thinkingDecode =
         "m"
     test.ensureEqual (decodeText thinkingBody) (Right expected)
 
-{{
+suswa.model.anthropic.tests.thinkingReencode.doc = {{
 Re-encoding an assistant message that carries a decoded `thinking` block writes
 the thinking JSON back identically (as text and as a value), with no
 `cache_control` on it.
 }}
+
 test> suswa.model.anthropic.tests.thinkingReencode = 
   test.verify do
     use anthropic.internal field
@@ -2037,10 +2053,11 @@ suswa.model.openai.tests.config tries url =
       "KEY-1" "m" url tries (Duration.seconds +5) (Some "low"))
     [("temperature", Number "1.0")]
 
-{{
+suswa.model.openai.tests.decodes.doc = {{
 Replies: reasoning, text and calls in order, stop reasons, cached tokens apart
 from the input, and arguments that aren't a JSON object.
 }}
+
 test> suswa.model.openai.tests.decodes = 
   test.verify do
     use Json fromText
@@ -2085,11 +2102,12 @@ test> suswa.model.openai.tests.decodes =
       (decode "{\"error\":{\"message\":\"too long\"}}")
       (Left "chat completion: too long")
 
-{{
+suswa.model.openai.tests.encodes.doc = {{
 A whole request: effort and sampling, the system prompt as the first message,
 tools, reasoning and arguments of an earlier round, and one `tool` message per
 result before the user's text.
 }}
+
 test> suswa.model.openai.tests.encodes = 
   test.verify do
     use Block ToolResult
@@ -2164,9 +2182,10 @@ suswa.model.openai.tests.io.refused =
           ensure (startsWith "model server: request failed" (message f))
           ensure (Boolean.not (Text.contains "KEY-1" (message f)))
 
-{{
+suswa.model.openai.tests.pictures.doc = {{
 Pictures in both APIs, in place between the texts.
 }}
+
 test> suswa.model.openai.tests.pictures = 
   test.verify do
     use Json toText
@@ -2187,9 +2206,10 @@ test> suswa.model.openai.tests.pictures =
       (toText (encodeBlock false (ImageBlock "image/png" "QUJD")))
       "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}}"
 
-{{
+suswa.model.openai.tests.request.doc = {{
 Where the request goes and how it is authorised.
 }}
+
 test> suswa.model.openai.tests.request = 
   test.verify do
     use test ensureEqual
@@ -2202,11 +2222,12 @@ test> suswa.model.openai.tests.request =
       (URI.toText (HttpRequest.uri req))
       "http://127.0.0.1:8000/v1/chat/completions"
 
-{{
+suswa.model.openai.tests.streamed.doc = {{
 A streamed chat completion decodes to the same response as one sent whole, with
 a tool call that comes in pieces and a second one. Without `[DONE]` it isn't a
 reply, and an error event is an error.
 }}
+
 test> suswa.model.openai.tests.streamed = 
   test.verify do
     use Json fromText text
@@ -2305,10 +2326,11 @@ suswa.model.sse.setField k v = cases
     else Object (fs List.:+ (k, v))
   other -> other
 
-{{
+suswa.model.sse.tests.events.doc = {{
 Events come out of complete lines only, wherever the bytes are cut, also inside
 a character.
 }}
+
 test> suswa.model.sse.tests.events = 
   test.verify do
     use Json text
@@ -2429,6 +2451,3 @@ suswa.model.sse.transport reader hear limit req =
       if Ref.read begun then
         raiseGeneric ("the reply broke off: " Text.++ message f) ()
       else Left (message f)
-
----- Anything below this line is ignored by Unison.
-

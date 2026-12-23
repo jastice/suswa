@@ -1975,11 +1975,12 @@ suswa.tree.tests.leafText t =
   Leaf.message
     (Meta mem.Role.User Kind.Message +0 None) (LeafBody.Plain (Text.toUtf8 t))
 
-{{
+suswa.tree.tests.lineJobs.doc = {{
 A long leaf is shown in full until its line is written. A merge gets its
 children's lines, and the finer lines under them as detail, but nothing from
 outside its tree. A short leaf needs no compactor.
 }}
+
 test> suswa.tree.tests.lineJobs = 
   test.verify do
     use Boolean not
@@ -2032,7 +2033,7 @@ test> suswa.tree.tests.lineJobs =
           "the last merge sees two lines, and the eight leaves' as detail"
           do
           ensure (contains "merge these 2 adjacent lines" p)
-          ensureEqual (occurrences "\nline" p) 10
+          ensureEqual (testing.count "\nline" p) 10
           ensure (contains "<detail>\nline0." p)
         labeled "and nothing of the ninth leaf" do
           ensure (not (contains (word 8) p))
@@ -2042,10 +2043,11 @@ test> suswa.tree.tests.lineJobs =
       ensure (contains ("<input>\nuser: " ++ word 0) p)
       ensure (not (contains "<detail>" p))
 
-{{
+suswa.tree.tests.lines.doc = {{
 A leaf is its kind and text on one line if that fits, and a sender is only
 named when it says something.
 }}
+
 test> suswa.tree.tests.lines = 
   test.verify do
     use Text ++ repeat
@@ -2555,10 +2557,11 @@ test> suswa.tree.tests.viewDeterministic =
         ViewManifest.fromBlob (ViewManifest.toBlob m) === Right m
       ensure (List.all roundtrip turns1)
 
-{{
+suswa.tree.tests.viewFades.doc = {{
 In a long chat every message is under exactly one entry, in order, detail fades
 with age, and a batch of merges goes down to about half of the budget.
 }}
+
 test> suswa.tree.tests.viewFades = 
   test.verify do
     use List last map
@@ -2620,11 +2623,10 @@ test> suswa.tree.tests.viewPrefixStable =
     labeled "between epochs each turn's blocks extend the previous turn's" do
       ensure (all (s -> TurnStat.epoch s || extendsPrevious s) (drop 1 stats))
     labeled "and so does the text" do
-      use ViewPrompt text
       prefixOk = cases
         (v1, v2) ->
-          b1 = toUtf8 (text (prompt v1))
-          b2 = toUtf8 (text (prompt v2))
+          b1 = toUtf8 (renderPrompt (prompt v1))
+          b2 = toUtf8 (renderPrompt (prompt v2))
           TurnView.epoch v2 || Bytes.take (Bytes.size b1) b2 === b1
       ensure (all prefixOk (List.zip views (drop 1 views)))
     epochs = List.filter TurnView.epoch views
@@ -2647,9 +2649,10 @@ test> suswa.tree.tests.viewPrefixStable =
       firstTwo v = map PromptBlock.text (List.take 2 (blocks (prompt v)))
       ensure (all (v -> firstTwo v === ["SYSTEM PROMPT\n", "BASE\n"]) views)
 
-{{
+suswa.tree.tests.writesLine.doc = {{
 A line that is too long is asked for again with its size, a few times at most.
 }}
+
 test> suswa.tree.tests.writesLine = 
   test.verify do
     use SummaryRequest prompt
@@ -2971,18 +2974,3 @@ suswa.tree.zoom.go snap follow id =
       parts = map (k -> collapse snap k (h - 1)) kids
       Children
         (map Tuple.at1 parts) (dedupeJobs (List.flatMap Tuple.at2 parts))
-
-suswa.turn.renderPrompt : ViewPrompt -> Text
-suswa.turn.renderPrompt p =
-  Text.join "" (List.map PromptBlock.text (ViewPrompt.blocks p))
-
-{{
-How often `needle` occurs in `t`.
-}}
-suswa.turn.testing.count : Text -> Text -> Nat
-suswa.turn.testing.count needle t =
-  use Nat -
-  List.size (splitOnText needle t) - 1
-
----- Anything below this line is ignored by Unison.
-

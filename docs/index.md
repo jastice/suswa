@@ -14,7 +14,7 @@ This is how suswa runs.
 
 ## The hosted harness
 
-An earlier shape with a Telegram bot, a Cloudflare Worker and the Anthropic API.
+An earlier shape with a Cloudflare Worker and the Anthropic API.
 The code is still here and tested.
 
 - [Harness on a host](/CONTRACT-4A.md) - The webhook harness: model handler, turn loop, server and wiring.

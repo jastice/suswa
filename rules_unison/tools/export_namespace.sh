@@ -46,8 +46,18 @@ DB_ABS="$(abs_path "${DB}")"
 make_work export
 open_codebase "${DB_ABS}" "${WORK}/codebase"
 
+# Leave one name per definition in the copy, see aliases.awk.
+TOOLS="$(dirname "${_common}")"
 {
   context_commands
+  printf 'debug.dump-namespace-simple\nquit\n'
+} > "${WORK}/dump.commands"
+run_ucm "${WORK}/codebase" "${WORK}/dump.commands" "${WORK}/dump.output"
+strip_output < "${WORK}/dump.output" \
+  | awk -v ns="${NAMESPACE}" -f "${TOOLS}/aliases.awk" > "${WORK}/aliases"
+{
+  context_commands
+  cat "${WORK}/aliases"
   printf 'ls %s\n' "${NAMESPACE}"
   printf 'quit\n'
 } > "${WORK}/ls.commands"
@@ -60,7 +70,7 @@ strip_output < "${WORK}/ls.output" \
 # Each file gets its own UCM run, since `edit` adds to an existing scratch.u.
 export_file() {
   local dir="${WORK}/files/$1"
-  [[ ! -e "${OUT_ABS}/$1.u" ]] || die "two exports would be named $1.u"
+  [[ ! -e "${WORK}/printed/$1.u" ]] || die "two exports would be named $1.u"
   mkdir -p "${dir}"
   {
     context_commands
@@ -72,10 +82,10 @@ export_file() {
     cat "${dir}/output" >&2
     die "export produced no definitions for: $2"
   fi
-  cp "${dir}/scratch.u" "${OUT_ABS}/$1.u"
+  cp "${dir}/scratch.u" "${WORK}/printed/$1.u"
 }
 
-mkdir -p "${OUT_ABS}"
+mkdir -p "${OUT_ABS}" "${WORK}/printed"
 direct=()
 while IFS= read -r entry; do
   if [[ "${entry}" == *. ]]; then
@@ -88,7 +98,9 @@ if [[ "${#direct[@]}" -gt 0 ]]; then
   export_file "${NAMESPACE##*.}" "edit ${direct[*]}"
 fi
 
-compgen -G "${OUT_ABS}/*.u" > /dev/null || {
+compgen -G "${WORK}/printed/*.u" > /dev/null || {
   cat "${WORK}/ls.output" >&2
   die "export produced no definitions for: ${NAMESPACE}"
 }
+awk -v ns="${NAMESPACE}" -v out="${OUT_ABS}" -f "${TOOLS}/loadable.awk" \
+  phase=1 "${WORK}/printed/"*.u phase=2 "${WORK}/printed/"*.u

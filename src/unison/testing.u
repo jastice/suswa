@@ -54,11 +54,6 @@ type suswa.testing.worker.State
       failed : Set Text,
       refusals : Nat }
 
-suswa.remote.cat : [Bytes] -> Bytes
-suswa.remote.cat bss =
-  use Bytes ++
-  Bytes.flatten (List.foldLeft (++) Bytes.empty bss)
-
 {{
 Asks `probe` every 50 ms until it has a value, for at most `seconds`. A probe
 that raises has none yet. Fails with `what` and the text of `context`.
@@ -211,11 +206,11 @@ suswa.testing.internal.exactly sock n chunks have =
   use Bytes size
   use List :+
   use Nat + >=
-  use internal concat
-  if have >= n then concat chunks
+  use remote cat
+  if have >= n then cat chunks
   else
     more = receiveAtMost sock 1048576
-    if size more === 0 then concat chunks
+    if size more === 0 then cat chunks
     else
       suswa.testing.internal.exactly sock n (chunks :+ more) (have + size more)
 
@@ -281,7 +276,7 @@ suswa.testing.internal.toEnd : Socket -> [Bytes] ->{IO, Exception} Bytes
 suswa.testing.internal.toEnd sock chunks =
   use List :+
   more = receiveAtMost sock 1048576
-  if Bytes.size more === 0 then internal.concat chunks
+  if Bytes.size more === 0 then remote.cat chunks
   else suswa.testing.internal.toEnd sock (chunks :+ more)
 
 {{
@@ -395,16 +390,22 @@ suswa.testing.respondJson sock status j =
     sock status [("content-type", "application/json")] (json.bytes j)
 
 {{
-Serves HTTP on a free port of 127.0.0.1 and returns the port. Each connection
-carries one request, which `answer` answers by writing to the socket; it is
-closed afterwards. A handler that fails ends its connection and no more.
+{{ docLink (docEmbedTermLink do serveOn) }} on a free port.
 }}
 suswa.testing.serve :
   (Req -> Socket ->{IO, Exception} ()) ->{IO, Exception} Nat
-suswa.testing.serve answer =
+suswa.testing.serve answer = serveOn "0" answer
+
+{{
+Serves HTTP on a port of 127.0.0.1 (`"0"` for any free one), each connection in
+its own thread. Returns the port.
+}}
+suswa.testing.serveOn :
+  Text -> (Req -> Socket ->{IO, Exception} ()) ->{IO, Exception} Nat
+suswa.testing.serveOn wanted answer =
   use concurrent fork_
   (BoundServerSocket sock) =
-    Socket.server (Some (HostName "127.0.0.1")) (Port "0")
+    Socket.server (Some (HostName "127.0.0.1")) (Port wanted)
   port = portNumber sock
   listening = listen (BoundServerSocket sock)
   one : Socket ->{IO} ()
@@ -516,7 +517,7 @@ suswa.testing.worker.chats r s =
   close cid tid req =
     use Boolean not
     use Json Text boolean object text
-    use List :+ map
+    use List :+
     use Nat - >
     use State replies
     use json get
@@ -543,7 +544,7 @@ suswa.testing.worker.chats r s =
                     502
                     (object
                       [ ("closed", boolean false)
-                      , ("error", text "telegram refused the reply")
+                      , ("error", text "close refused")
                       ])
                 )
               else
@@ -556,9 +557,8 @@ suswa.testing.worker.chats r s =
                           [ ("chat", Number cid)
                           , ("turnId", text tid)
                           , ("text", text t)
-                          , ("parts", Json.array (map text (worker.parts t)))
                           ]
-                taken = map (get "updateId") messages
+                taken = List.map (get "updateId") messages
                 left =
                   List.filter
                     (m -> not (List.contains (get "updateId" m) taken))
@@ -678,7 +678,7 @@ suswa.testing.worker.jobs r s =
             Sha2_256 (Text.toUtf8 (Text.join nul [compactor, system, prompt]))
         if key !== want then Some ("bad key for job " ++ key)
         else
-          if not (List.contains model (models s)) then
+          if not (List.contains model (State.models s)) then
             Some ("model not allowed: " ++ model)
           else None
       _ -> Some "bad job"
@@ -923,16 +923,6 @@ suswa.testing.worker.param name query =
       _      -> None)) |> Optional.getOrElse ""
 
 {{
-The pieces of at most 4096 characters that Telegram would get.
-}}
-suswa.testing.worker.parts : Text -> [Text]
-suswa.testing.worker.parts t =
-  use List +:
-  use Nat <=
-  if Text.size t <= 4096 then [t]
-  else Text.take 4096 t +: suswa.testing.worker.parts (Text.drop 4096 t)
-
-{{
 An answer of bytes.
 }}
 suswa.testing.worker.raw : Bytes -> Answer
@@ -957,7 +947,7 @@ One request to the fake Worker: the state afterwards and the answer. It serves
 `/health`, `/mem`, `/chat` and `/jobs` as CONTRACT-4G describes (bearer auth,
 SHA-1 checks, framing, 409 and 422 on compare-and-set, 413 over 1 MB), and
 routes under `/_test/` for tests: `count`, `requests`, `reset`, `turn`,
-`telegram_failures`, `fail_jobs`, `replies` and `chat/<id>`.
+`close_failures`, `fail_jobs`, `replies` and `chat/<id>`.
 }}
 suswa.testing.worker.step :
   Req -> worker.State ->{Exception} (worker.State, Answer)
@@ -976,17 +966,15 @@ suswa.testing.worker.step r s =
     else
       if path === "/health" then (seen, worker.ok)
       else
-        if path === "/telegram" then (seen, error 404 "not faked")
+        if given !== Some ("Bearer " ++ State.token s) then
+          (seen, error 401 "unauthorized")
         else
-          if given !== Some ("Bearer " ++ State.token s) then
-            (seen, error 401 "unauthorized")
+          if startsWith "/mem/" path then mem r seen
           else
-            if startsWith "/mem/" path then mem r seen
+            if startsWith "/chat/" path then worker.chats r seen
             else
-              if startsWith "/chat/" path then worker.chats r seen
-              else
-                if startsWith "/jobs" path then worker.jobs r seen
-                else (seen, error 404 "no such route")
+              if startsWith "/jobs" path then worker.jobs r seen
+              else (seen, error 404 "no such route")
 
 {{
 The `/_test/` routes, which need no token.
@@ -1045,7 +1033,7 @@ suswa.testing.worker.testRoute r s =
               )
             _ -> (s, error 400 "need chat and messages")
         else
-          if path === "/_test/telegram_failures"
+          if path === "/_test/close_failures"
             && verb === "POST" then
             n = num (json.at ["count"] body)
             (refusals.set n s, ok)
@@ -1140,6 +1128,3 @@ suswa.testing.worker.validRef name =
   Text.size name <= 1000 && startsWith "refs/" name && not (contains ".." name)
     && not (contains " " name)
     && not (List.any (c -> toNat c < 32 || toNat c === 127) (toCharList name))
-
----- Anything below this line is ignored by Unison.
-

@@ -25,6 +25,52 @@ suswa.mcp.chooseVersion = cases
   Some v | List.contains v supportedVersions -> v
   _      -> "2025-06-18"
 
+{{
+Checks the demo MCP server end to end, given its launcher: four lines in, three
+replies out.
+}}
+suswa.mcp.demo.check : '{IO, Exception} ()
+suswa.mcp.demo.check =
+  do
+    use Text ++
+    server = match getArgs() with
+      [launcher] -> launcher
+      _          -> raiseGeneric "FAIL: usage: the server's launcher" ()
+    check = testing.check
+    requests =
+      [ "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}"
+      , "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+      , "{\"jsonrpc\":\"2.0\",\"id\":\"two\",\"method\":\"tools/list\"}"
+      , "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+      ]
+    (input, out, err, p) = Process.start server []
+    putBytes input (Text.toUtf8 (Text.join "\n" requests ++ "\n"))
+    Handle.close input
+    said = getAllBytes out
+    _ = getAllBytes err
+    code = Process.wait p
+    text = fromUtf8 said
+    check (code === 0) ("the server exited with " ++ Nat.toText code)
+    replies = List.filter (l -> l !== "") (Text.split ?\n text)
+    wanted =
+      [ ( "initialize"
+        , "\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\""
+        )
+      , ( "tools/list"
+        , "\"id\":\"two\",\"result\":{\"tools\":[{\"name\":\"echo\""
+        )
+      , ( "tools/call"
+        , "\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"isError\":false}"
+        )
+      ]
+    check (List.size replies === 3) ("expected 3 replies, got:\n" ++ text)
+    List.foreach
+      (cases
+        ((what, part), reply) ->
+          check (Text.contains part reply) (what ++ ": " ++ reply))
+      (List.zip wanted replies)
+    printLine "OK"
+
 suswa.mcp.demo.echoHandler : Json ->{IO, Exception} Text
 suswa.mcp.demo.echoHandler = cases
   Object fields ->
@@ -483,6 +529,3 @@ suswa.mcp.Tool.simple name description handler =
   use Json object
   schema = object [("type", Json.text "object"), ("properties", object [])]
   mcp.Tool.Tool name description schema handler
-
----- Anything below this line is ignored by Unison.
-

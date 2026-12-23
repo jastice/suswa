@@ -17,6 +17,7 @@ Implemented:
 - `unison_slice`
 - `unison_binary`
 - `unison_test`
+- `unison_program_test`
 - `unison_database` (a project branch as a codebase file, for programs that compile Unison code; a `unison_binary` finds its UCM in `UNISON_UCM`)
 - `unison_generated_sources`
 - `unison_codegen_freshness_test`
@@ -208,6 +209,13 @@ is a runtime dependency of the launcher (it is in its runfiles).
 Runs UCM pure tests for a `unison_namespace`. The test runner imports the
 project's `.usync` export into a fresh sandbox codebase before invoking UCM.
 
+### `unison_program_test`
+
+Compiles `main` as `unison_binary` does and runs it as a test, with `args`: it
+fails when the program raises. `data` and its runfiles are there for it to start.
+For checks that need `IO`, such as those that drive another process; `unison_test`
+runs pure tests only.
+
 ### `unison_generated_sources`
 
 Wraps generated `.u` files and records the namespace they are expected to define.
@@ -242,9 +250,18 @@ unison_source(
 - `bazel test :src_test` fails if `src/unison` is stale.
 
 `src_dir` must hold only the export. The SQLite codebase stays the source of
-truth. The files depend on each other, so to rebuild a codebase, run
-`builtins.mergeio lib.builtins` in a fresh one, concatenate the files into one,
-`load` it and `add`.
+truth.
+
+`bazel test :src_rebuild_test` (tagged `manual`) checks that the export loads back: it deletes the
+namespace from a copy of the codebase, loads the `.u` files, compares names and
+runs the tests. The files depend on each other, so they are concatenated first,
+and loaded twice because a `termLink` to a term in the same file does not
+resolve (see `tools/rebuild_test.sh`). Libraries are not part of the export.
+What text cannot carry:
+
+- Unique types get a new identity, so their hashes and those of their
+  dependents differ from the originals.
+- A definition with several names is exported under one of them.
 
 ### `unison_ucm`
 

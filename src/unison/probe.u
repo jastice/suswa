@@ -143,6 +143,3 @@ suswa.probe.platform.sodiumRoundTrip = do
     labeled "ciphertext size" do ensureEqual (size box) (size msg + bytesMin)
     labeled "decrypts" do ensureEqual (decrypt s key nonce box) (Some msg)
     labeled "wrong key fails" do ensureEqual (decrypt s other nonce box) None
-
----- Anything below this line is ignored by Unison.
-

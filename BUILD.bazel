@@ -1,6 +1,5 @@
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
-load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load(
@@ -179,23 +178,25 @@ unison_program_test(
 # `run`: programs that work, that don't compile, and that try to get out. With the
 # real UCM in macOS's sandbox, which doesn't start inside Bazel's.
 [
-    py_test(
+    unison_program_test(
         name = name,
         size = "medium",
-        srcs = ["local/e2e_test.py"],
         args = [
             what,
+            "$(rootpath :local_e2e)",
             "$(rootpath :local_service)",
             "$(rootpath //codebase:snapshot)",
             "$(rootpath :local_swap)",
         ],
+        codebase = "//codebase:suswa",
         data = [
+            ":local_e2e",
             ":local_service",
             ":local_swap",
             "//codebase:snapshot",
         ],
-        local = True,  # A tag would also change how the shared e2e_test.py is compiled.
-        main = "local/e2e_test.py",
+        local = True,
+        main = "suswa.local.e2e.main",
         target_compatible_with = ["@platforms//os:macos"],
     )
     for name, what in [
@@ -206,15 +207,16 @@ unison_program_test(
 
 # The page's Markdown and HTML rendering, attacks included, in headless Chrome.
 # Manual, since it needs Chrome on the machine.
-sh_test(
+unison_program_test(
     name = "web_render_test",
     size = "small",
-    srcs = ["web/render_test.sh"],
+    codebase = "//codebase:suswa",
     data = [
         "web/render.js",
         "web/render_test.html",
         "web/render_test.js",
     ],
+    main = "suswa.web.renderTest",
     tags = [
         "external",
         "manual",
@@ -353,10 +355,9 @@ unison_binary(
 )
 
 # New versions in the middle of a turn, bad ones, and the way back.
-py_test(
+unison_program_test(
     name = "local_swap_test",
     size = "medium",
-    srcs = ["local/e2e_test.py"],
     args = [
         "swap",
         "$(rootpath :local_service)",
@@ -364,50 +365,53 @@ py_test(
         "$(rootpath :local_swap_test_versions)",
         "web",
     ],
+    codebase = "//codebase:suswa",
     data = [
         ":local_service",
         ":local_swap",
         ":local_swap_test_versions",
         ":web",
     ],
-    main = "local/e2e_test.py",
+    main = "suswa.local.e2e.main",
 )
 
 # Loading, unloading and changing the model, with stand-ins for model servers.
-py_test(
+unison_program_test(
     name = "local_models_test",
     size = "medium",
-    srcs = ["local/e2e_test.py"],
     args = [
         "models",
+        "$(rootpath :local_e2e)",
         "$(rootpath :local_service)",
         "$(rootpath :local_swap)",
     ],
+    codebase = "//codebase:suswa",
     data = [
+        ":local_e2e",
         ":local_service",
         ":local_swap",
     ],
-    main = "local/e2e_test.py",
+    main = "suswa.local.e2e.main",
 )
 
 # Real turns on the same models. Manual, for the same reason:
 #   bazel test //:local_model_test --test_output=all
 #   bazel test //:local_nano_test --test_output=all
 [
-    py_test(
+    unison_program_test(
         name = name,
         timeout = "eternal",
-        srcs = ["local/e2e_test.py"],
         args = [
             "model",
             "$(rootpath :local_service)",
             "$(rootpath local/%s.env)" % model,
         ] + _MODELS[model]["server"],
+        codebase = "//codebase:suswa",
         data = [
             "local/%s.env" % model,
             ":local_service",
         ] + _MODELS[model]["data"],
-        main = "local/e2e_test.py",
+        main = "suswa.local.e2e.main",
         tags = [
             "exclusive",
             "external",
@@ -432,6 +436,16 @@ unison_binary(
     name = "mcp_demo",
     codebase = "//codebase:suswa",
     main = "suswa.mcp.demo.main",
+)
+
+# The demo MCP server, spoken to over its input and output.
+unison_program_test(
+    name = "mcp_demo_test",
+    size = "small",
+    args = ["$(rootpath :mcp_demo)"],
+    codebase = "//codebase:suswa",
+    data = [":mcp_demo"],
+    main = "suswa.mcp.demo.check",
 )
 
 # Reviewable text export of the codebase. The SQLite codebase is the source of

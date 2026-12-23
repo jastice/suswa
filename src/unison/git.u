@@ -267,12 +267,12 @@ test> suswa.git.Object.canonical.tests.example =
     e m n = TreeEntry m n i
     t = Tree [e Directory "a", e File "a.b", e File "a-b", e File "B"]
     test.ensureEqual
-      (Object.canonical t)
+      (canonical t)
       (Tree [e File "B", e File "a-b", e File "a.b", e Directory "a"])
 
 test> suswa.git.Object.canonical.tests.props = 
   test.verify do
-    use Object canonical id
+    use Object id
     use test ensureEqual
     Each.repeat 200
     o = git.tests.gen.object()
@@ -307,7 +307,7 @@ wrote. These are the cases where it can't:
 }}
 suswa.git.Object.decode : Bytes -> Either Text Object
 suswa.git.Object.decode bs =
-  match Bytes.indexOf private.nul bs with
+  match Bytes.indexOf nul bs with
     None -> Left "object: no NUL after the header"
     Some i ->
       use Bytes size
@@ -396,7 +396,7 @@ suswa.git.Object.encode o =
     [ toUtf8 (Object.typeName o)
     , toUtf8 " "
     , toUtf8 (Nat.toText (Bytes.size b))
-    , private.nul
+    , nul
     , b
     ]
 
@@ -486,7 +486,7 @@ suswa.git.Object.private.decodeTree bs =
         Some i ->
           modeBytes = Bytes.take i rest
           afterMode = drop (i + 1) rest
-          match indexOf private.nul afterMode with
+          match indexOf nul afterMode with
             None -> Left (join " " [at, "has no NUL after its name"])
             Some j ->
               nameBytes = Bytes.take j afterMode
@@ -660,7 +660,7 @@ suswa.git.Object.private.treeEntryBytes e =
     [ toUtf8 (Mode.toText (TreeEntry.mode e))
     , toUtf8 " "
     , toUtf8 (TreeEntry.name e)
-    , private.nul
+    , nul
     , ObjectId.raw (TreeEntry.id e)
     ]
 
@@ -1077,6 +1077,9 @@ suswa.git.pack.internal.extents pack = match Ref.read (Pack.extents pack) with
     m = Map.fromList (List.zip sorted ends)
     Ref.write (Pack.extents pack) (Some m)
     m
+
+suswa.git.pack.internal.fail : Text ->{Exception} a
+suswa.git.pack.internal.fail msg = raiseGeneric msg ()
 
 suswa.git.pack.internal.fanoutAt : PackIndex -> Nat ->{Exception} Nat
 suswa.git.pack.internal.fanoutAt idx b =
@@ -1823,7 +1826,7 @@ or `tag`, or the length doesn't match the body.
 }}
 suswa.git.pack.RawObject.decode : Bytes ->{Exception} RawObject
 suswa.git.pack.RawObject.decode raw =
-  match Bytes.indexOf internal.nul (Bytes.take 32 raw) with
+  match Bytes.indexOf nul (Bytes.take 32 raw) with
     None -> pack.internal.fail "object: no NUL byte ends the header"
     Some i ->
       use Bytes size
@@ -1870,7 +1873,7 @@ suswa.git.pack.RawObject.encode r =
   toUtf8 (RawObject.typeName r)
     ++ toUtf8 " "
     ++ toUtf8 (Nat.toText (Bytes.size (body r)))
-    ++ internal.nul
+    ++ nul
     ++ body r
 
 {{
@@ -2359,7 +2362,7 @@ test> suswa.git.pack.tests.entryHeader =
         , 123456789012
         ]
     labeled "ref delta carries 20 bytes of id" do
-      id = hashId "a"
+      id = sha1Id "a"
       hd = entryHeader 7 9 ++ ObjectId.raw id
       e = parseEntry (hd ++ 0xs789c)
       ensureEqual (baseId e) (Some id)
@@ -2511,7 +2514,7 @@ test> suswa.git.pack.tests.idx.lookup =
     labeled "empty index" do
       idx = parse (build.idx false sampleChecksum [])
       ensureEqual (count idx) 0
-      ensureEqual (PackIndex.lookup idx (hashId "a")) None
+      ensureEqual (PackIndex.lookup idx (sha1Id "a")) None
 
 {{
 Every object git lists comes back from the repo identical to `git cat-file`.
@@ -2828,8 +2831,8 @@ suswa.git.pack.tests.io.hb.broken =
   use build delta entryHeader
   use hb base
   use zlib compress
-  x = hashId "x"
-  y = hashId "y"
+  x = sha1Id "x"
+  y = sha1Id "y"
   mk label entries ids offsets readId needle =
     Broken label entries ids offsets readId needle
   [ mk
@@ -2890,7 +2893,7 @@ suswa.git.pack.tests.io.hb.broken =
       "reaches past the end"
   , mk
       "REF_DELTA base missing"
-      [RefDelta (hashId "nobody") delta1]
+      [RefDelta (sha1Id "nobody") delta1]
       [x]
       []
       x
@@ -2938,8 +2941,8 @@ suswa.git.pack.tests.io.hb.chain n =
   tiny = Text.toUtf8 "0123456789"
   d = build.delta 10 10 [Copy 0 10]
   entries = Entry.Plain 3 tiny +: map (k -> OfsDelta k d) (range 0 n)
-  junk = map (k -> hashId (Nat.toText k)) (range 0 (n - 1))
-  (entries, hashId "base" +: (junk ++ [RawObject.id (hb.blob tiny)]))
+  junk = map (k -> sha1Id (Nat.toText k)) (range 0 (n - 1))
+  (entries, sha1Id "base" +: (junk ++ [RawObject.id (hb.blob tiny)]))
 
 suswa.git.pack.tests.io.hb.chainCheck : Text -> Nat ->{IO, Exception, Label} ()
 suswa.git.pack.tests.io.hb.chainCheck dir n =
@@ -3058,7 +3061,7 @@ suswa.git.pack.tests.io.hbChecks dir =
         (Map.toList (packEntryKinds repo)) [(1, 1), (3, 1), (6, 1), (7, 1)]
       ensureEqual
         (map (contains repo) [id0, id1, id2, idc]) [true, true, true, true]
-      ensureEqual (contains repo (hashId "absent")) false
+      ensureEqual (contains repo (sha1Id "absent")) false
       _ =
         sh
           (join
@@ -3517,7 +3520,7 @@ suswa.git.pack.tests.io.refsChecks dir =
       (join
         ""
         [ "printf '# pack-refs with: peeled\n^"
-        , ObjectId.toHex (hashId "x")
+        , ObjectId.toHex (sha1Id "x")
         , "\n' > '"
         , dir
         , "/repo/.git/packed-refs'"
@@ -3559,8 +3562,8 @@ suswa.git.pack.tests.io.rescanChecks dir =
     do
     ensureEqual (looseCount dir) 0
     ensureEqual (map (contains repoB) (take 5 ids)) (replicate 5 do true)
-    ensureEqual (contains repoB (hashId "absent")) false
-    ensureEqual (readObject repoB (hashId "absent")) None
+    ensureEqual (contains repoB (sha1Id "absent")) false
+    ensureEqual (readObject repoB (sha1Id "absent")) None
     ensureWith
       "the refreshed repo lists the new pack"
       (Map.size (packEntryKinds repoB) > 0)
@@ -3646,10 +3649,10 @@ suswa.git.pack.tests.sampleEntries =
 suswa.git.pack.tests.sampleIds : [ObjectId]
 suswa.git.pack.tests.sampleIds =
   use List ++
-  List.map hashId ["a", "b", "c", "d", "e", "f", "g", "h"]
-    ++ [ withFirst 0 (hashId "a")
-    , withFirst 255 (hashId "a")
-    , withFirst 255 (hashId "b")
+  List.map sha1Id ["a", "b", "c", "d", "e", "f", "g", "h"]
+    ++ [ withFirst 0 (sha1Id "a")
+    , withFirst 255 (sha1Id "a")
+    , withFirst 255 (sha1Id "b")
     ]
 
 suswa.git.pack.tests.sampleOffsets : [Nat]
@@ -5571,7 +5574,7 @@ suswa.git.store.tests.io.writeChecks dir =
           (git dir ("hash-object -t " ++ ty ++ " '" ++ out ++ "'")) hex
       _ = git dir ("cat-file -p " ++ hex ++ " > /dev/null")
       labeled ("get round-trips " ++ hex) do
-        ensureEqual (get store (id o)) (Some (Object.canonical o))
+        ensureEqual (get store (id o)) (Some (canonical o))
     foreach check objects
     labeled "second put is a no-op" do
       ensureEqual (map (put store) objects) ids
@@ -5706,7 +5709,7 @@ suswa.git.store.tests.laws.program _ =
     id = MemStore.put o
     labeled "put o == Object.id o" do ensureEqual id (Object.id o)
     labeled "get (put o) == Some o" do
-      ensureEqual (MemStore.get id) (Some (Object.canonical o))
+      ensureEqual (MemStore.get id) (Some (canonical o))
   List.foreach check objects
   labeled "get of an absent id" do
     ensureEqual (MemStore.get (Object.id (Object.Blob (bytes 40)))) None
@@ -5926,7 +5929,6 @@ test> suswa.git.tests.decode.tests.errors =
 
 test> suswa.git.tests.decode.tests.inflateRoundtrip = test.verify do
   use Object id
-  use gen canonical
   use test ensureEqual
   Each.repeat 300
   o = git.tests.gen.object()
@@ -6069,11 +6071,12 @@ test> suswa.git.tests.decode.tests.malformed =
       (decodeBody "commit" (toUtf8 (Text.take 120 good) ++ 0xsff))
     bad "commit: empty body" (commit "")
 
-{{
+suswa.git.tests.decode.tests.mutations.doc = {{
 Flipping one byte of an encoded object either still decodes or gives `Left`; it
 never crashes. A truncated full-form object is always `Left` (the header length
 no longer matches).
 }}
+
 test> suswa.git.tests.decode.tests.mutations = test.verify do
   use Bytes ++ take
   use Either isLeft
@@ -6239,8 +6242,7 @@ suswa.git.tests.gen.entries : '{Random} [TreeEntry]
 suswa.git.tests.gen.entries _ = listOf entry do natIn 0 8
 
 suswa.git.tests.gen.entry : '{Random} TreeEntry
-suswa.git.tests.gen.entry _ =
-  TreeEntry git.tests.gen.mode() entryName() gen.id()
+suswa.git.tests.gen.entry _ = TreeEntry gen.mode() entryName() gen.id()
 
 {{
 A non-empty entry name without `/` or NUL. The small alphabet makes names that
@@ -6670,7 +6672,7 @@ suswa.git.tests.io.decode.randomChecks dir =
       ensureEqual (gitIn dir ("cat-file -t " ++ hex)) ty
       raw = decode.cat dir ty hex
       ensureEqual raw (Object.body o)
-      ensureEqual (Object.decodeBody ty raw) (Right (gen.canonical o))
+      ensureEqual (Object.decodeBody ty raw) (Right (canonical o))
   List.foreach check (Nat.range 0 60)
 
 {{
@@ -7033,12 +7035,3 @@ suswa.git.tests.pure.id : Nat -> ObjectId
 suswa.git.tests.pure.id n =
   use Nat +
   ObjectId (fromList.impl (List.map (i -> n + i) (Nat.range 0 20)))
-
-suswa.tree.internal.sha1Id : Text -> ObjectId
-suswa.tree.internal.sha1Id t = ObjectId (hashBytes Sha1 (Text.toUtf8 t))
-
-suswa.turn.internal.failWith : Text ->{Exception} a
-suswa.turn.internal.failWith msg = raiseGeneric msg ()
-
----- Anything below this line is ignored by Unison.
-

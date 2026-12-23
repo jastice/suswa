@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { call, TG_SECRET, TOKEN } from "./helpers";
+import { call, TOKEN } from "./helpers";
 
 const ID = "a".repeat(40);
 const KEY = "b".repeat(64);
@@ -12,6 +12,8 @@ const routes: [string, string, string?][] = [
   ["GET", "/mem/ref?name=refs/heads/x"],
   ["GET", "/mem/refs?prefix=refs/"],
   ["POST", "/mem/cas", `{"name":"refs/x","expected":null,"new":"${ID}"}`],
+  ["POST", "/chat/1/messages", '{"from":"a","text":"hi"}'],
+  ["GET", "/chat/1/replies"],
   ["GET", "/chat/1/turn"],
   ["POST", "/chat/1/turns/t/close", '{"reply":null,"view":"","head":"x"}'],
   ["POST", "/jobs", '{"jobs":[]}'],
@@ -39,23 +41,5 @@ describe("bearer auth", () => {
 
   it("unknown routes are 404 once authorized", async () => {
     expect((await call("/no/such/route")).status).toBe(404);
-  });
-});
-
-describe("/telegram secret", () => {
-  const update = JSON.stringify({ update_id: 1 });
-  it("rejects a missing or wrong secret, including the bearer token", async () => {
-    expect((await call("/telegram", { method: "POST", body: update }, false)).status).toBe(401);
-    const wrong = { "x-telegram-bot-api-secret-token": "wrong" };
-    expect((await call("/telegram", { method: "POST", body: update, headers: wrong }, false)).status).toBe(401);
-    const bearer = { authorization: `Bearer ${TOKEN}` };
-    expect((await call("/telegram", { method: "POST", body: update, headers: bearer }, false)).status).toBe(401);
-    const asSecret = { "x-telegram-bot-api-secret-token": TOKEN };
-    expect((await call("/telegram", { method: "POST", body: update, headers: asSecret }, false)).status).toBe(401);
-  });
-
-  it("accepts the right secret", async () => {
-    const ok = { "x-telegram-bot-api-secret-token": TG_SECRET };
-    expect((await call("/telegram", { method: "POST", body: update, headers: ok }, false)).status).toBe(200);
   });
 });

@@ -29,8 +29,6 @@ jobs:
         run: bazel test //... --test_output=errors
       - name: Ruleset smoke tests (fake UCM)
         run: bazel test --config=fake //rules_unison:all --test_output=errors
-      - name: Harness end to end
-        run: fake/e2e-harness.sh
       - name: Page rendering (headless Chrome)
         if: runner.os == 'Linux'
         run: CHROME="$(command -v google-chrome)" bazel test //:web_render_test --test_env=CHROME --test_output=errors

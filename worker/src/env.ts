@@ -23,8 +23,6 @@ export interface Env {
   SUMMARY_MODELS: string;
   SUMMARY_MAX_TOKENS: string;
 
-  TELEGRAM_WEBHOOK_SECRET: string;
-  TELEGRAM_BOT_TOKEN: string;
   SUSWA_TOKEN: string;
   GROK_WEBHOOK_URL: string;
   GROK_WEBHOOK_KEY: string;

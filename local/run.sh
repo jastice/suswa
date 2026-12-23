@@ -16,8 +16,9 @@ load_settings "$model_env"
 model_server "$@"
 codebase
 if [[ -z "${SUSWA_MODEL_KEY:-}" ]]; then
-  SUSWA_MODEL_KEY="$(python3 -I -c 'import json, os
-print(json.load(open(os.path.expanduser("~/.omlx/settings.json")))["auth"]["api_key"] or "none")')"
+  # oMLX's settings are JSON, which plutil (part of macOS) reads.
+  SUSWA_MODEL_KEY="$(plutil -extract auth.api_key raw -o - "$HOME/.omlx/settings.json")"
+  SUSWA_MODEL_KEY="${SUSWA_MODEL_KEY:-none}"
   export SUSWA_MODEL_KEY
 fi
 export SUSWA_STATE="${SUSWA_STATE:-$HOME/.local/state/suswa}"

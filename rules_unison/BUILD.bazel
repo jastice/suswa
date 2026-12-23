@@ -38,7 +38,11 @@ sh_binary(
 sh_binary(
     name = "export_namespace_tool",
     srcs = ["tools/export_namespace.sh"],
-    data = ["tools/common.sh"],
+    data = [
+        "tools/aliases.awk",
+        "tools/common.sh",
+        "tools/loadable.awk",
+    ],
     visibility = ["//visibility:private"],
 )
 
@@ -53,6 +57,16 @@ sh_binary(
     name = "import_usync_tool",
     srcs = ["tools/import_usync.sh"],
     data = ["tools/common.sh"],
+    visibility = ["//visibility:private"],
+)
+
+sh_binary(
+    name = "rebuild_test_tool",
+    srcs = ["tools/rebuild_test.sh"],
+    data = [
+        "tools/aliases.awk",
+        "tools/common.sh",
+    ],
     visibility = ["//visibility:private"],
 )
 
@@ -75,7 +89,9 @@ sh_test(
     srcs = ["tests/helper_scripts_test.sh"],
     data = [
         "tests/fake_ucm.sh",
+        "tools/aliases.awk",
         "tools/common.sh",
+        "tools/loadable.awk",
         "tools/compile_usync.sh",
         "tools/export_namespace.sh",
         "tools/freshness_test.sh",

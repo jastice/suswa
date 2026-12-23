@@ -21,7 +21,7 @@ The Unison types are in `suswa.relay`: `ChatId`, `TurnId`, `InMessage`, `Turn`,
 | Part | Where | Namespace |
 |---|---|---|
 | Worker (TypeScript) | `worker/` | |
-| HTTP `MemStore` handler, local cache, HTTP `Relay` handler, fake Worker | `fake/` | `suswa.remote` |
+| HTTP `MemStore` handler, local cache, HTTP `Relay` handler, fake Worker | `suswa.testing.worker` (the fake) | `suswa.remote` |
 | Turn protocol (`begin`, `zoom`, `note`, `reply`, summary folding) | | `suswa.turn` |
 
 The harness runs the turn protocol over the remote `MemStore` and `Relay`
@@ -29,31 +29,30 @@ handlers.
 
 ## Flow
 
-1. Telegram POSTs an update to `/telegram`. The Worker checks the secret header,
-   runs the content filter, and gives the message to the chat's Durable Object,
-   which adds it to the inbox (deduplicated by `update_id`).
+1. An interface POSTs a message to `/chat/<id>/messages`. The Worker runs the
+   content filter and gives the message to the chat's Durable Object, which
+   numbers it (`updateId`) and adds it to the inbox. A message with a `key` seen
+   before is dropped.
 2. If the chat has no open turn, the DO opens one with every inbox message,
    POSTs the webhook (body below) and sets an alarm.
 3. The harness calls `turn.begin`. It reads the open turn (`GET /chat/<id>/turn`),
-   appends the messages whose `update_id` is above the last one recorded in the
+   appends the messages whose `updateId` is above the last one recorded in the
    agent's head commit, folds in finished summaries, commits, and returns the
    full view: memory plus this turn's messages. The webhook body is too small
    to carry memory, so `begin` is where memory enters the turn.
 4. The model uses `zoom` and `note` as needed, and ends with `reply`. That
    appends the reply leaf, commits, builds the next view, posts summary jobs,
-   and closes the turn, which makes the Worker send the reply to Telegram.
+   and closes the turn. The interface reads the reply from
+   `GET /chat/<id>/replies`.
 5. If the turn's inbox gained messages meanwhile, the DO opens the next turn
    right away.
 
 ## Auth
 
-- `/telegram`: header `X-Telegram-Bot-Api-Secret-Token` must equal the secret
-  `TELEGRAM_WEBHOOK_SECRET`. Anything else gets 401.
-- Every other route except `/health`: `Authorization: Bearer <SUSWA_TOKEN>`.
+- Every route except `/health`: `Authorization: Bearer <SUSWA_TOKEN>`.
   Anything else gets 401.
 - The Worker calls the webhook with `Authorization: Bearer <GROK_WEBHOOK_KEY>`
-  at `GROK_WEBHOOK_URL`, and Telegram with `TELEGRAM_BOT_TOKEN`. All four are
-  Worker secrets.
+  at `GROK_WEBHOOK_URL`. All three are Worker secrets.
 
 ## Object store: `/mem`
 
@@ -84,28 +83,30 @@ One Durable Object per chat, named `chat:<chatId>`. It stores the inbox, the
 open turn (`turnId`, its messages, attempt count, opened-at), and the last
 `view` text with its `head` commit.
 
-`InMessage` as JSON: `{"updateId":N,"messageId":N,"from":"<display name>","date":N,"text":"..."}`.
-`from` is the sender's first and last name, else `@username`, else the ID.
-`date` is Unix seconds. Only `message` updates with `text` go into the inbox in
-v1. Others get 200 and are dropped.
+`InMessage` as JSON: `{"updateId":N,"from":"<display name>","date":N,"text":"..."}`.
+The interface gives `from` and `text`; the DO assigns `updateId`, which grows
+with every message of the chat, and `date` (Unix seconds).
+
+Any interface uses the same two routes. It posts messages and reads replies; the
+Worker knows nothing else about it.
 
 | Request | Response |
 |---|---|
+| `POST /chat/<chatId>/messages` with JSON `{"from":"...","text":"...","key":"..."}` (`key` optional, at most 200 characters) | 200 `{"accepted":true}`; `{"accepted":false}` if the key was seen in the last 7 days or the filter dropped the message; 400 on an empty `from` or `text` |
+| `GET /chat/<chatId>/replies?after=<seq>` | 200 `{"replies":[{"seq":N,"turnId":"...","date":N,"text":"..."},...]}`, oldest first, at most 100, with `seq` above `after` (default 0). Replies are kept for at least 7 days |
 | `GET /chat/<chatId>/turn` | 200 `{"turnId":"...","messages":[InMessage,...]}`; 404 if no turn is open |
 | `POST /chat/<chatId>/turns/<turnId>/close` with JSON `{"reply":"..."\|null,"view":"...","head":"<id>"}` | 200 `{"closed":true,"nextTurn":bool}`; 200 `{"closed":false}` if that turn is not open (already closed or unknown) |
 
-If Telegram refuses the reply, close returns 502 `{"closed":false,"error":"..."}`
-and the turn stays open. Calling close again with the same body resumes from
-the first part that wasn't sent, so the client retries a 502 a few times, then
-gives up. Other close failures are errors.
+Closing is idempotent, so the client retries a 5xx reply a few times, then
+gives up.
 
 On close, the DO:
-- sends `reply` with Telegram `sendMessage`, split into 4096-character parts;
+- keeps `reply`, if there is one, under the next `seq`;
 - stores `view` and `head`;
 - removes the turn's messages from the inbox and clears the turn;
 - opens the next turn if the inbox is not empty.
 
-`chatId` in paths is the decimal Telegram chat ID; it may be negative.
+`chatId` in paths is a decimal integer that the interface picks; it may be negative.
 
 ### The webhook body
 
@@ -132,9 +133,8 @@ The alarm fires `TURN_TIMEOUT_SECONDS` after a turn opens (default 900), or
 200. The DO then clears the turn and keeps its messages in the inbox. If
 `attempt < MAX_ATTEMPTS` (default 3), it opens a new turn with the same
 messages, a new `turnId` and `attempt + 1`. Otherwise it waits for the next
-Telegram message. An alarm that fires while a close for the turn is still
-sending to Telegram is pushed back instead.
-Repeats are harmless: `begin` skips any `update_id` already appended.
+message.
+Repeats are harmless: `begin` skips any `updateId` already appended.
 
 ## Summaries: `/jobs`
 
@@ -161,7 +161,7 @@ comma-separated allowlist var.
 
 - `GET /health` returns 200 `{"ok":true}` without auth.
 - Content filter: `src/filter.ts` exports
-  `allowMessage(env, update): Promise<boolean>`. The default allows
+  `allowMessage(env, message): Promise<boolean>`. The default allows
   everything. The existing sensitive-content classifier plugs in here, and a
   blocked message is dropped silently.
 - Every request body is at most 1 MB, including object PUTs and framed batches, and the Worker returns 413 above that. Clients split batches to stay under it, so an object can't exceed 1 MB. Ref names are at most 1000 characters.

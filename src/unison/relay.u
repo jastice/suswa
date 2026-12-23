@@ -1,16 +1,15 @@
 {{
-A Telegram chat ID. Group chats have negative IDs.
+The number that names a chat. The interface that posts to it picks it.
 }}
 type suswa.relay.ChatId
   = ChatId Int
 
 {{
-A Telegram message waiting in the Worker's inbox for a chat. `updateId` is
-Telegram's `update_id`, which grows with every update, so a turn can skip
-messages already appended. `date` is Unix seconds.
+A message waiting in a chat's inbox. `updateId` grows with every message of the
+chat, so a turn can skip messages already appended. `date` is Unix seconds.
 }}
 type suswa.relay.InMessage
-  = { updateId : Nat, messageId : Nat, from : Text, date : Nat, text : Text }
+  = { updateId : Nat, from : Text, date : Nat, text : Text }
 
 {{
 The key of a summary job: lowercase hex SHA-256 of the compactor ID's hex, a
@@ -47,11 +46,11 @@ The Worker's turn and summary operations, as the Grok Bot computer sees them.
 The HTTP form is in `docs/CONTRACT-4G.md`.
 
 * `openTurn chat` returns the chat's open turn, or `None` if there is none.
-* `closeTurn chat turn reply view head` closes the turn: the Worker sends
-  `reply` to Telegram (none for a turn that ends without one), stores `view` as
-  the memory text for the next turn together with the agent commit `head` it
-  was built from, and drops the turn's messages from the inbox. Closing a turn
-  that is already closed does nothing.
+* `closeTurn chat turn reply view head` closes the turn: the Worker keeps
+  `reply` for the interface to read (none for a turn that ends without one),
+  stores `view` as the memory text for the next turn together with the agent
+  commit `head` it was built from, and drops the turn's messages from the
+  inbox. Closing a turn that is already closed does nothing.
 * `postJobs jobs` queues summary jobs; known keys are ignored.
 * `jobResults keys` returns the status of each key, in order.
 }}
@@ -74,6 +73,3 @@ The Worker's ID for one turn of a chat: opaque text, unique per turn.
 }}
 type suswa.relay.TurnId
   = TurnId Text
-
----- Anything below this line is ignored by Unison.
-

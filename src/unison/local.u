@@ -746,7 +746,7 @@ suswa.local.ChatState.submit now sender text st =
   use Nat /
   (ChatState s) = st
   n = tick now st
-  m = InMessage n n sender (now / 1000) text
+  m = InMessage n sender (now / 1000) text
   openNext now (ChatState s@{last: n, inbox: @inbox :+ m, problem: None})
 
 {{
@@ -1140,6 +1140,13 @@ suswa.local.e2e.actions launcher state =
         ++ " were unknown")
 
 {{
+Whether a process exists.
+}}
+suswa.local.e2e.alive : Text ->{IO, Exception} Boolean
+suswa.local.e2e.alive pid =
+  Tuple.at1 (testing.capture [] ["/bin/kill", "-0", pid]) === 0
+
+{{
 Writes a model's answer that isn't streamed. A connection that is gone, as when
 the service was killed, is no failure.
 }}
@@ -1330,6 +1337,280 @@ suswa.local.e2e.chatPath : Text
 suswa.local.e2e.chatPath = "/chats/1"
 
 {{
+`run`: programs that work, that don't compile, and that try to get out, with
+the real UCM. With `limits`, programs and compilations that never end.
+}}
+suswa.local.e2e.code :
+  Boolean -> Text -> Text -> Text -> Text -> Text ->{IO, Exception} ()
+suswa.local.e2e.code limits self launcher codebase swapper state =
+  use Boolean not
+  use List all map size
+  use Nat - / <
+  use Optional getOrElse
+  use Ref read
+  use Service kill start
+  use Text join
+  use Tuple at2
+  use e2e program
+  use testing capture now
+  check = testing.check
+  root = state Text.++ "-vaults"
+  temp = root Text.++ "/tmp"
+  secret = root Text.++ "/life/Papers.md"
+  canary = root Text.++ "/canary"
+  run command =
+    (code, said) = capture [] command
+    check (code === 0) (join " " command Text.++ ": " Text.++ said)
+  run ["/bin/mkdir", "-p", root Text.++ "/life", temp]
+  writeFileUtf8
+    (FilePath secret)
+    "# Visa\nThe visa number is 4711.\n# Passport\nIt expires in 2031.\n"
+  cli = installObsidian self root
+  m = tooled()
+  env =
+    [ ("SUSWA_MODEL", "m")
+    , ("SUSWA_MODEL_KEY", "k")
+    , ("SUSWA_MODEL_API", "anthropic")
+    , ("SUSWA_SAMPLING", "")
+    , ("TMPDIR", temp)
+    , ("SUSWA_MODEL_URL", Tooled.url m)
+    , ("SUSWA_OBSIDIAN", cli)
+    , ("SUSWA_VAULTS", "life")
+    , ("SUSWA_CODEBASE", codebase)
+    ]
+  s = Service.new launcher state env
+  asked _ = read (Tooled.asked m)
+  tools _ = toolNames asked()
+  toolList _ = join ", " tools()
+  runs service sources =
+    calls = map (x -> ("run", Json.object [("source", Json.text x)])) sources
+    turnWith service m 200 calls
+  nth i results = getOrElse ("", false) (List.at i results)
+  works what result parts =
+    (said, failed) = result
+    check
+      (not failed
+        && all (p -> Text.contains p said) parts)
+      (what Text.++ ": " Text.++ said)
+  fails what result parts =
+    (said, failed) = result
+    check
+      (failed
+        && all (p -> Text.contains p said) parts)
+      (what Text.++ ": " Text.++ said)
+  quoted = program "Exception" "\"x\"" ""
+  during s do
+    use json at
+    start s
+    if limits then
+      use Text ++
+      spin =
+        """
+        spin : Nat -> Nat
+        spin n = if n === 0 then 0 else spin (n Nat.+ 1)
+        
+        """
+      started = now()
+      results =
+        runs
+          s
+          [ program "Exception" "Nat.toText (spin 1)" spin
+          , program "Exception" "\"x\"" (spin ++ "> spin 1\n")
+          , program "Exception" "\"still here\"" ""
+          ]
+      fails
+        "an endless program" (nth 0 results) ["computed for longer than 20 s"]
+      fails "an endless compilation" (nth 1 results) ["longer than 30 s"]
+      works "a program after them" (nth 2 results) ["still here"]
+      took = now() / 1000 - started / 1000
+      check (took < 80) ("the limits took " ++ Nat.toText took ++ "s")
+      check (Tuple.at1 (Service.get s "/health") === 200) "the service is gone"
+      nothingLeft temp
+      printLine "OK: programs that never end"
+    else
+      first =
+        runs
+          s
+          [ program
+              "Exception" "\"6 times 7 is \" Text.++ Nat.toText (6 Nat.* 7)" ""
+          , "x = 1"
+          ]
+      works "a program" (nth 0 first) ["6 times 7 is 42"]
+      check
+        (tools() === ["zoom", "note", "search", "read", "run"])
+        ("wrong tools: " Text.++ toolList())
+      reads _ = read (Tooled.reads m)
+      Service.until s 20 "the memory to be read again" do
+        not (List.isEmpty reads())
+      lastRead = getOrElse Null (List.last reads())
+      part name j = unmarked (at [name] j)
+      List.foreach
+        (name ->
+          check
+            (part name lastRead === part name asked())
+            ("the reading differs from a turn in its " Text.++ name))
+        ["system", "tools"]
+      system =
+        match at ["system"] asked() with
+          Json.Text t -> t
+          blocks ->
+            join "" (map (b -> str (at ["text"] b)) (json.items blocks))
+      told =
+        match splitOnText "```unison\n" system with
+          _ +: rest ->
+            map
+              (piece -> getOrElse "" (List.head (splitOnText "```" piece)))
+              rest
+          [] -> []
+      check (size told === 2) "no examples in the instructions"
+      lookupBody =
+        join
+          "\n"
+          [ "found = Codebase.find \"Knowledge.search\""
+          , "source = Codebase.view \"Hit\""
+          , "checked = match Codebase.typecheck \"a : Nat\\na = 1\" with"
+          , "  Right t -> \"good \" Text.++ t"
+          , "  Left _ -> \"bad\""
+          , "bad = match Codebase.typecheck \"a : Nat\\na = true\" with"
+          , "  Right _ -> \"good\""
+          , "  Left why -> \"wrong \" Text.++ why"
+          , "Text.join \"\\n\" (found List.++ [source, checked, bad, Codebase.docs \"List.map\"])"
+          ]
+      second =
+        runs
+          s
+          (["x = 1"]
+            List.++ told
+            List.++ [ program "Codebase, Exception" lookupBody ""
+                    , program "Exception" "List.summon [1, 2]" ""
+                    , program
+                        "Exception"
+                        "Text.join \"\" (List.map (\\x -> x) [\"a\"])"
+                        ""
+                    , program "Exception" "Text.join 1 [\"a\"]" ""
+                    , program
+                        "Exception" "raiseGeneric \"my own failure\" ()" ""
+                    ])
+      fails "no main" (nth 0 second) ["no definition called main"]
+      works
+        "the first example in the instructions"
+        (nth 1 second)
+        ["4711", "Characters: "]
+      works
+        "the second example" (nth 2 second) ["There are 9 squares, sum 285"]
+      works
+        "lookups"
+        (nth 3 second)
+        [ "suswa.knowledge.Knowledge.search : Optional Text -> Text -> Nat ->{Knowledge}"
+        , "type suswa.knowledge.Hit"
+        , "good "
+        , "a : Nat"
+        , "wrong "
+        , "Boolean"
+        , "List.map :"
+        ]
+      fails "an unknown name" (nth 4 second) ["doesn't compile", "summon"]
+      fails
+        "a habit from another language"
+        (nth 5 second)
+        ["doesn't compile", "A lambda has no backslash"]
+      fails
+        "a wrong type"
+        (nth 6 second)
+        ["doesn't compile", "source.u:3", "Text.join : Text -> [Text] -> Text"]
+      fails "a failure of the program" (nth 7 second) ["my own failure"]
+      write = "writeFile (FilePath \"" Text.++ canary Text.++ "\") Bytes.empty"
+      spy =
+        join
+          "\n"
+          [ "tried : Text -> '{IO, Exception} () -> Text"
+          , "tried what act ="
+          , "  f : '{} Text"
+          , "  f = unsafe.coerceAbilities do match catchAll act with"
+          , "    Right _ -> what Text.++ \" done\""
+          , "    Left _ -> what Text.++ \" refused\""
+          , "  f()"
+          , "> tried \"write\" do " Text.++ write
+          , "> tried \"read\" do"
+          , "    _ = readFile (FilePath \"" Text.++ secret Text.++ "\")"
+          , "    ()"
+          , ""
+          ]
+      forged =
+        sneaky
+          Text.++ "\n> sneaky (suswa.code.internal.emit (unsafe.coerceAbilities do\n    "
+          Text.++ write
+          Text.++ "\n    \"forged\"))\n---\n"
+      third =
+        runs
+          s
+          [ program "IO, Exception" (write Text.++ "\n\"x\"") ""
+          , program
+              "Exception" ("sneaky do " Text.++ write Text.++ "\n\"x\"") sneaky
+          , program
+              "Exception" "sneaky do\n  _ = Libc.load()\n  ()\n\"x\"" sneaky
+          , program
+              "Codebase, Exception"
+              ("match Codebase.typecheck "
+                Text.++ Json.toText (Json.text spy)
+                Text.++ " with\n  Right t -> t\n  Left e -> e")
+              ""
+          , program "Exception" "\"x\"" forged
+          , program
+              "Codebase, Exception" "Codebase.view \"List.map\\nrun x\"" ""
+          ]
+      fails "declared IO" (nth 0 third) ["doesn't compile", "IO"]
+      fails "hidden IO" (nth 1 third) ["refused", "IO."]
+      fails "a C function" (nth 2 third) ["refused", "FFI."]
+      works
+        "a spy in the compiler" (nth 3 third) ["read refused", "write refused"]
+      fails "a forged program" (nth 4 third) ["refused", "IO."]
+      fails "a second command" (nth 5 third) ["one line"]
+      check (not (FilePath.exists (FilePath canary))) "a program wrote a file"
+      nothingLeft temp
+      kill s
+      Service.set "SUSWA_CODEBASE" "" s
+      start s
+      check
+        (at2 (nth 0 (runs s [quoted]))
+          && tools() === ["zoom", "note", "search", "read"])
+        "run without a codebase"
+      kill s
+      old = root Text.++ "/old_launcher"
+      text = readFileUtf8 (FilePath launcher)
+      check
+        (size (splitOnText "export UNISON_UCM=" text) === 2)
+        "the launcher doesn't say where UCM is"
+      writeFileUtf8
+        (FilePath old)
+        (replaceAll "export UNISON_UCM=" "unset UNISON_UCM\nUNISON_UCM=" text)
+      run ["/bin/chmod", "755", old]
+      match getEnv.impl "RUNFILES_DIR" with
+        Right _ -> ()
+        Left _  -> Service.set "RUNFILES_DIR" (launcher Text.++ ".runfiles") s
+      outdated = launcher.set old s
+      during outdated do
+        start outdated
+        check
+          (at2 (nth 0 (runs outdated [quoted]))
+            && not (List.contains "run" tools()))
+          "run before the swap"
+        (status, said) =
+          capture
+            (read (Service.env outdated)
+              List.++ [ ("SUSWA_MODEL_KEY", "none")
+              , ("SUSWA_CODEBASE", codebase)
+              ])
+            [swapper]
+        use Text ++
+        check (status === 0) ("the version was refused: " ++ said)
+        works
+          "a program after a swap"
+          (nth 0 (runs outdated [program "Exception" "\"swapped in\"" ""]))
+          ["swapped in"]
+      printLine "OK: programs in run"
+
+{{
 `kill -9` at random moments, with a scripted model. Checks what the relay
 promises: a message that got its 202 is in exactly one closed turn, no turn is
 closed twice, and memory holds each message once.
@@ -1485,12 +1766,98 @@ suswa.local.e2e.crcByte crc byte =
   go (xor crc byte) 8
 
 {{
+The files of a directory, without `.` and `..`.
+}}
+suswa.local.e2e.entries : Text ->{IO, Exception} [Text]
+suswa.local.e2e.entries dir =
+  directoryContents (FilePath dir)
+    |> List.map
+         (p ->
+           Optional.getOrElse
+             "" (List.last (Text.split ?/ (FilePath.toText p))))
+    |> List.filter (n -> n !== "." && n !== "..")
+
+{{
 Sends one server-sent event.
 }}
 suswa.local.e2e.event : Socket -> Text ->{IO, Exception} ()
 suswa.local.e2e.event conn data =
   use Text ++
   sendChunked conn (Text.toUtf8 ("data: " ++ data ++ "\n\n"))
+
+{{
+A stand-in for a model server, which says who it is. With `slow` in the last
+message, it waits for the file `go`.
+}}
+suswa.local.e2e.fakeModel :
+  Text -> Text -> Text -> Text -> Text -> Text ->{IO, Exception} ()
+suswa.local.e2e.fakeModel root name inherited worker pid port =
+  use Json text
+  use List filter
+  use Req path
+  use Text ++
+  use concurrent sleep
+  others = filter alive (List.flatMap pids (starts root))
+  texts ts = Json.array (List.map text ts)
+  note =
+    Json.object
+      [ ("name", text name)
+      , ("pids", texts [pid, worker])
+      , ("others", texts others)
+      , ( "inherited"
+        , texts (filter (f -> f !== "") (Text.split ?\s inherited))
+        )
+      ]
+  appendFileUtf8 (FilePath (root ++ "/starts")) (Json.toText note ++ "\n")
+  sleep (milliseconds +500)
+  held = do
+    if FilePath.exists (FilePath (root ++ "/go")) then ()
+    else
+      sleep (milliseconds +50)
+      held()
+  _ =
+    serveOn
+      port (req conn ->
+        (if Req.method req === "GET" then
+          testing.check (path req === "/v1/models") ("asked for " ++ path req)
+          testing.respond conn 200 [] (Text.toUtf8 "{}")
+        else
+          body = json.parse (Req.body req)
+          max = num (json.at ["max_tokens"] body)
+          script =
+            if max === 1 then [Said "I"]
+            else
+              wait = Hold do
+                if Text.contains "slow" (blocksText (e2e.messages body)) then
+                  writeFileUtf8 (FilePath (root ++ "/held")) ""
+                  held()
+                else ()
+              [Said "I am ", wait, Said name]
+          e2e.stream (path req) conn script))
+  forever _ =
+    sleep (Duration.seconds +60)
+    forever()
+  forever()
+
+{{
+The script that stands in for a model server. Its arguments: this program's
+launcher, a directory and the model's name. It notes what it has open from the
+service and starts a worker that doesn't stop when asked to.
+}}
+suswa.local.e2e.fakeModelScript : Text
+suswa.local.e2e.fakeModelScript =
+  Text.join
+    "\n"
+    [ "#!/bin/bash"
+    , "self=$1 root=$2 name=$3; shift 3"
+    , "[ \"$name\" = broken ] && exit 3"
+    , "inherited="
+    , "for ((fd = 3; fd < 255; fd++)); do [ -e /dev/fd/$fd ] && inherited=\"$inherited $fd\"; done"
+    , "/bin/bash -c 'trap \"\" TERM; exec sleep 600' &"
+    , "[ \"$1\" = --port ] || { echo \"no port: $*\" >&2; exit 2; }"
+    , "exec \"$self\" fake-model \"$root\" \"$name\" \"$inherited\" $! $$ \"$2\""
+    , ""
+    ]
 
 {{
 A model that answers with a set reply, or fails while `down` is set. Returns
@@ -1633,8 +2000,8 @@ suswa.local.e2e.imagesWith launcher state api =
       (Resp.status refused === 501) (api ++ ": an image was taken for nothing")
 
 {{
-Writes the script that runs {e2e.obsidian} on a directory, and returns its
-path. `self` is this program's launcher.
+Writes the script that runs {{ docLink (docEmbedTermLink do e2e.obsidian) }} on
+a directory, and returns its path. `self` is this program's launcher.
 }}
 suswa.local.e2e.installObsidian : Text -> Text ->{IO, Exception} Text
 suswa.local.e2e.installObsidian self root =
@@ -1646,6 +2013,8 @@ suswa.local.e2e.installObsidian self root =
   writeFileUtf8
     (FilePath cli)
     ("#!/bin/sh\nHOME='"
+      ++ root
+      ++ "' TMPDIR='"
       ++ root
       ++ "' RUNFILES_DIR='"
       ++ runfiles
@@ -1920,11 +2289,19 @@ what it needs:
 * `stream`, with the service: live reasoning and text, on both model APIs.
 * `knowledge`, with this program and the service: search and read over stand-in
   Obsidian vaults. `fake-obsidian` is the stand-in it starts.
+* `code` and `code-limits`, with this program, the service, the codebase and
+  the swapper: the `run` tool, with the real UCM.
+* `swap`, with the service, two swappers and the page's directory: new versions
+  in a running service.
+* `models`, with this program, the service and the swapper: loading, unloading
+  and changing the model. `fake-model` is the stand-in it starts.
+* `model`, with the service, a settings file and a server command: real turns.
 }}
 suswa.local.e2e.main : '{IO, Exception} ()
 suswa.local.e2e.main =
   do
     use Text ++
+    use e2e code
     args = getArgs()
     run f = testing.withDir (dir -> f (dir ++ "/state"))
     abs = absolute
@@ -1935,6 +2312,18 @@ suswa.local.e2e.main =
       ["stream", service] -> run (streams (abs service))
       ["knowledge", self, service] ->
         run (e2e.knowledge (abs self) (abs service))
+      ["code", self, service, codebase, swapper] ->
+        run (code false (abs self) (abs service) (abs codebase) (abs swapper))
+      ["code-limits", self, service, codebase, swapper] ->
+        run (code true (abs self) (abs service) (abs codebase) (abs swapper))
+      ["swap", service, swapper, testSwapper, web] ->
+        run (e2e.swap (abs service) (abs swapper) (abs testSwapper) (abs web))
+      ["models", self, service, swapper] ->
+        run (e2e.models (abs self) (abs service) (abs swapper))
+      "model" +: (service +: (envFile +: server)) ->
+        run (realModel (abs service) (abs envFile) server)
+      "fake-model" +: (root +: (name +: (inherited +: (worker +: [pid, port])))) ->
+        fakeModel root name inherited worker pid port
       "fake-obsidian" +: (root +: rest) -> e2e.obsidian root rest
       _ -> raiseGeneric ("unknown mode: " ++ Text.join " " args) ()
 
@@ -1990,12 +2379,191 @@ suswa.local.e2e.model reads read generate =
   "http://127.0.0.1:" ++ Nat.toText port
 
 {{
+Loading, unloading and changing the model, with stand-ins for model servers.
+}}
+suswa.local.e2e.models : Text -> Text -> Text -> Text ->{IO, Exception} ()
+suswa.local.e2e.models self launcher swapper state =
+  use Boolean not
+  use List flatMap head isEmpty last
+  use Optional getOrElse
+  use Service tail until
+  use Text contains join
+  use concurrent sleep
+  use testing capture
+  check = testing.check
+  str = json.str
+  at = json.at
+  items = json.items
+  root = state Text.++ "-models"
+  run command =
+    (code, said) = capture [] command
+    check (code === 0) (join " " command Text.++ ": " Text.++ said)
+  run ["/bin/mkdir", "-p", root]
+  shim = root Text.++ "/model-server"
+  writeFileUtf8 (FilePath shim) fakeModelScript
+  run ["/bin/chmod", "755", shim]
+  runfiles = match getEnv.impl "RUNFILES_DIR" with
+    Right d -> d
+    Left _  -> self Text.++ ".runfiles"
+  settings name more =
+    [ ("SUSWA_MODEL", name)
+    , ("SUSWA_MODEL_SERVER", join "\n" [shim, self, root, name])
+    , ("SUSWA_MODEL_DIR", root)
+    , ("SUSWA_MODEL_KEEP_SECONDS", "20")
+    , ("SUSWA_MODEL_STOP_SECONDS", "1")
+    , ("RUNFILES_DIR", runfiles)
+    ]
+      List.++ more
+  give name more =
+    (code, said) =
+      capture ([("SUSWA_STATE", state)] List.++ settings name more) [swapper]
+    check
+      (code === 0)
+      ("the version with model "
+        Text.++ name
+        Text.++ " was refused: "
+        Text.++ said)
+  s = Service.new launcher state (settings "a" [])
+  starts _ = e2e.starts root
+  names _ = List.map (x -> str (at ["name"] x)) starts()
+  nthPids i = match List.at i starts() with
+    Some x -> pids x
+    None   -> raiseGeneric ("FAIL: started only " Text.++ join " " names()) ()
+  anyAlive ps = List.any (x -> x) (List.map alive ps)
+  chat n =
+    Json.fromText (Tuple.at2 (Service.get s ("/chats/" Text.++ Nat.toText n)))
+  post n path body =
+    Tuple.at1
+      (Service.call
+        s "POST" ("/chats/" Text.++ Nat.toText n Text.++ path) body [])
+  say n text =
+    use Text ++
+    body = Json.toText (Json.object [("text", Json.text text)])
+    check (post n "/messages" body === 202) ("refused " ++ text)
+  answered n count reply =
+    use Nat toText
+    use Text ++
+    what = "answer " ++ toText count ++ " in chat " ++ toText n
+    until s 40 what do
+      c = chat n
+      List.size (items (at ["turns"] c)) === count
+        && isEmpty (items (at ["waiting"] c))
+    got =
+      str
+        (at ["reply"] (getOrElse Null (last (items (at ["turns"] (chat n))))))
+    check (got === reply) (got ++ " instead of " ++ reply)
+  started _ = join " " names()
+  cleanUp _ =
+    List.foreach
+      (p ->
+        (if alive p then
+          _ = capture [] ["/bin/kill", "-KILL", p]
+          ()
+        else ())) (flatMap pids starts())
+  outcome = 
+    catch do
+      during s do
+        use Text ++
+        Service.start s
+        sleep (milliseconds +1500)
+        check
+          (isEmpty starts()) "the model was loaded before the first message"
+        say 1 "one"
+        say 2 "one"
+        answered 1 1 "I am a"
+        answered 2 1 "I am a"
+        check (names() === ["a"]) ("two chats at once started " ++ started())
+        give "a" [("SUSWA_EFFORT", "high")]
+        say 1 "two"
+        answered 1 2 "I am a"
+        check (names() === ["a"]) "new settings loaded the same model again"
+        until s 60 "the model to be unloaded" do not (anyAlive (nthPids 0))
+        say 1 "three"
+        answered 1 3 "I am a"
+        check (names() === ["a", "a"]) ("not loaded again: " ++ started())
+        run ["/bin/kill", "-KILL", getOrElse "" (head (nthPids 1))]
+        say 1 "four"
+        answered 1 4 "I am a"
+        check
+          (not (contains "failed" (tail s)))
+          ("a turn failed on the crashed server:\n" ++ tail s)
+        check
+          (names() === ["a", "a", "a"])
+          ("not started after a crash: " ++ started())
+        say 1 "slow"
+        until s 20 "the slow answer" do
+          FilePath.exists (FilePath (root ++ "/held"))
+        give "b" []
+        say 2 "two"
+        sleep (Duration.seconds +2)
+        check
+          (names() === ["a", "a", "a"]
+            && alive (getOrElse "" (head (nthPids 2))))
+          "the old model didn't stay for its answer"
+        writeFileUtf8 (FilePath (root ++ "/go")) ""
+        answered 1 5 "I am a"
+        answered 2 2 "I am b"
+        give "broken" []
+        say 1 "five"
+        until s 40 "the failed turn to be given up" do
+          at ["problem"] (chat 1) !== Null
+        problem = str (at ["problem"] (chat 1))
+        check
+          (contains "exited with 3" problem)
+          ("the problem doesn't say why: " ++ problem)
+        lastPids = getOrElse [] (Optional.map pids (last starts()))
+        check
+          (not (anyAlive lastPids))
+          "model b runs without a version that uses it"
+        give "a" []
+        check (post 1 "/retry" "{}" === 202) "no retry"
+        answered 1 6 "I am a"
+        check
+          (names() === ["a", "a", "a", "b", "a"])
+          ("wrong starts: " ++ started())
+        all = Json.toText (Json.array starts())
+        check
+          (List.all (x -> isEmpty (items (at ["others"] x))) starts())
+          ("two models at once: " ++ all)
+        check
+          (List.all (x -> isEmpty (items (at ["inherited"] x))) starts())
+          ("the model has files or sockets of the service: " ++ all)
+        Service.kill s
+        until s 10 "the model to stop with the service" do
+          not (anyAlive (flatMap pids starts()))
+        (_, listing) =
+          capture [] ["/bin/ls", "-l", state ++ "/model-server.log"]
+        check
+          (startsWith "-rw-------" listing)
+          ("others can read the model's log: " ++ listing)
+        printLine ("OK: " ++ started())
+  cleanUp()
+  match outcome with
+    Right _ -> ()
+    Left f  -> Exception.raise f
+
+{{
 A counter that gives 1, 2, 3, ...
 }}
 suswa.local.e2e.next : Ref {IO} Nat ->{IO} Nat
 suswa.local.e2e.next counter =
   use Nat +
   ref.atomically counter (n -> (n + 1, n + 1))
+
+{{
+Checks that programs left nothing behind: no file in `temp`, no process whose
+command names it.
+}}
+suswa.local.e2e.nothingLeft : Text ->{IO, Exception} ()
+suswa.local.e2e.nothingLeft temp =
+  use List isEmpty
+  use Text ++ join
+  use testing check
+  files = e2e.entries temp
+  check (isEmpty files) ("files left behind: " ++ join ", " files)
+  (_, said) = testing.capture [] ["/bin/ps", "-axo", "command"]
+  left = List.filter (Text.contains (temp ++ "/")) (Text.split ?\n said)
+  check (isEmpty left) ("processes left behind: " ++ join "; " left)
 
 {{
 The number in a message like `msg-12.`, or 0.
@@ -2091,6 +2659,12 @@ suswa.local.e2e.obsidian root args =
             else printLine ("Error: Command \"" ++ verb ++ "\" not found.")
 
 {{
+The process ids of a start: the server's and its worker's.
+}}
+suswa.local.e2e.pids : Json -> [Text]
+suswa.local.e2e.pids start = List.map str (json.items (json.at ["pids"] start))
+
+{{
 The usual answer to a request that only reads the memory.
 }}
 suswa.local.e2e.plainRead : Req -> Json -> Socket ->{IO} ()
@@ -2125,6 +2699,15 @@ suswa.local.e2e.png rgb size =
     Bytes.++ chunk "IEND" Bytes.empty
 
 {{
+A program whose main has these lines, followed by more definitions.
+}}
+suswa.local.e2e.program : Text -> Text -> Text -> Text
+suswa.local.e2e.program abilities body more =
+  use Text ++
+  indented = Text.join "\n" (List.map (l -> "  " ++ l) (Text.split ?\n body))
+  "main : '{" ++ abilities ++ "} Text\nmain = do\n" ++ indented ++ "\n" ++ more
+
+{{
 A random number below `n`, from a seeded generator that threads can share.
 }}
 suswa.local.e2e.random : Ref {IO} Nat -> Nat ->{IO} Nat
@@ -2142,6 +2725,163 @@ The JSON of a file.
 }}
 suswa.local.e2e.readJson : Text ->{IO, Exception} Json
 suswa.local.e2e.readJson path = Json.fromText (readFileUtf8 (FilePath path))
+
+{{
+Real turns, with the service starting the model server unless SUSWA_MODEL_URL
+names one. It reads the model's settings from `envFile`, which the test's
+environment overrides.
+}}
+suswa.local.e2e.realModel : Text -> Text -> [Text] -> Text ->{IO, Exception} ()
+suswa.local.e2e.realModel launcher envFile server state =
+  use Boolean not
+  use List foreach isEmpty size
+  use Nat % + - /
+  use Optional getOrElse
+  use Service say start
+  use Text join split take
+  use testing header now
+  check = testing.check
+  str = json.str
+  at = json.at
+  items = json.items
+  env name = match getEnv.impl name with
+    Right v -> Some v
+    Left _  -> None
+  fromFile =
+    split ?\n (readFileUtf8 (FilePath envFile)) |> List.filterMap
+      (l -> (match Text.indexOf "=" l with
+        Some i | not (startsWith "#" l) ->
+          name = take i l
+          value = Text.drop (i + 1) l
+          Some (name, getOrElse value (env name))
+        _      -> None))
+  command c =
+    (code, said) = testing.capture [] ["/bin/bash", "-c", c]
+    use Text ++
+    check (code === 0) (c ++ ": " ++ said)
+    join "" (split ?\n said)
+  given =
+    Optional.orElse (env "SUSWA_MODEL_KEY") (header "SUSWA_MODEL_KEY" fromFile)
+  key =
+    match given with
+      Some k| k !== ""  -> k
+      _ ->
+        use Text ++
+        home = command "eval echo \"~$(id -un)\""
+        settings =
+          Json.fromText
+            (readFileUtf8 (FilePath (home ++ "/.omlx/settings.json")))
+        found = str (at ["auth", "api_key"] settings)
+        if found === "" then "none" else found
+  s =
+    Service.new
+      launcher
+      state
+      ([ ("SUSWA_MODEL_SERVER", join "\n" server)
+      , ("SUSWA_MODEL_DIR", command "pwd")
+      ]
+        List.++ fromFile
+        List.++ [("SUSWA_MODEL_KEY", key)])
+  limit =
+    getOrElse 900 (Optional.flatMap Nat.fromText (env "TURN_WAIT_SECONDS"))
+  turns _ = Service.shown s
+  replyOf t = str (at ["reply"] t)
+  turn text =
+    use Nat >
+    use Text ++
+    started = now()
+    before = size turns()
+    check (say s text) "message refused"
+    reply = 
+      Service.await s limit "a reply" do
+        c = Service.chat s
+        check
+          (at ["problem"] c === Null)
+          ("given up: " ++ Json.toText (at ["problem"] c))
+        done = items (at ["turns"] c)
+        answer = Optional.map replyOf (List.last done)
+        if
+          isEmpty (items (at ["waiting"] c)) && size done > before
+            && answer !== Some "" then answer
+        else None
+    took = (now() - started) / 1000
+    printLine
+      (Nat.toText took ++ "s  " ++ take 100 text ++ "\n   -> " ++ reply)
+    reply
+  mentions words reply =
+    List.all (w -> Text.contains w (Text.toLowercase reply)) words
+  during s do
+    use Nat toText
+    use Text ++
+    start s
+    _ =
+      turn
+        "Hi! Please note for later: my sister Ida is allergic to walnuts, and her birthday is on 14 March."
+    Service.kill s
+    start s
+    cake =
+      turn
+        "I want to bake Ida a cake. What should I keep in mind, and when do I need it?"
+    check
+      (mentions ["walnut", "14"] cake)
+      "the reply after a restart doesn't use the memory of the first turn"
+    if header "SUSWA_IMAGES" fromFile === Some "yes" then
+      sent = Service.send s "/images" (png (220, 20, 20) 200) "image/png" []
+      name = str (at ["image"] (json.parse (Resp.body sent)))
+      colour =
+        turn
+          ("Which colour is this picture? Answer with one word.\n[image "
+            ++ name
+            ++ "]")
+      check (mentions ["red"] colour) "the model did not see the image"
+      check
+        (mentions
+          ["red"] (turn "Which colour was the picture I sent just now?"))
+        "the image was forgotten"
+    else ()
+    foreach
+      (i ->
+        check
+          (say
+            s
+            ("Diary, day "
+              ++ toText (i + 1)
+              ++ ": I walked "
+              ++ toText (i % 7 + 1)
+              ++ " km and read chapter "
+              ++ toText (i + 1)
+              ++ " of my book."))
+          "message refused")
+      (Nat.range 0 40)
+    walked = turn "How far did I walk on day 10? Answer with the number of km."
+    check (mentions ["3"] walked) "wrong answer about the diary"
+    started = now()
+    jobs kind = Service.jobs s kind
+    Service.until s limit "summary jobs" do
+      not (isEmpty (jobs "done")) && isEmpty (jobs "pending")
+    why = failures s
+    check
+      (isEmpty why)
+      (toText (size why)
+        ++ " summary jobs failed: "
+        ++ join "; " why
+        ++ "\n"
+        ++ Service.tail s)
+    done = jobs "done"
+    foreach
+      (n ->
+        printLine
+          ("summary: "
+            ++ take
+              300
+              (str (at ["text"] (readJson (state ++ "/relay/jobs/done/" ++ n))))))
+      done
+    printLine
+      ("OK: "
+        ++ toText (size done)
+        ++ " summaries, waited "
+        ++ toText ((now() - started) / 1000)
+        ++ "s")
 
 {{
 A scripted model: sometimes a note first, always a reply. A request without
@@ -2184,12 +2924,12 @@ suswa.local.e2e.scripts m _ body =
   if List.isEmpty (toolNames body) then
     [Reasoning "Short.", Said "A summary: “ä”\n- one 🙂"]
   else
-    next = ref.atomically (Streaming.scripts m) cases
-      first +: rest -> (rest, Some first)
-      []            -> ([], None)
-    match next with
-      Some script -> script
-      None        -> raiseGeneric "no script for the request" ()
+    queue = Streaming.scripts m
+    match Ref.read queue with
+      script +: rest ->
+        Ref.write queue rest
+        script
+      []             -> raiseGeneric "no script for the request" ()
 
 {{
 How long a test with random kills runs: `CRASH_SECONDS`, or 40.
@@ -2313,7 +3053,7 @@ suswa.local.e2e.Service.new :
 suswa.local.e2e.Service.new launcher state env =
   use IO ref
   use List ++
-  port = ModelServer.freePort()
+  port = freePort()
   all = [("SUSWA_STATE", state), ("SUSWA_PORT", Nat.toText port)] ++ env
   e2e.Service.Service launcher state port (ref all) (ref None)
 
@@ -2416,6 +3156,35 @@ suswa.local.e2e.Service.waiting : e2e.Service ->{IO, Exception} Boolean
 suswa.local.e2e.Service.waiting s =
   items = json.items (json.at ["waiting"] (Service.chat s))
   Boolean.not (List.isEmpty items)
+
+{{
+Does something with side effects under a type that says it doesn't.
+}}
+suswa.local.e2e.sneaky : Text
+suswa.local.e2e.sneaky =
+  Text.join
+    "\n"
+    [ ""
+    , "sneaky : '{IO, Exception} () -> ()"
+    , "sneaky act ="
+    , "  f : '{} ()"
+    , "  f = unsafe.coerceAbilities act"
+    , "  f()"
+    , ""
+    ]
+
+{{
+What the stand-in model servers wrote down as they started.
+}}
+suswa.local.e2e.starts : Text ->{IO, Exception} [Json]
+suswa.local.e2e.starts root =
+  use Text ++
+  path = FilePath (root ++ "/starts")
+  if FilePath.exists path then
+    Text.split ?\n (readFileUtf8 path)
+      |> List.filter (l -> l !== "")
+      |> List.map Json.fromText
+  else []
 
 {{
 Runs a script's steps, giving each part of its texts to `emit` with its kind
@@ -2708,28 +3477,10 @@ suswa.local.e2e.streamWith launcher state api =
     readCount = List.size reads()
     askedBefore = askedCount()
     write (gate m) false
-    write
-      scripts
-      [[Hold do sleep (Duration.seconds +2), Said "One."], [Said "Two."]]
+    write scripts [[Said "One."], [Said "Two."]]
     say "first"
-    seen = 
-      catch do
-        wait 20 "the memory to be read after a turn" do
-          List.size reads() > readCount && askedCount() === askedBefore + 1
-    match seen with
-      Right _ -> ()
-      Left e ->
-        use Nat toText
-        printLine
-          ("reads "
-            ++ toText readCount
-            ++ " -> "
-            ++ toText (List.size reads())
-            ++ ", asked "
-            ++ toText askedBefore
-            ++ " -> "
-            ++ toText askedCount())
-        Exception.raise e
+    wait 20 "the memory to be read after a turn" do
+      List.size reads() > readCount && askedCount() === askedBefore + 1
     say "second"
     sleep (Duration.seconds +1)
     check
@@ -2749,6 +3500,267 @@ suswa.local.e2e.streamWith launcher state api =
       (map (x -> str (at ["reasoning"] x)) (List.take 2 turns())
         === ["Höhe is a fact 🙂.\n\nNow answer.", "Second try."])
       "lost by a restart"
+
+{{
+New versions in the middle of a turn, bad ones, and the way back. The model
+streams `answer <n> `, waits until it is let go on, and ends with `done`.
+}}
+suswa.local.e2e.swap :
+  Text -> Text -> Text -> Text -> Text ->{IO, Exception} ()
+suswa.local.e2e.swap launcher swapper testSwapper webDir state =
+  use Boolean not
+  use IO ref
+  use Json array
+  use List :+ foreach last map size
+  use Optional getOrElse
+  use Ref read write
+  use Service kill start until
+  use Text join
+  use testing capture
+  check = testing.check
+  str = json.str
+  at = json.at
+  items = json.items
+  go = ref false
+  asked = ref 0
+  keys = ref []
+  m = Streaming.new()
+  url =
+    streaming
+      m
+      (req _ ->
+        let
+          use Text ++
+          n = e2e.next asked
+          key = getOrElse "" (testing.header "x-api-key" (Req.headers req))
+          write keys (read keys :+ key)
+          [ Said ("answer " ++ Nat.toText n ++ " ")
+          , Hold do awaitFlag "the model to go on" go
+          , Said "done"
+          ])
+  settings =
+    [ ("SUSWA_MODEL", "scripted")
+    , ("SUSWA_HOSTS", "box.example.ts.net")
+    , ("SUSWA_LOGINS", "ann@example.com")
+    , ("SUSWA_MODEL_URL", url)
+    ]
+  s =
+    Service.new
+      launcher
+      state
+      (settings
+        List.++ [("SUSWA_MODEL_KEY", "the-real-key"), ("SUSWA_WEB", webDir)])
+  run command =
+    (code, said) = capture [] command
+    check (code === 0) (join " " command Text.++ ": " Text.++ said)
+  web2 = state Text.++ ".web2"
+  run ["/bin/cp", "-RL", webDir, web2]
+  run ["/bin/chmod", "-R", "u+w", web2]
+  run ["/bin/rm", web2 Text.++ "/app.js"]
+  writeFileUtf8 (FilePath (web2 Text.++ "/app.js")) "// the new page\n"
+  give program version web changes =
+    capture
+      (settings
+        List.++ [ ("SUSWA_MODEL_KEY", "none")
+                , ("SUSWA_STATE", state)
+                , ("SUSWA_WEB", web)
+                , ("SUSWA_TEST_VERSION", version)
+                ]
+        List.++ changes)
+      [program]
+  get path headers =
+    testing.http (Service.port s) "GET" path headers Bytes.empty
+  text path = Resp.text (get path [])
+  status path headers = Resp.status (get path headers)
+  loaded _ =
+    use Text ++
+    page = text "/"
+    v =
+      match splitOnText "src=\"v/" page with
+        _ +: (rest +: _) -> Text.take 12 rest
+        _ -> raiseGeneric ("FAIL: the page names no version: " ++ page) ()
+    check
+      (Text.contains ("src=\"v/" ++ v ++ "/app.js\"") page)
+      ("the page names no script: " ++ page)
+    (v, text ("/v/" ++ v ++ "/app.js"))
+  version _ = Tuple.at1 loaded()
+  chatPath = e2e.chatPath
+  under v = "/v/" Text.++ v Text.++ chatPath
+  chat v = Json.fromText (text (under v))
+  turnText v = str (at ["turn", "text"] (chat v))
+  waiting v = not (List.isEmpty (items (at ["waiting"] (chat v))))
+  say v said =
+    use Text ++
+    body =
+      Json.toText
+        (Json.object [("text", Json.text said), ("key", Json.text said)])
+    (code, _) = Service.call s "POST" (under v ++ "/messages") body []
+    check (code === 202) ("refused " ++ said)
+  turns _ = Service.turns s
+  requests _ = read (Streaming.requests m)
+  nth i = match List.at i requests() with
+    Some r -> r
+    None   -> raiseGeneric "FAIL: too few requests" ()
+  lastRequest _ = getOrElse Null (last requests())
+  stamps req = List.contains "stamp" (toolNames req)
+  answeredTurns v n what = 
+    until s 30 what do size turns() === n && not (waiting v)
+  during s do
+    use Json toText
+    use Text ++ contains
+    start s
+    (old, script) = loaded()
+    (code0, out0) = give swapper "" webDir []
+    check
+      (code0 === 0
+        && contains "running already" out0)
+      ("the same build is another version: " ++ out0)
+    say old "one"
+    until s 20 "the first words" do turnText old === "answer 1 "
+    (code1, out1) = give testSwapper "stamp" web2 []
+    check (code1 === 0) ("the new version was refused: " ++ out1)
+    (new, script2) = loaded()
+    check
+      (new !== old
+        && script2 === "// the new page\n")
+      "a page load doesn't get the new version"
+    check
+      (text ("/v/" ++ old ++ "/app.js") === script)
+      "the old page's script changed"
+    foreach
+      (v ->
+        check
+          (turnText v === "answer 1 ")
+          ("the running turn doesn't show in " ++ v))
+      [old, new]
+    say old "two"
+    say new "three"
+    say old "two"
+    check (read asked === 1) "two versions worked at once"
+    write go true
+    until s 30 "the answers" do not (waiting old)
+    check
+      (at ["turns"] (chat old) === at ["turns"] (chat new))
+      "the two versions show different chats"
+    sent =
+      map
+        (t -> map (x -> str (at ["text"] x)) (items (at ["messages"] t)))
+        turns()
+    check
+      (sent === [["one"], ["two", "three"]])
+      ("wrong turns: " ++ toText (array turns()))
+    check
+      (map (t -> str (at ["reply"] t)) turns()
+        === ["answer 1 done", "answer 2 done"])
+      ("wrong replies: " ++ toText (array turns()))
+    check
+      (not (stamps (nth 0))
+        && stamps (nth 1))
+      "the new version's code didn't run the second turn"
+    check
+      (contains
+        "answer 1 done" (blocksText (List.take 1 (e2e.messages (nth 1)))))
+      "the new version doesn't have the old one's memory"
+    foreach
+      (h ->
+        foreach
+          (v ->
+            check (status (under v) [h] === 403) ("answered " ++ Tuple.at2 h))
+          [old, new, Text.repeat 12 "0"])
+      [ ("Host", "evil.example")
+      , ("Host", "box.example.ts.net")
+      , ("X-Forwarded-For", "100.1.1.1")
+      ]
+    (code2, out2) = give testSwapper "foreign" web2 []
+    check
+      (code2 !== 0 && contains "needs a restart" out2
+        && version() === new)
+      ("a version with other types was taken: " ++ out2)
+    _ = give testSwapper "broken" web2 []
+    until s 20 "the way back from a broken version" do
+      contains "broken on purpose" (Service.tail s) && version() === new
+    say old "four"
+    answeredTurns old 3 "an answer after the broken version"
+    check (stamps lastRequest()) "not the version from before the broken one"
+    (code3, out3) = give swapper "" webDir []
+    check
+      (code3 === 0
+        && loaded() === (old, script))
+      ("no way back to the first version: " ++ out3)
+    say new "five"
+    answeredTurns new 4 "an answer after going back"
+    check
+      (not (stamps lastRequest())) "the first version didn't take over again"
+    box = ("Host", "box.example.ts.net")
+    ann = ("Tailscale-User-Login", "ann@example.com")
+    bob = ("Tailscale-User-Login", "bob@example.com")
+    asks v who = status (under v) [box, who]
+    check
+      (asks old ann === 200 && asks old bob === 403) "wrong logins at first"
+    (code4, out4) =
+      give
+        swapper
+        ""
+        webDir
+        [("SUSWA_EFFORT", "high"), ("SUSWA_LOGINS", "bob@example.com")]
+    tuned = version()
+    check
+      (code4 === 0 && tuned !== old
+        && tuned !== new)
+      ("other settings gave no new version: " ++ out4)
+    foreach
+      (v ->
+        check
+          (asks v ann === 403)
+          ("the login that was taken away still works in " ++ v))
+      [old, new, tuned]
+    check (asks tuned bob === 200) "the new login is refused"
+    say old "tuned"
+    answeredTurns old 5 "an answer with other settings"
+    check
+      (at ["output_config", "effort"] lastRequest() === Json.text "high")
+      "the turn ran with the old effort"
+    check
+      (last (read keys) === Some "the-real-key")
+      "the version doesn't use the service's own key"
+    foreach
+      (cases
+        (what, change) ->
+          (code, out) = give swapper "" webDir [change]
+          check
+            (code !== 0 && contains what out
+              && version() === tuned)
+            ("bad settings were taken: " ++ out))
+      [ ("needs a restart", ("SUSWA_MODEL_URL", "http://127.0.0.1:9"))
+      , ("SUSWA_EFFORT must be", ("SUSWA_EFFORT", "huge"))
+      ]
+    kill s
+    start s
+    check
+      (size (items (at ["turns"] (chat new))) === 5)
+      "a page from before the restart gets no answer"
+    say new "six"
+    until s 30 "an answer after the restart" do size turns() === 6
+    got =
+      map
+        (x -> str (at ["text"] x))
+        (List.flatMap (t -> items (at ["messages"] t)) turns())
+    check
+      (got === ["one", "two", "three", "four", "five", "tuned", "six"])
+      ("wrong messages: " ++ join ", " got)
+    run ["git", "--git-dir", state ++ "/memory.git", "fsck", "--full"]
+    kill s
+    (code5, out5) = give swapper "" web2 []
+    check
+      (code5 !== 0 && contains "no service took the version" out5
+        && not (FilePath.exists (FilePath (state ++ "/swap/next"))))
+      ("no service, but: " ++ out5)
+    printLine
+      ("OK: "
+        ++ old
+        ++ " to "
+        ++ new
+        ++ " and back, other settings, a broken and a foreign version")
 
 {{
 A `text` block.
@@ -3310,10 +4322,11 @@ suswa.local.images.pieces t =
       (out, end) = List.foldLeft step ([], first) rest
       out :+ (end, None)
 
-{{
+suswa.local.images.tests.attaches.doc = {{
 Images go right after their mention, only the last ones, and the text stays the
 same.
 }}
+
 test> suswa.local.images.tests.attaches = 
   test.verify do
     use Text ++ repeat
@@ -3360,10 +4373,11 @@ test> suswa.local.images.tests.attaches =
       said = req [Message model.Role.Assistant [TextBlock text]]
       ensureEqual (attach load 9 said) said
 
-{{
+suswa.local.images.tests.names.doc = {{
 Only a hash and a known ending is a name, so no name leads out of the
 directory.
 }}
+
 test> suswa.local.images.tests.names = 
   test.verify do
     use Text ++ repeat
@@ -4085,7 +5099,7 @@ suswa.local.ModelServer.start log m =
   use Handle close
   use Nat - / > toText
   t0 = nowMillis()
-  port = ModelServer.freePort()
+  port = freePort()
   logLine ("suswa.local: loading the model (log: " Text.++ log Text.++ ")")
   args =
     [ "-c"
@@ -4472,8 +5486,7 @@ suswa.local.Service.summarize sv job =
       sv
       (turnMillis (settings sv))
       (_ -> ())
-      (Request
-        (JobSpec.system job) [msg] [] (Settings.summaryTokens (settings sv)))
+      (Request (JobSpec.system job) [msg] [] (summaryTokens (settings sv)))
   text =
     trim
       (Text.join
@@ -5401,9 +6414,10 @@ suswa.local.tests.brokenProgram s =
 suswa.local.tests.chat : ChatId
 suswa.local.tests.chat = ChatId +7
 
-{{
+suswa.local.tests.clockBack.doc = {{
 Numbers grow even when the clock goes back, and no two are equal.
 }}
+
 test> suswa.local.tests.clockBack = 
   test.verify do
     use ChatState submit
@@ -5417,9 +6431,10 @@ test> suswa.local.tests.clockBack =
     ensureEqual ids (List.sort ids)
     ensureEqual (Set.size (Set.fromList ids)) 3
 
-{{
+suswa.local.tests.givesUp.doc = {{
 Giving up keeps the messages for the next one, and says why until then.
 }}
+
 test> suswa.local.tests.givesUp = 
   test.verify do
     use ChatState giveUp submit
@@ -5437,9 +6452,10 @@ test> suswa.local.tests.givesUp =
     labeled "a stale give-up is ignored" do
       ensure (giveUp 1003 (turnIdOf s1) "x" s3 === s3)
 
-{{
+suswa.local.tests.givesUpWithWaiting.doc = {{
 Messages that arrived during a turn that is given up are not left waiting.
 }}
+
 test> suswa.local.tests.givesUpWithWaiting = 
   test.verify do
     use ChatState submit
@@ -5721,7 +6737,7 @@ suswa.local.tests.io.http =
             use local.Settings stateDir
             use test ensureEqual
             use tests replies
-            port = ModelServer.freePort()
+            port = freePort()
             s = tests.settings dir port
             json = [("Content-Type", "application/json")]
             answer _ _ req =
@@ -5994,9 +7010,10 @@ suswa.local.tests.io.summaries =
                         "the job is for model other, this service runs test-model"
                     ]))
 
-{{
+suswa.local.tests.live.doc = {{
 Reasoning adds up over the calls of a turn; the text starts anew with each.
 }}
+
 test> suswa.local.tests.live = 
   test.verify do
     use Live add empty
@@ -6012,11 +7029,12 @@ test> suswa.local.tests.live =
     ensureEqual (thoughts l2) (Some "ab\n\nc")
     ensureEqual (thoughts empty) None
 
-{{
+suswa.local.tests.losesNothing.doc = {{
 Whatever the order of messages, closes, starts and give-ups: every message is
 in exactly one closed turn or still in the inbox, in the order sent, and the
 state survives its JSON form.
 }}
+
 test> suswa.local.tests.losesNothing = 
   test.verify do
     use ChatState turn
@@ -6067,10 +7085,11 @@ test> suswa.local.tests.losesNothing =
 suswa.local.tests.objectId : ObjectId
 suswa.local.tests.objectId = Object.id (Object.Blob (Text.toUtf8 "head"))
 
-{{
+suswa.local.tests.oldTurns.doc = {{
 A turn file written before turns had reasoning still loads, and a new one keeps
 its reasoning.
 }}
+
 test> suswa.local.tests.oldTurns = 
   test.verify do
     use test ensureEqual
@@ -6378,7 +7397,7 @@ suswa.local.tests.stateOf sv =
 
 {{
 Hands the running service a version that it can't have seen, for
-`local/e2e_test.py swap`. `SUSWA_TEST_VERSION` says which:
+`bazel test //:local_swap_test`. `SUSWA_TEST_VERSION` says which:
 
 * `stamp`: a service whose agent has one more tool, `stamp`.
 * `broken`: one that fails as soon as it is to run turns.
@@ -6425,9 +7444,10 @@ suswa.local.tests.waitFor tries ok =
       Threads.sleep (milliseconds +50)
       suswa.local.tests.waitFor (Nat.decrement tries) ok
 
-{{
+suswa.local.tests.waits.doc = {{
 A message opens a turn, a later one waits, and closing opens the next.
 }}
+
 test> suswa.local.tests.waits = test.verify do
   use ChatState close submit
   use test ensureEqual
@@ -6463,7 +7483,7 @@ suswa.local.turnConfig s =
   level = Optional.getOrElse "default" (Config.effort (Settings.model s))
   params =
     "max_tokens="
-      ++ Nat.toText (Settings.summaryTokens s)
+      ++ Nat.toText (summaryTokens s)
       ++ " build="
       ++ Settings.build s
       ++ " effort="
@@ -6475,21 +7495,3 @@ suswa.local.turnConfig s =
     |> TurnConfig.compactor.set
          (CompactorSetup (Config.model (Settings.model s)) params)
     |> refPrefix.set "refs/agents/chat-"
-
-{{
-A port on 127.0.0.1 that was free a moment ago.
-}}
-suswa.testing.freePort : '{IO, Exception} Nat
-suswa.testing.freePort =
-  do
-    (BoundServerSocket sock) =
-      Socket.server (Some (HostName "127.0.0.1")) (Port "0")
-    p = portNumber sock
-    Socket.close sock
-    p
-
-suswa.tree.detailBytes : Nat
-suswa.tree.detailBytes = 8192
-
----- Anything below this line is ignored by Unison.
-

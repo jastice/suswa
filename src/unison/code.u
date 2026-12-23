@@ -151,7 +151,7 @@ suswa.code.execute limits snippet =
 
 {{
 What the model is told about writing code. The example is compiled by
-`local/e2e_test.py code`.
+`bazel test //:local_code_test`.
 }}
 suswa.code.instructions : Text
 suswa.code.instructions =
@@ -270,15 +270,15 @@ suswa.code.internal.argument t =
   use Boolean not
   use List any
   use Nat <
-  use internal failWith
+  use pack.internal fail
   words = List.filter (w -> not (Text.isEmpty w)) (Text.split ?\s t)
   odd c = Char.toNat c < 32 || c === ?`
-  if any odd (toCharList t) then failWith "ask with one line of plain text"
+  if any odd (toCharList t) then fail "ask with one line of plain text"
   else
-    if List.isEmpty words then failWith "the query is empty"
+    if List.isEmpty words then fail "the query is empty"
     else
       if any (startsWith "-") words && not (startsWith ":" (trim t)) then
-        failWith "options aren't allowed"
+        fail "options aren't allowed"
       else Text.join " " words
 
 {{
@@ -828,7 +828,7 @@ suswa.code.tool ucm =
   go input =
     match compile ucm (textArg "source" input) with
       Left why ->
-        internal.failWith ("It doesn't compile, so nothing ran.\n\n" ++ why)
+        pack.internal.fail ("It doesn't compile, so nothing ran.\n\n" ++ why)
       Right snippet -> Ucm.run ucm do code.execute Limits.default snippet
   tools.Tool.Tool {effect: Reads, most: Some 20000, run: go, spec: toolSpec}
 
@@ -884,6 +884,3 @@ suswa.code.Ucm.typecheck : Ucm -> Text ->{IO, Exception} Either Text Text
 suswa.code.Ucm.typecheck ucm source =
   (_, answers) = session ucm compileSeconds source ["load source.u"]
   internal.checked (Text.join "\n" answers)
-
----- Anything below this line is ignored by Unison.
-

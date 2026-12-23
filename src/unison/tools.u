@@ -137,7 +137,7 @@ suswa.tools.internal.natArg k dflt most input =
   match written with
     Some n| n > 0  -> Nat.min most n
     _ ->
-      internal.failWith
+      pack.internal.fail
         ("the argument \"" ++ k ++ "\" must be a whole number from 1")
 
 {{
@@ -209,14 +209,14 @@ suswa.tools.internal.schemaOf args =
 suswa.tools.internal.textArg : Text -> Json ->{Exception} Text
 suswa.tools.internal.textArg k j =
   use Text ++
-  use internal failWith
+  use pack.internal fail
   fields = match j with
     Object fs -> fs
-    _         -> failWith "the tool input must be a JSON object"
+    _         -> fail "the tool input must be a JSON object"
   match mcp.internal.field k fields with
     Some (Json.Text s) -> s
-    Some _ -> failWith ("the argument \"" ++ k ++ "\" must be a string")
-    None -> failWith ("the argument \"" ++ k ++ "\" is missing")
+    Some _ -> fail ("the argument \"" ++ k ++ "\" must be a string")
+    None -> fail ("the argument \"" ++ k ++ "\" is missing")
 
 {{
 No record: nothing is known of earlier tries, and nothing is kept.
@@ -303,9 +303,10 @@ suswa.tools.tests.journal before =
     finish
   Journal {earlier: before, start: begin}
 
-{{
+suswa.tools.tests.records.doc = {{
 An action is recorded before it runs and after. Reading isn't recorded.
 }}
+
 test> suswa.tools.tests.records = 
   test.verify do
     use test ensureEqual
@@ -340,9 +341,10 @@ test> suswa.tools.tests.records =
       , Left "unknown tool: no. Call only the tools you were given."
       ]
 
-{{
+suswa.tools.tests.repeats.doc = {{
 Each action of an earlier try answers one call like it, without running it.
 }}
+
 test> suswa.tools.tests.repeats = 
   test.verify do
     use Either isLeft
@@ -418,7 +420,7 @@ suswa.tools.tests.tool name effect most =
     use Text ++
     arg = textArg "text" input
     Stream.emit ("run " ++ arg)
-    if arg === "bad" then internal.failWith "broken" else "did " ++ arg
+    if arg === "bad" then pack.internal.fail "broken" else "did " ++ arg
   tools.Tool.Tool
     { effect: effect,
       most: most,
@@ -460,6 +462,3 @@ suswa.tools.Tool.widen = cases
     go : Json ->{g, IO, Exception} Text
     go input = f input
     tools.Tool.Tool {effect: t@effect, most: t@most, run: go, spec: t@spec}
-
----- Anything below this line is ignored by Unison.
-

@@ -1,0 +1,45 @@
+{{
+The page's Markdown and HTML rendering, attacks included: runs
+`web/render_test.html` in headless Chrome. CHROME names another browser binary.
+}}
+suswa.web.renderTest : '{IO, Exception} ()
+suswa.web.renderTest =
+  do
+    use Text ++
+    use testing capture check
+    chrome =
+      match getEnv.impl "CHROME" with
+        Right path| path !== ""  -> path
+        _ -> "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    (_, here) = capture [] ["/bin/pwd"]
+    root = Text.join "" (Text.split ?\n here)
+    testing.withDir
+      (profile ->
+        let
+          (code, page) =
+            capture
+              []
+              [ "/bin/bash"
+              , "-c"
+              , "exec \"$@\" 2>\"$0/err\""
+              , profile
+              , chrome
+              , "--headless"
+              , "--disable-gpu"
+              , "--no-first-run"
+              , "--use-mock-keychain"
+              , "--user-data-dir=" ++ profile
+              , "--virtual-time-budget=60000"
+              , "--dump-dom"
+              , "file://" ++ root ++ "/web/render_test.html"
+              ]
+          check
+            (code === 0)
+            ("Chrome failed:\n" ++ testing.tail 4000 (profile ++ "/err"))
+          log =
+            match splitOnText "<pre id=\"log\">" page with
+              _ +: (rest +: _) ->
+                Optional.getOrElse "" (List.head (splitOnText "</pre>" rest))
+              _ -> ""
+          printLine log
+          check (startsWith "PASSED" log) "the page's checks failed")

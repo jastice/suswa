@@ -42,7 +42,7 @@ shared types and the signatures below.
    into one rerun.
 4. The turn handler is the loop, under the `Model`, `MemStore` and `Relay`
    handlers: `begin`, then model calls with tools, until `reply` closes the
-   turn and the Worker sends the reply to Telegram.
+   turn and the Worker keeps the reply for the interface to read.
 
 ## Turn loop: `suswa.harness.loop`
 
@@ -190,7 +190,7 @@ gained `Opaque Json`, a raw provider block such as a thinking block, which is
 passed back verbatim. Tool results over 20000 characters are cut, and
 `LoopConfig.default.maxTokens` is 8192, because thinking counts toward it.
 Summaries are jobs that the Worker runs on Workers AI
-(`TurnConfig.default`). `fake/e2e-harness.sh` runs the compiled harness end to
+(`TurnConfig.default`). `bazel test //:harness_e2e_test` runs the compiled harness end to
 end against fakes. It logs the
 outcome, rounds and usage. Later, not in 4A: the shell tool (as
 `agentmem-tools`) and delegating to Grok routines.

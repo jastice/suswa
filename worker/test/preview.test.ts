@@ -5,7 +5,6 @@ import type { InMessage } from "../src/types";
 const base = { turnId: "7b0c1f3e-0000-4000-8000-000000000000", chat: -1001234567890, head: "c".repeat(40), attempt: 2 };
 const msg = (i: number, text: string, from = "Ada Lovelace"): InMessage => ({
   updateId: i,
-  messageId: i,
   from,
   date: 1700000000,
   text,

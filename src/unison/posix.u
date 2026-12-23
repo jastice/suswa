@@ -74,7 +74,7 @@ suswa.posix.createExclusive libc path =
       (rc, e2) = call raw false do fchmodC raw fd +420
       if rc Int.< +0 then
         _ = closeC raw fd
-        posix.internal.removeQuietly path
+        removeQuietly path
         fail "fchmod" path e2
       else Some (Fd fd)
   attempt 1
@@ -611,7 +611,7 @@ suswa.posix.withLock libc lockPath write commit =
     None    -> None
     Some fd ->
       abandon err =
-        posix.internal.removeQuietly lockPath
+        removeQuietly lockPath
         Exception.raise err
       written = catch do
         a = write fd
@@ -652,6 +652,3 @@ suswa.posix.writeAll libc fd bytes =
         if k == +0 then fail "write (0 bytes)" (toText n0) e
         else go (Bytes.drop (truncate0 k) bs)
   go bytes
-
----- Anything below this line is ignored by Unison.
-

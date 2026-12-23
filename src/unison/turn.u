@@ -111,12 +111,15 @@ Configuration of the turn protocol for one deployment.
   gives the frame hash.
 * `agentConfig`: free text stored as `config` in the commit's `meta`.
 * `compactor`: model and params of the Worker's summariser; see
-  {type CompactorSetup}. {TurnConfig.compactorId} gives its ID.
+  {type CompactorSetup}. {{
+  docLink (docEmbedTermLink do TurnConfig.compactorId) }} gives its ID.
 * `who`: the commit identity (author and committer) and the writer of the
   summary notes. Its `time` is replaced on each commit by the time of the
-  turn's newest message (see {turnTime}), so commits are deterministic.
+  turn's newest message (see {{ docLink (docEmbedTermLink do turnTime) }}), so
+  commits are deterministic.
 * `refPrefix`: the agent ref is `refPrefix` plus the chat ID, written by
-  {chatRefPart}; {TurnConfig.default} uses `refs/agents/tg-`.
+  {{ docLink (docEmbedTermLink do chatRefPart) }}; {{
+  docLink (docEmbedTermLink do TurnConfig.default) }} uses `refs/agents/chat-`.
 * `casAttempts`: how many times a commit is tried when the ref moved underneath
   it (a concurrent writer) before the operation fails.
 }}
@@ -155,8 +158,8 @@ What the protocol records about itself in each agent commit, in the commit
 message (written by {{ docLink (docEmbedTermLink do toMessage) }}, read by
 {{ docLink (docEmbedTermLink do TurnRecord.parse) }}):
 
-* `lastUpdate`: the highest Telegram `update_id` appended so far (`None` before
-  the first message). For diagnostics only; skipping uses `openUpdates`.
+* `lastUpdate`: the highest `updateId` appended so far (`None` before the first
+  message). For diagnostics only; skipping uses `openUpdates`.
 * `openUpdates`: the update IDs appended whose turn the Worker may still hand
   out again, oldest first. A turn's messages leave the Worker's inbox only when
   that turn closes, and every later turn (a retry, or the next one after the
@@ -206,7 +209,7 @@ finished job often makes room for the next. Writes the compactor's notes only,
 never the chat's ref, so it can run next to a turn. Returns the number of jobs
 posted.
 }}
-suswa.turn.advance : TurnConfig -> ChatId ->{MemStore, Exception, Relay} Nat
+suswa.turn.advance : TurnConfig -> ChatId ->{Relay, MemStore, Exception} Nat
 suswa.turn.advance cfg chat =
   (_, f) = foldPending cfg false (Head.state (Head.load cfg chat))
   postAll (posts f)
@@ -340,7 +343,7 @@ routine's webhook body carries only a short preview of the messages.
    then be longer than the budget by those messages.
 }}
 suswa.turn.begin :
-  TurnConfig -> ChatId ->{MemStore, Exception, Relay} BeginResult
+  TurnConfig -> ChatId ->{Relay, MemStore, Exception} BeginResult
 suswa.turn.begin cfg chat =
   match Relay.openTurn chat with
     None -> NoOpenTurn
@@ -354,7 +357,7 @@ suswa.turn.begin cfg chat =
         Left (leaf, st, since) ->
           h = match head with
             Some id -> id
-            None    -> internal.failWith "turn: begin: a reply without a head"
+            None    -> pack.internal.fail "turn: begin: a reply without a head"
           text = replyText leaf
           v = buildTurnView cfg st since false
           closeTurn chat tid (Some text) (renderPrompt (prompt v)) h
@@ -384,7 +387,7 @@ suswa.turn.begin.step :
   TurnConfig
   -> [InMessage]
   -> Head
-  ->{MemStore, Exception, Relay} TurnStep
+  ->{Relay, MemStore, Exception} TurnStep
     (Either (ObjectId, AgentState, Nat) (Nat, [JobSpec], AgentState, Nat))
 suswa.turn.begin.step cfg msgs h =
   use AgentState frames
@@ -404,8 +407,8 @@ suswa.turn.begin.step cfg msgs h =
 {{
 The closing line of the memory text when the view comes first (the VPS
 harness): the chat, the turn, the head, and how many of the last messages are
-this turn's. Like {beginText}'s header, it changes every turn, which is why it
-goes after the view's cache breakpoints.
+this turn's. Like {{ docLink (docEmbedTermLink do beginText) }}'s header, it
+changes every turn, which is why it goes after the view's cache breakpoints.
 }}
 suswa.turn.beginFooter :
   ChatId -> TurnId -> Optional ObjectId -> Nat -> Nat -> Text
@@ -418,7 +421,7 @@ suswa.turn.beginFooter chat tid head total appended =
   h = match head with
     Some id -> ObjectId.toHex id
     None    -> "none"
-  "(End of memory: Telegram chat "
+  "(End of memory: chat "
     ++ chatText chat
     ++ ", turn "
     ++ t
@@ -461,7 +464,7 @@ suswa.turn.beginText chat tid head total appended view =
   h = match head with
     Some id -> ObjectId.toHex id
     None    -> "none"
-  "# suswa memory: Telegram chat "
+  "# suswa memory: chat "
     ++ chatText chat
     ++ ", turn "
     ++ t
@@ -589,7 +592,7 @@ suswa.turn.foldPending :
   TurnConfig
   -> Boolean
   -> AgentState
-  ->{MemStore, Exception, Relay} (AgentState, Fold)
+  ->{Relay, MemStore, Exception} (AgentState, Fold)
 suswa.turn.foldPending cfg repostFailed st =
   fr = AgentState.frames st
   snap = currentSnapshot cfg fr
@@ -607,7 +610,7 @@ suswa.turn.Head.load : TurnConfig -> ChatId ->{MemStore, Exception} Head
 suswa.turn.Head.load cfg chat =
   use ObjectId toHex
   use Text ++
-  use internal failWith
+  use pack.internal fail
   meta = TurnConfig.meta cfg
   ref = TurnConfig.refName cfg chat
   (RefName refText) = ref
@@ -620,12 +623,11 @@ suswa.turn.Head.load cfg chat =
     Some id ->
       match AgentCommit.read id with
         Left e ->
-          failWith
-            ("turn: cannot read the head commit " ++ toHex id ++ ": " ++ e)
+          fail ("turn: cannot read the head commit " ++ toHex id ++ ": " ++ e)
         Right c ->
           match TurnRecord.parse (AgentCommit.message c) with
             Left e ->
-              failWith
+              fail
                 ("turn: the head commit "
                   ++ toHex id
                   ++ " of "
@@ -637,11 +639,9 @@ suswa.turn.Head.load cfg chat =
               Head
                 (Some id) (AgentState.meta.set meta (AgentCommit.state c)) rec
 
-{{
-Raise a generic failure with the message.
-}}
-suswa.turn.internal.failWith : Text ->{Exception} a
-suswa.turn.internal.failWith msg = raiseGeneric msg ()
+suswa.turn.internal.failWith.doc : Doc
+suswa.turn.internal.failWith.doc =
+  {{ Raise a generic failure with the message. }}
 
 {{
 The value of an `Either`, or a failure with the context and the message.
@@ -649,7 +649,7 @@ The value of an `Either`, or a failure with the context and the message.
 suswa.turn.internal.orFail : Text -> Either Text a ->{Exception} a
 suswa.turn.internal.orFail context = cases
   Right a -> a
-  Left e  -> internal.failWith (context Text.++ ": " Text.++ e)
+  Left e  -> pack.internal.fail (context Text.++ ": " Text.++ e)
 
 {{
 The key of a summary request under compactor `c`: lowercase hex SHA-256 of the
@@ -700,7 +700,7 @@ suswa.turn.note :
   -> ChatId
   -> Optional TurnId
   -> Text
-  ->{MemStore, Exception, Relay} ObjectId
+  ->{Relay, MemStore, Exception} ObjectId
 suswa.turn.note cfg chat expect text =
   requireText "note" text
   turn = requireTurn "note" chat expect
@@ -711,7 +711,7 @@ suswa.turn.note cfg chat expect text =
       cfg chat tid "note" time (appendOne.step cfg (noteLeaf tid time text))
   match head with
     Some id -> id
-    None    -> internal.failWith "turn: note: no head after the commit"
+    None    -> pack.internal.fail "turn: note: no head after the commit"
 
 {{
 A note the Bot keeps: role `Assistant` (the Bot wrote it), kind `Message`, tool
@@ -845,10 +845,10 @@ suswa.turn.reply :
   -> ChatId
   -> Optional TurnId
   -> Text
-  ->{MemStore, Exception, Relay} ObjectId
+  ->{Relay, MemStore, Exception} ObjectId
 suswa.turn.reply cfg chat expect text =
   use Text ++
-  use internal failWith
+  use pack.internal fail
   requireText "reply" text
   turn = requireTurn "reply" chat expect
   tid = Turn.turnId turn
@@ -868,13 +868,13 @@ suswa.turn.reply cfg chat expect text =
   (recorded, viewText, posts) = r
   h = match head with
     Some id -> id
-    None    -> failWith "turn: reply: no head after the commit"
+    None    -> fail "turn: reply: no head after the commit"
   postAll posts
   sent = Optional.getOrElse text recorded
   closeTurn chat tid (Some sent) viewText h
   if sent === text then h
   else
-    failWith
+    fail
       ("turn: reply: this turn was already answered with another reply, which has now been sent; this one was not recorded or sent. The reply sent was:\n"
         ++ sent)
 
@@ -910,7 +910,7 @@ suswa.turn.reply.fresh :
   -> Leaf
   -> AgentState
   -> TurnRecord
-  ->{MemStore, Exception, Relay} TurnStep (Optional Text, Text, [JobSpec])
+  ->{Relay, MemStore, Exception} TurnStep (Optional Text, Text, [JobSpec])
 suswa.turn.reply.fresh cfg tidText msgs leaf st rec =
   use List ++
   use Nat +
@@ -936,7 +936,7 @@ suswa.turn.reply.step :
   -> [InMessage]
   -> Leaf
   -> Head
-  ->{MemStore, Exception, Relay} TurnStep (Optional Text, Text, [JobSpec])
+  ->{Relay, MemStore, Exception} TurnStep (Optional Text, Text, [JobSpec])
 suswa.turn.reply.step cfg tidText msgs leaf h =
   st = Head.state h
   rec = Head.record h
@@ -968,7 +968,7 @@ suswa.turn.replyText id =
       orFail
         ("turn: reply leaf " ++ toHex id)
         (Either.mapLeft (_ -> "not UTF-8") (fromUtf8.impl bs))
-    _ -> internal.failWith ("turn: reply leaf " ++ toHex id ++ " is sealed")
+    _ -> pack.internal.fail ("turn: reply leaf " ++ toHex id ++ " is sealed")
 
 {{
 Fail unless the text has something besides white space.
@@ -977,7 +977,7 @@ suswa.turn.requireText : Text -> Text ->{Exception} ()
 suswa.turn.requireText op text =
   use Text ++
   if Text.isEmpty (trim text) then
-    internal.failWith ("turn: " ++ op ++ ": the text is empty")
+    pack.internal.fail ("turn: " ++ op ++ ": the text is empty")
   else ()
 
 {{
@@ -986,15 +986,15 @@ must be that one: a run that outlived its turn (the Worker timed it out and
 opened another) must not answer or annotate the next one.
 }}
 suswa.turn.requireTurn :
-  Text -> ChatId -> Optional TurnId ->{Exception, Relay} Turn
+  Text -> ChatId -> Optional TurnId ->{Relay, Exception} Turn
 suswa.turn.requireTurn op chat expect =
   use Text ++
   use Turn turnId
-  use internal failWith
+  use pack.internal fail
   tidText = cases TurnId x -> x
   match Relay.openTurn chat with
     None ->
-      failWith
+      fail
         ("turn: "
           ++ op
           ++ ": no turn is open for chat "
@@ -1003,7 +1003,7 @@ suswa.turn.requireTurn op chat expect =
     Some t ->
       match expect with
         Some e| e !== turnId t  ->
-          failWith
+          fail
             ("turn: "
               ++ op
               ++ ": turn "
@@ -1031,7 +1031,7 @@ suswa.turn.settle :
   -> Frames
   -> Map Text JobStatus
   -> [Job]
-  ->{MemStore, Relay} Fold
+  ->{Relay, MemStore} Fold
 suswa.turn.settle cfg repostFailed frames0 statuses0 jobs =
   use Set empty
   doneTexts : Map Text JobStatus -> Map Text Text
@@ -1049,7 +1049,7 @@ suswa.turn.settle cfg repostFailed frames0 statuses0 jobs =
     -> Frames
     -> Set ObjectId
     -> Map Text JobStatus
-    ->{MemStore, Relay} Fold
+    ->{Relay, MemStore} Fold
   loop fuel frames completed statuses =
     use Boolean not
     use List filter map
@@ -1134,7 +1134,7 @@ suswa.turn.settle.round cfg done st = cases
           round cfg done (Round.errors.modify (es -> es :+ e) st) rest
 
 {{
-A Telegram group chat (negative ID).
+A chat with a negative ID.
 }}
 suswa.turn.testing.chat : ChatId
 suswa.turn.testing.chat = ChatId -1001234
@@ -1235,7 +1235,7 @@ The chat's head commit.
 suswa.turn.testing.headCommit : TurnConfig ->{MemStore, Exception} AgentCommit
 suswa.turn.testing.headCommit cfg =
   match MemStore.ref (TurnConfig.refName cfg testing.chat) with
-    None    -> internal.failWith "no head"
+    None    -> pack.internal.fail "no head"
     Some id -> orFail "head" (AgentCommit.read id)
 
 {{
@@ -1346,7 +1346,7 @@ suswa.turn.testing.longChat cfg failing n =
   start = failing.set failing FakeRelay.empty
   relay0 =
     List.foldLeft (r i -> withTurn chat (turnFor i) r) start (Nat.range 0 n)
-  go : Nat ->{MemStore, Exception, Relay} ()
+  go : Nat ->{Relay, MemStore, Exception} ()
   go i =
     if i >= n then ()
     else
@@ -1395,7 +1395,7 @@ Message `n`: update ID `n`, message ID `n`, from Alice, date 1700000000 + n.
 suswa.turn.testing.msg : Nat -> Text -> InMessage
 suswa.turn.testing.msg n text =
   use Nat +
-  InMessage n n "Alice Example" (1700000000 + n) text
+  InMessage n "Alice Example" (1700000000 + n) text
 
 {{
 A store handler that simulates a second `reply` racing the computation's: just
@@ -1407,8 +1407,8 @@ suswa.turn.testing.racing :
   TurnConfig
   -> Text
   -> RefName
-  -> '{MemStore, Exception, Relay} a
-  ->{MemStore, Exception, Relay} a
+  -> '{Relay, MemStore, Exception} a
+  ->{Relay, MemStore, Exception} a
 suswa.turn.testing.racing cfg other ref thunk =
   handle thunk() with racing.handler cfg other ref true
 
@@ -1421,7 +1421,7 @@ suswa.turn.testing.racing.handler :
   -> RefName
   -> Boolean
   -> abilities.Request {MemStore} a
-  ->{MemStore, Exception, Relay} a
+  ->{Relay, MemStore, Exception} a
 suswa.turn.testing.racing.handler cfg other ref armed = cases
   { a } -> a
   { MemStore.casRef name expected new -> resume } ->
@@ -1449,7 +1449,7 @@ suswa.turn.testing.racing.handler cfg other ref armed = cases
 Run a protocol computation on the pure store `mem` and the fake Worker `relay`.
 }}
 suswa.turn.testing.run :
-  FakeRelay -> Mem -> '{g, MemStore, Relay} a ->{g} ((a, FakeRelay), Mem)
+  FakeRelay -> Mem -> '{g, Relay, MemStore} a ->{g} ((a, FakeRelay), Mem)
 suswa.turn.testing.run relay mem thunk = 
   runPureFrom mem do testing.runRelay relay thunk
 
@@ -1522,10 +1522,11 @@ A turn with the given ID and messages.
 suswa.turn.testing.turnOf : Text -> [InMessage] -> Turn
 suswa.turn.testing.turnOf t ms = Turn (TurnId t) ms
 
-{{
+suswa.turn.tests.advances.doc = {{
 {turn.advance} goes on with the summaries between turns, a level at a time,
 until no job is left, and leaves the chat's ref alone.
 }}
+
 test> suswa.turn.tests.advances = 
   test.verify do
     use Boolean not
@@ -1613,7 +1614,7 @@ test> suswa.turn.tests.beginView =
     use TurnMemory prompt
     use ViewPrompt blocks
     use test ensureEqual raiseFailure
-    use testing chat has msg
+    use testing chat msg
     relay0 =
       FakeRelay.empty
         |> withTurn chat (turnOf "t1" [msg 1 "first"])
@@ -1659,14 +1660,11 @@ test> suswa.turn.tests.beginView =
         t = TurnMemory.toText m
         labeled "the footer names the turn and the head" do
           f = footer m
-          ensure
-            (startsWith
-              "(End of memory: Telegram chat -1001234, turn t2, head " f)
+          ensure (startsWith "(End of memory: chat -1001234, turn t2, head " f)
           ensure (has (toHex (getOrElse h1 head)) f)
         labeled "the header names the chat, turn and head" do
           ensureEqual (tid, n) (TurnId "t2", 2)
-          ensure
-            (startsWith "# suswa memory: Telegram chat -1001234, turn t2\n" t)
+          ensure (startsWith "# suswa memory: chat -1001234, turn t2\n" t)
           ensure (has (toHex (getOrElse h1 head)) t)
           ensureEqual (BeginResult.toText b2) t
         labeled
@@ -1693,7 +1691,7 @@ test> suswa.turn.tests.beginView =
 test> suswa.turn.tests.casConflictRetries = 
   test.verify do
     use test ensureEqual raiseFailure
-    use testing chat config has msg runRelay
+    use testing chat config msg runRelay
     ref = TurnConfig.refName config chat
     meta = TurnConfig.meta config
     relay0 =
@@ -1742,7 +1740,7 @@ test> suswa.turn.tests.casConflictRetries =
         runPureFrom mem1 do runRelay relay1 do interfering meta ref 100 always
       match e with
         Left (Failure _ m _) ->
-          ensure (has "compare-and-set" m && has "refs/agents/tg-n1001234" m)
+          ensure (has "compare-and-set" m && has "refs/agents/chat-n1001234" m)
         Right _ -> raiseFailure "expected a failure" ()
 
 test> suswa.turn.tests.concurrentReplies = 
@@ -1765,7 +1763,7 @@ test> suswa.turn.tests.concurrentReplies =
       do
       ensureEqual texts ["from: Alice Example\nhello", "first"]
       match e with
-        Left (Failure _ m _) -> ensure (testing.has "already answered" m)
+        Left (Failure _ m _) -> ensure (has "already answered" m)
         Right _              -> test.raiseFailure "expected a failure" ()
     labeled "the turn was closed once, with the winner" do
       ensureEqual (List.map Close.reply (closes relay1)) [Some "first"]
@@ -1774,7 +1772,7 @@ test> suswa.turn.tests.entriesOnOwnLines =
   test.verify do
     use Nat >
     use TurnConfig.system set
-    use testing chat has
+    use testing chat
     cfg = set "SYSTEM WITHOUT NEWLINE" testing.config
     relay0 =
       withTurn chat (turnOf "t1" [testing.msg 1 "hello"]) FakeRelay.empty
@@ -1858,7 +1856,7 @@ test> suswa.turn.tests.firstTurn =
     use Boolean not
     use List isEmpty
     use test ensureEqual raiseFailure
-    use testing chat has
+    use testing chat
     relay0 =
       withTurn chat (turnOf "t1" [testing.msg 1 "hello there"]) FakeRelay.empty
     scenario _ =
@@ -1879,13 +1877,12 @@ test> suswa.turn.tests.firstTurn =
         Began tid _ n m ->
           t = TurnMemory.toText m
           ensureEqual (tid, n) (TurnId "t1", 1)
-          ensure
-            (startsWith "# suswa memory: Telegram chat -1001234, turn t1\n" t)
+          ensure (startsWith "# suswa memory: chat -1001234, turn t1\n" t)
           ensure (has "[user]\nfrom: Alice Example\nhello there\n" t)
           ensure (has "This is your memory" t)
           ensure (has "this turn has 1 message(s), 1 of them new" t)
           ensure (not (has "[this turn's messages in full" t))
-        _ -> raiseFailure "expected Began" (BeginResult.toText b)
+        _               -> raiseFailure "expected Began" (BeginResult.toText b)
     labeled "the spine holds the message and the reply" do
       ensureEqual texts ["from: Alice Example\nhello there", "hi Alice"]
     labeled "the ref points at the reply commit" do ensureEqual ref (Some h)
@@ -1960,7 +1957,7 @@ test> suswa.turn.tests.longMessageInFull =
     use Set empty
     use Text ++
     use test ensureEqual
-    use testing chat count has msg run
+    use testing chat count msg run
     long = "LONGSTART " ++ Text.repeat 300 "words " ++ "LONGEND"
     check : TurnConfig -> Nat ->{Exception, Label} ()
     check cfg n =
@@ -2050,7 +2047,7 @@ test> suswa.turn.tests.lostCloseNextTurn =
       match b with
         Answered tid h t -> ensureEqual (tid, h, t) (TurnId "t1b", h1, "hi")
         _                -> raiseFailure "expected Answered" (toText b)
-      ensure (testing.has "already answered" (toText b))
+      ensure (has "already answered" (toText b))
       ensureEqual after NoOpenTurn
     labeled
       "the close carries the reply and the head, and nothing was appended"
@@ -2070,7 +2067,7 @@ test> suswa.turn.tests.lostCloseNextTurn =
 
 test> suswa.turn.tests.malformedHeadFails = 
   test.verify do
-    use testing chat config has msg
+    use testing chat config msg
     ref = TurnConfig.refName config chat
     relay0 =
       FakeRelay.empty
@@ -2104,7 +2101,6 @@ test> suswa.turn.tests.malformedHeadFails =
 
 test> suswa.turn.tests.noOpenTurn = 
   test.verify do
-    use testing has
     scenario _ =
       use testing chat config
       b = begin config chat
@@ -2193,16 +2189,16 @@ test> suswa.turn.tests.refNames = test.verify do
   use testing config
   neg = refName config (ChatId -1001234)
   pos = refName config (ChatId +42)
-  ensureEqual neg (RefName "refs/agents/tg-n1001234")
-  ensureEqual pos (RefName "refs/agents/tg-42")
+  ensureEqual neg (RefName "refs/agents/chat-n1001234")
+  ensureEqual pos (RefName "refs/agents/chat-42")
   ensure (refNameOk neg && refNameOk pos)
-  ensure (not (refNameOk (RefName "refs/agents/tg--1 x")))
+  ensure (not (refNameOk (RefName "refs/agents/chat--1 x")))
   ensure (not (refNameOk (RefName "refs/a/../b")))
 
 test> suswa.turn.tests.replayAppendsNothing = 
   test.verify do
     use test ensureEqual raiseFailure
-    use testing chat config has msg run
+    use testing chat config msg run
     ms = [msg 1 "one", msg 2 "two"]
     relay0 = withTurn chat (turnOf "t1" ms) FakeRelay.empty
     ((b1, relay1), mem1) = run relay0 Mem.empty do begin config chat
@@ -2261,7 +2257,7 @@ test> suswa.turn.tests.replyWithoutBegin =
   test.verify do
     use Close view
     use test ensureEqual
-    use testing chat config has msg
+    use testing chat config msg
     relay0 =
       withTurn
         chat (turnOf "t1" [msg 1 "hello", msg 2 "there"]) FakeRelay.empty
@@ -2285,7 +2281,7 @@ test> suswa.turn.tests.replyWithoutBegin =
 
 test> suswa.turn.tests.retriedReplyOtherText = test.verify do
   use test ensureEqual
-  use testing chat config has msg run
+  use testing chat config msg run
   relay0 = withTurn chat (turnOf "t1" [msg 1 "hello"]) FakeRelay.empty
   ((h1, relay1), mem1) =
     run relay0 Mem.empty do
@@ -2307,7 +2303,7 @@ test> suswa.turn.tests.retriedReplyOtherText = test.verify do
 test> suswa.turn.tests.toolErrors = 
   test.verify do
     use test ensureEqual
-    use testing chat config has
+    use testing chat config
     use turn note reply zoom
     relay0 =
       withTurn chat (turnOf "t1" [testing.msg 1 "hello"]) FakeRelay.empty
@@ -2472,8 +2468,8 @@ suswa.turn.transact :
   -> TurnId
   -> Text
   -> Int
-  -> (Head ->{MemStore, Exception, Relay} TurnStep r)
-  ->{MemStore, Exception, Relay} (Optional ObjectId, Optional ObjectId, r)
+  -> (Head ->{Relay, MemStore, Exception} TurnStep r)
+  ->{Relay, MemStore, Exception} (Optional ObjectId, Optional ObjectId, r)
 suswa.turn.transact cfg chat tid op time step =
   loop cfg chat tid op time step 1
 
@@ -2486,9 +2482,9 @@ suswa.turn.transact.loop :
   -> TurnId
   -> Text
   -> Int
-  -> (Head ->{MemStore, Exception, Relay} TurnStep r)
+  -> (Head ->{Relay, MemStore, Exception} TurnStep r)
   -> Nat
-  ->{MemStore, Exception, Relay} (Optional ObjectId, Optional ObjectId, r)
+  ->{Relay, MemStore, Exception} (Optional ObjectId, Optional ObjectId, r)
 suswa.turn.transact.loop cfg chat tid op time step attempt =
   use Nat + >=
   use Text ++
@@ -2507,7 +2503,7 @@ suswa.turn.transact.loop cfg chat tid op time step attempt =
         else
           if attempt >= casAttempts cfg then
             (RefName name) = ref
-            internal.failWith
+            pack.internal.fail
               ("turn: "
                 ++ op
                 ++ ": compare-and-set on "
@@ -2530,18 +2526,18 @@ suswa.turn.TurnConfig.compactorId cfg =
 A starting configuration: `TreeConfig.default` (a tree of pairs, 128 KB
 budget), a system prompt that explains the memory format ({viewText}), model
 `@cf/meta/llama-3.1-8b-instruct` with `max_tokens=512`, ref prefix
-`refs/agents/tg-` and five commit attempts.
+`refs/agents/chat-` and five commit attempts.
 }}
 suswa.turn.TurnConfig.default : TurnConfig
 suswa.turn.TurnConfig.default =
   TurnConfig
     TreeConfig.default
-    (viewText "This is your memory of this Telegram chat.")
-    "A Telegram chat. Keep facts about the people, their preferences, commitments, decisions and open questions."
+    (viewText "This is your memory of this chat.")
+    "A chat. Keep facts about the people, their preferences, commitments, decisions and open questions."
     "suswa.turn v1"
     (CompactorSetup "@cf/meta/llama-3.1-8b-instruct" "max_tokens=512")
     (Person "suswa" "suswa@localhost" +0 +0)
-    "refs/agents/tg-"
+    "refs/agents/chat-"
     5
 
 {{
@@ -2567,8 +2563,9 @@ suswa.turn.TurnConfig.meta cfg =
     (agentConfig cfg) (TurnConfig.compactorId cfg) (TurnConfig.frame cfg) None
 
 {{
-The agent ref of a chat: `refPrefix` plus {chatRefPart}, for example
-`refs/agents/tg-42` and `refs/agents/tg-n1001234` for chat -1001234.
+The agent ref of a chat: `refPrefix` plus
+{{ docLink (docEmbedTermLink do chatRefPart) }}, for example
+`refs/agents/chat-42` and `refs/agents/chat-n1001234` for chat -1001234.
 }}
 suswa.turn.TurnConfig.refName : TurnConfig -> ChatId -> RefName
 suswa.turn.TurnConfig.refName cfg chat =
@@ -2818,7 +2815,7 @@ commit; the next `begin` or `reply` that needs them folds them in.) Fails on a
 malformed ID or an unknown object, with a message that says what was expected.
 }}
 suswa.turn.zoom :
-  TurnConfig -> ChatId -> Text ->{MemStore, Exception, Relay} Text
+  TurnConfig -> ChatId -> Text ->{Relay, MemStore, Exception} Text
 suswa.turn.zoom cfg chat hex =
   use Text ++
   st = Head.state (Head.load cfg chat)
@@ -2828,7 +2825,7 @@ suswa.turn.zoom cfg chat hex =
     match findTree snap st hex with
       Some i -> i
       None ->
-        internal.failWith
+        pack.internal.fail
           ("turn: zoom: not an ID in the memory: \""
             ++ hex
             ++ "\". Pass the hex digits before the | of a line.")
@@ -2839,6 +2836,3 @@ suswa.turn.zoom cfg chat hex =
   f = settle cfg false fr Map.empty jobs
   postAll (posts f)
   renderZoom r
-
----- Anything below this line is ignored by Unison.
-
