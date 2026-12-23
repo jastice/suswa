@@ -435,7 +435,9 @@ WebAssembly by a changed [Warp](https://share.unison-lang.org/@dfreeman/warp)
   (`lib.suswa_warp_1_4_2` in `suswa`). There a `Text` is a sequence of
   characters, as in UCM, and values are read in versions 4 and 5 of UCM's
   format. `SuswaChanges` in that project lists the changes and how to make more.
-- Code with anonymous records (`{ x : 1 }`) doesn't compile for the page yet.
+- Code with anonymous records (`{ x : 1 }`) compiles for the page, and such
+  records are read and written in the values that go between it and the service.
+  Types such as `suswa.local.ChatState` can be shared.
 - `given.view` is tested without a browser (`suswa.web.given.tests`).
 
 ## Tests

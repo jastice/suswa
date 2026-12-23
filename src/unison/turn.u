@@ -2642,7 +2642,7 @@ is not canonical, bad escaping, or `reply-turn` without `reply-leaf` (or the
 other way round).
 }}
 suswa.turn.TurnRecord.parse : Text -> Either Text TurnRecord
-suswa.turn.TurnRecord.parse msg = mem.codec.run do fields msg
+suswa.turn.TurnRecord.parse msg = mem.codec.run do parse.fields msg
 
 {{
 The body of {{ docLink (docEmbedTermLink do TurnRecord.parse) }}.
