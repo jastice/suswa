@@ -13,7 +13,7 @@ git repository, and turns and summary jobs in files. The model is called through
 an OpenAI or Anthropic style API (`SUSWA_MODEL_API`); both model files here use
 the OpenAI one. The turn protocol (`suswa.turn`) and the loop
 (`suswa.harness.loop`) are shared with the [hosted harness](CONTRACT-4A.md).
-There is no launchd setup yet.
+To have it start at login, see [launchd](#launchd).
 
 `bazel run //:serve` is all it takes, with `muse-inference` installed: it
 downloads the pinned model if needed and starts the service with the web page,
@@ -33,6 +33,23 @@ and once, `tailscale serve --bg 8790`, which stays set across restarts.
 While the service runs, `run.sh` keeps the Mac awake with `caffeinate -s`, also
 with the lid closed. That holds on power only: on battery the Mac sleeps as
 usual, and nothing answers until it wakes.
+
+## launchd
+
+`local/launchd.sh install` (or `install serve_nano`) makes the service a launchd
+agent, `local.suswa`: it starts at login and again after a crash, with its output
+in `~/.local/state/suswa/service.log`. `local/launchd.sh uninstall` removes it.
+Stop a service that was started by hand first, since both want port 8790.
+
+- `install` builds the service and copies its runfiles tree to
+  `~/.local/share/suswa/service`, which the agent runs. So it needs neither Bazel
+  nor the checkout, and a later build changes nothing until you install again.
+  `muse-inference`, git and Obsidian are still the machine's own.
+- launchd doesn't pass on your shell's environment. Put settings in
+  `service.env`.
+- To restart it: `launchctl kickstart -k gui/$(id -u)/local.suswa`.
+- `bazel run //:swap` loads a new build into it as usual, but only until the next
+  restart. To keep a build, run `install` again.
 
 ## New versions
 

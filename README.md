@@ -27,7 +27,8 @@ bazel run //:serve_nano  # Mistral 5 Nano, 55 GiB, in ds4; needs an M4 or later 
 ```
 
 Then open http://127.0.0.1:8790. The state is in `~/.local/state/suswa`.
-`bazel run //:swap` loads a new build into the running service.
+`bazel run //:swap` loads a new build into the running service, and
+`local/launchd.sh install` deploys it to start at login.
 
 ## Build and test
 
