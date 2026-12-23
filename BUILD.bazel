@@ -148,6 +148,14 @@ unison_binary(
     main = "suswa.local.e2e.main",
 )
 
+# What stands in for Obsidian's command line program.
+unison_binary(
+    name = "stand_in",
+    testonly = True,
+    codebase = "//codebase:suswa",
+    main = "suswa.local.e2e.standIn",
+)
+
 # Runs the page's checks of the service's answers on real ones.
 ts_project(
     name = "web_wire_js",
@@ -215,12 +223,12 @@ unison_program_test(
     size = "medium",
     args = [
         "knowledge",
-        "$(rootpath :local_e2e)",
+        "$(rootpath :stand_in)",
         "$(rootpath :local_service)",
     ],
     codebase = "//codebase:suswa",
     data = [
-        ":local_e2e",
+        ":stand_in",
         ":local_service",
     ],
     main = "suswa.local.e2e.main",
@@ -234,14 +242,14 @@ unison_program_test(
         size = "medium",
         args = [
             what,
-            "$(rootpath :local_e2e)",
+            "$(rootpath :stand_in)",
             "$(rootpath :local_service)",
             "$(rootpath //codebase:snapshot)",
             "$(rootpath :local_swap)",
         ],
         codebase = "//codebase:suswa",
         data = [
-            ":local_e2e",
+            ":stand_in",
             ":local_service",
             ":local_swap",
             "//codebase:snapshot",

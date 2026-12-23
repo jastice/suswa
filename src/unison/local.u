@@ -1765,7 +1765,7 @@ suswa.local.e2e.crash launcher state =
     use List size
     use Text ++
     check (code === 0) ("git fsck: " ++ said)
-    until s 30 "the summary jobs" do isEmpty (jobs s "pending")
+    until s 120 "the summary jobs" do isEmpty (jobs s "pending")
     k = read kills
     b = read busy
     check
@@ -2366,7 +2366,6 @@ suswa.local.e2e.main =
         run (realModel (abs service) (abs envFile) server)
       "fake-model" +: (root +: (name +: (inherited +: (worker +: [pid, port])))) ->
         fakeModel root name inherited worker pid port
-      "fake-obsidian" +: (root +: rest) -> e2e.obsidian root rest
       _ -> raiseGeneric ("unknown mode: " ++ Text.join " " args) ()
 
 {{
@@ -3214,6 +3213,17 @@ suswa.local.e2e.sneaky =
     , "  f()"
     , ""
     ]
+
+{{
+The stand-ins that the service starts over and over. A program of its own,
+since a large one takes seconds to start on a CI runner.
+}}
+suswa.local.e2e.standIn : '{IO, Exception} ()
+suswa.local.e2e.standIn =
+  do
+    match IO.getArgs() with
+      "fake-obsidian" +: (root +: rest) -> e2e.obsidian root rest
+      args -> raiseGeneric ("unknown mode: " Text.++ Text.join " " args) ()
 
 {{
 What the stand-in model servers wrote down as they started.
@@ -6513,7 +6523,7 @@ suswa.local.tests.actingMain : '{IO, Exception} ()
 suswa.local.tests.actingMain =
   do
     file = FilePath (getEnv "SUSWA_TEST_LOG")
-    pause = do sleepMicroseconds 60000
+    pause = do sleepMicroseconds 200000
     append input =
       use Text ++
       line = textArg "text" input

@@ -340,6 +340,11 @@ def _binary_impl(ctx):
     ctx.actions.write(launcher, """#!/usr/bin/env bash
 set -euo pipefail
 %s
+# Without a locale, Linux can't name a file outside ASCII. Bazel's tests and
+# services often have none.
+if [[ -z "${LC_ALL:-}${LC_CTYPE:-}${LANG:-}" ]]; then
+  export LC_CTYPE=C.UTF-8
+fi
 # So that the program can compile code for its own runtime.
 export UNISON_UCM="$(rlocation %s)"
 exec "${UNISON_UCM}" run.compiled "$(rlocation %s)" "$@"
