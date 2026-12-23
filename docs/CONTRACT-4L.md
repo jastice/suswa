@@ -264,7 +264,7 @@ tools; documents are named `vault:folder/Note.md`:
 | Request | Answer |
 |---|---|
 | `GET /health` | `{"ok":true}` |
-| `GET /`, `/app.css`, `/app.js`, `/render.js` | the page; no other file is served |
+| `GET /`, `/app.css`, `/app.js`, `/render.js`, `/favicon.svg` | the page; no other file is served |
 | any of these paths after `/v/<id>` | the same, from that version (see New versions) |
 | `GET /chats/<number>` | `{turns, waiting, working, turn, problem}`, the last 50 turns. `turn` is null or `{elapsed, attempts, size, reasoning, text}`: milliseconds since it opened, starts, how many of `waiting` are in it, and what the model has written so far |
 | `GET /chats/<number>/after/<turnId>` | the same, with only turns newer than that one |

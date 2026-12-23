@@ -1,5 +1,7 @@
 # suswa
 
+<img src="docs/logo.svg" alt="The suswa logo: Mount Suswa's two calderas from above" width="300">
+
 An agent with a memory that doesn't forget, written in
 [Unison](https://www.unison-lang.org/). Conversations are kept as a
 content-addressed tree of summaries stored as git objects, so the agent sees

@@ -12167,6 +12167,7 @@ suswa.local.api.pageFiles =
   , (["app.css"], "app.css", "text/css; charset=utf-8")
   , (["app.js"], "app.js", "text/javascript; charset=utf-8")
   , (["render.js"], "render.js", "text/javascript; charset=utf-8")
+  , (["favicon.svg"], "favicon.svg", "image/svg+xml; charset=utf-8")
   ]
 
 {{
@@ -12198,7 +12199,8 @@ suswa.local.api.readPage dir =
 Answer a request.
 
 * `GET /health`
-* `GET /`, `/app.css`, `/app.js`, `/render.js`: the page (`api.pageFiles`).
+* `GET /`, `/app.css`, `/app.js`, `/render.js`, `/favicon.svg`: the page
+  (`api.pageFiles`).
 * `GET /chats/<number>`: `api.chatJson`, with the last 50 turns.
   `GET /chats/<number>/after/<turn ID>` has only turns newer than that one.
 * `GET /chats/<number>/prompts/<turn ID>`: what the model was given to answer

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 228 64" role="img" aria-label="suswa">
+<!-- Mount Suswa from above: the outer caldera's rim, open where the lava ran out, and the inner
+     crater, whose ring trench surrounds an island of rock. The small pit is on its south-west edge. -->
+<path fill="#d9921f" d="M56.9 17.1A29 29 0 1 0 46.5 57.1A25.4 25.4 0 1 1 56.9 17.1Z"/>
+<path fill="#23896f" d="M53 33A15 15 0 1 1 23 33A15 15 0 1 1 53 33ZM32.6 44.6A4.4 4.4 0 1 1 23.8 44.6A4.4 4.4 0 1 1 32.6 44.6ZM37.7 44.4A11.8 11.8 0 1 0 28.8 26.1A10.4 10.4 0 1 1 37.7 44.4Z"/>
+<path fill="none" stroke="#23896f" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" d="M89 23.6C87.4 20.6 84.6 19 81.6 19C77.6 19 74.8 21.4 74.8 25C74.8 33.4 89.6 30 89.6 38.6C89.6 42.4 86.4 45 82 45C78.4 45 75.4 43.2 74 40M101 19V35A9.5 10 0 0 0 120 35V19M146 23.6C144.4 20.6 141.6 19 138.6 19C134.6 19 131.8 21.4 131.8 25C131.8 33.4 146.6 30 146.6 38.6C146.6 42.4 143.4 45 139 45C135.4 45 132.4 43.2 131 40M157 19L165 45L173 21L181 45L189 19M222 19V45M222 32A11 13 0 1 0 200 32A11 13 0 1 0 222 32"/>
+</svg>

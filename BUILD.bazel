@@ -104,6 +104,7 @@ filegroup(
     srcs = [
         "web/app.css",
         "web/app.js",
+        "web/favicon.svg",
         "web/index.html",
         "web/render.js",
     ],

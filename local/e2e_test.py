@@ -298,11 +298,12 @@ def web(launcher, state, web_dir):
 
     try:
         s.start()
-        for path, name in [("/", "index.html"), ("/app.js", "app.js"), ("/app.css", "app.css"), ("/render.js", "render.js")]:
+        for path, name in [("/", "index.html"), ("/app.js", "app.js"), ("/app.css", "app.css"), ("/render.js", "render.js"),
+                           ("/favicon.svg", "favicon.svg")]:
             code, h, body = get(path)
             if path == "/":
                 body, links = re.subn(r'"v/[0-9a-f]{12}/', '"', body)
-                check(links == 3, "the page names %d files by version" % links)
+                check(links == 4, "the page names %d files by version" % links)
             check(code == 200 and body == open(os.path.join(web_dir, name), encoding="utf-8").read(), "%s is not %s" % (path, name))
             check("default-src 'none'" in h["content-security-policy"] and h["x-content-type-options"] == "nosniff", "headers of " + path)
         for path in ["/index.html", "/render_test.js", "/..%2Fapp.js", "/../BUILD.bazel", "/web/app.js"]:

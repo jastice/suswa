@@ -1,13 +1,13 @@
 :root {
   color-scheme: light dark;
   --page: #f4f6f5; --ink: #1b2220; --soft: #5a6662; --line: #d5dcd9; --mine: #dfe8e4;
-  --source: #ffffff; --accent: #0d6b57; --on-accent: #ffffff; --bad: #a3321f; --code: #e8edeb;
+  --source: #ffffff; --accent: #0d6b57; --on-accent: #ffffff; --bad: #a3321f; --code: #e8edeb; --rim: #d08a1e;
   --col: min(720px, 100vw - 32px); --side: calc((100vw - var(--col)) / 2);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --page: #141817; --ink: #e3e9e6; --soft: #97a49f; --line: #303836; --mine: #25322e;
-    --source: #1b211f; --accent: #63c7ab; --on-accent: #0b1a16; --bad: #f0907d; --code: #232a28;
+    --source: #1b211f; --accent: #63c7ab; --on-accent: #0b1a16; --bad: #f0907d; --code: #232a28; --rim: #e3a336;
   }
 }
 * { box-sizing: border-box; }
@@ -25,7 +25,9 @@ header {
   display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
   padding: calc(10px + env(safe-area-inset-top)) var(--side) 10px; border-bottom: 1px solid var(--line);
 }
-header h1 { margin: 0; font-size: 15px; font-weight: 600; }
+header h1 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 15px; font-weight: 600; }
+header .rim { fill: var(--rim); }
+header .crater { fill: var(--accent); }
 #link { margin: 0; font-size: 13px; color: var(--bad); }
 
 /* A fixed column, so that a scroll bar doesn't shift it against the message box. */
