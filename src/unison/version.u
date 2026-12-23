@@ -1,0 +1,8 @@
+suswa.version.doc : Doc
+suswa.version.doc = {{ Version of the suswa library. }}
+
+test> suswa.version.tests.nonEmpty = 
+  test.verify do ensure (Boolean.not (Text.isEmpty suswa.version))
+
+---- Anything below this line is ignored by Unison.
+

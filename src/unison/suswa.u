@@ -1,0 +1,4 @@
+{{ Version of the suswa library. }}
+suswa.version : Text
+suswa.version = "0.0.0"
+

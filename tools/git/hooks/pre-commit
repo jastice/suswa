@@ -3,7 +3,9 @@
 #
 # 1. Folds the SQLite write-ahead log into unison.sqlite3, so a commit made while
 #    UCM or the MCP server is open still contains its latest writes.
-# 2. If the codebase or a src/*.u export is staged, checks the exports are fresh.
+# 2. If the codebase is staged, regenerates the .u exports under src/ and stages
+#    them. Edits made by hand to an export are overwritten.
+# 3. If the codebase or an export is staged, checks the exports are fresh.
 #
 # Skip with `git commit --no-verify`.
 set -euo pipefail
@@ -29,12 +31,22 @@ if ! git diff --quiet -- "${DB}"; then
   echo "pre-commit: note: ${DB} has unstaged changes; they are not part of this commit." >&2
 fi
 
-if staged | grep -qE "^(${DB}|src/.*\.u)$"; then
+# Deletions count too: removing an exported file makes the export stale.
+changed="$(git diff --cached --name-only)"
+if grep -qE "^(${DB}|src/.*\.u)$" <<< "${changed}"; then
   if ! git diff --quiet -- "${DB}" src; then
-    echo "pre-commit: stage or stash unstaged codebase/export changes first; the check runs on the working tree." >&2
+    echo "pre-commit: stage or stash unstaged codebase/export changes first; exports come from the working tree." >&2
     exit 1
   fi
-  echo "pre-commit: checking src/*.u exports against the codebase..." >&2
+  if grep -qx "${DB}" <<< "${changed}"; then
+    echo "pre-commit: updating the .u exports from the codebase..." >&2
+    updates="$(bazel query --noshow_progress 'kind("_unison_export_update", //...)' 2> /dev/null)"
+    for target in ${updates}; do
+      bazel run --noshow_progress --ui_event_filters=-info "${target}" >&2
+    done
+    git add -A -- src
+  fi
+  echo "pre-commit: checking the .u exports against the codebase..." >&2
   tests="$(bazel query --noshow_progress 'kind("_unison_export_test", //...)' 2> /dev/null)"
   # shellcheck disable=SC2086
   if ! bazel test --noshow_progress --ui_event_filters=-info ${tests} >&2; then

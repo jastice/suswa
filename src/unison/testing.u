@@ -1,0 +1,1145 @@
+{{
+A process that a test started. It and everything it starts are in a process
+group of their own, which is killed when `input` is closed, also if the test
+dies.
+}}
+type suswa.testing.Proc
+  = { input : Handle, process : Process }
+
+{{
+An HTTP request as a test server reads it. Header names are in lower case.
+}}
+type suswa.testing.Req
+  = { method : Text,
+      path : Text,
+      query : Text,
+      headers : [(Text, Text)],
+      body : Bytes }
+
+{{
+An HTTP response as the test client reads it. Header names are in lower case.
+}}
+type suswa.testing.Resp
+  = { status : Nat, headers : [(Text, Text)], body : Bytes }
+
+{{
+An answer of the fake Worker: status, content type and body.
+}}
+type suswa.testing.worker.Answer
+  = Answer Nat Text Bytes
+
+{{
+One chat of the fake Worker. A turn is its ID and the messages in it.
+}}
+type suswa.testing.worker.Chat
+  = { inbox : [Json],
+      turn : Optional (Text, [Json]),
+      view : Text,
+      head : Optional Text }
+
+{{
+Everything the fake Worker holds. Chats are keyed by the digits of their ID.
+`log` has `METHOD path` for every request outside `/_test/`, the newest last.
+}}
+type suswa.testing.worker.State
+  = { token : Text,
+      models : [Text],
+      objects : Map Text Bytes,
+      refs : Map Text Text,
+      jobs : Map Text Text,
+      chats : Map Text Chat,
+      replies : [Json],
+      log : [Text],
+      nextTurn : Nat,
+      failed : Set Text,
+      refusals : Nat }
+
+suswa.remote.cat : [Bytes] -> Bytes
+suswa.remote.cat bss =
+  use Bytes ++
+  Bytes.flatten (List.foldLeft (++) Bytes.empty bss)
+
+{{
+Asks `probe` every 50 ms until it has a value, for at most `seconds`. A probe
+that raises has none yet. Fails with `what` and the text of `context`.
+}}
+suswa.testing.await :
+  Nat
+  -> Text
+  -> '{IO, Exception} Text
+  -> '{IO, Exception} Optional a
+  ->{IO, Exception} a
+suswa.testing.await seconds what context probe =
+  use Nat * + >
+  use Text ++
+  use testing now
+  end = now() + seconds * 1000
+  go _ =
+    match catch probe with
+      Right (Some v) -> v
+      _ ->
+        if now() > end then
+          raiseGeneric
+            ("FAIL: waited "
+              ++ Nat.toText seconds
+              ++ "s for "
+              ++ what
+              ++ "\n"
+              ++ context())
+            ()
+        else
+          concurrent.sleep (milliseconds +50)
+          go()
+  go()
+
+{{
+Runs a command to its end with these variables added to the environment.
+Returns its exit code and what it printed, both streams together.
+}}
+suswa.testing.capture : [(Text, Text)] -> [Text] ->{IO, Exception} (Nat, Text)
+suswa.testing.capture env command =
+  use Handle close
+  args =
+    ["-c", "exec \"$@\" 2>&1 </dev/null", "capture", "/usr/bin/env"]
+      List.++ List.map (v -> Tuple.at1 v Text.++ "=" Text.++ Tuple.at2 v) env
+      List.++ command
+  (input, out, err, p) = Process.start "/bin/bash" args
+  close input
+  close err
+  said = getAllBytes out
+  code = Process.wait p
+  close out
+  (code, fromUtf8.impl said |> Either.fold (_ -> "(not UTF-8)") (x -> x))
+
+{{
+Stops a test with a message unless `ok` holds.
+}}
+suswa.testing.check : Boolean -> Text ->{Exception} ()
+suswa.testing.check ok what =
+  use Text ++
+  if ok then () else raiseGeneric ("FAIL: " ++ what) ()
+
+{{
+A port on 127.0.0.1 that was free a moment ago.
+}}
+suswa.testing.freePort : '{IO, Exception} Nat
+suswa.testing.freePort =
+  do
+    (BoundServerSocket sock) =
+      Socket.server (Some (HostName "127.0.0.1")) (Port "0")
+    p = portNumber sock
+    Socket.close sock
+    p
+
+{{
+The value of a header, by its lower-case name.
+}}
+suswa.testing.header : Text -> [(Text, Text)] -> Optional Text
+suswa.testing.header name hs =
+  Optional.map Tuple.at2 (List.find (h -> Tuple.at1 h === name) hs)
+
+{{
+Sends one request to a port of 127.0.0.1 and reads the response. A `Host`
+header in `headers` replaces the default one. Raises if the connection ends
+before the response does.
+}}
+suswa.testing.http :
+  Nat -> Text -> Text -> [(Text, Text)] -> Bytes ->{IO, Exception} Resp
+suswa.testing.http port method path headers body =
+  use Bytes size
+  use List map
+  use Nat toText
+  use Tuple at1
+  given = map (h -> Text.toLowercase (at1 h)) headers
+  host =
+    if List.contains "host" given then []
+    else [("Host", "127.0.0.1:" Text.++ toText port)]
+  length =
+    if method === "GET" then [] else [("Content-Length", toText (size body))]
+  all = host List.++ headers List.++ length List.++ [("Connection", "close")]
+  head =
+    method
+      Text.++ " "
+      Text.++ path
+      Text.++ " HTTP/1.1\r\n"
+      Text.++ Text.join
+                ""
+                (map
+                  (h -> at1 h Text.++ ": " Text.++ Tuple.at2 h Text.++ "\r\n")
+                  all)
+      Text.++ "\r\n"
+  sock = Socket.client (HostName "127.0.0.1") (Port (toText port))
+  exchange _ =
+    use Nat < fromText
+    use Optional flatMap
+    use Socket send
+    send sock (Text.toUtf8 head)
+    _ = catchAll do send sock body
+    match internal.head sock Bytes.empty with
+      None -> raiseGeneric "the connection ended before a response" ()
+      Some (h, rest) ->
+        lines = splitOnText "\r\n" h
+        status =
+          List.head lines
+            |> flatMap (l -> List.at 1 (Text.split ?\s l))
+            |> flatMap fromText
+            |> Optional.getOrElse 0
+        hs = internal.headers (List.drop 1 lines)
+        content =
+          match testing.header "content-length" hs |> flatMap fromText with
+            Some n ->
+              b = exactly sock n [rest] (size rest)
+              if size b < n then raiseGeneric "the response was cut off" ()
+              else b
+            None -> toEnd sock [rest]
+        Resp status hs content
+  result = catchAll exchange
+  _ = catchAll do Socket.close sock
+  match result with
+    Right r -> r
+    Left e  -> Exception.raise e
+
+suswa.testing.internal.concat.doc : Doc
+suswa.testing.internal.concat.doc = {{ The chunks as one. }}
+
+{{
+Reads until there are `n` bytes, or the connection ends.
+}}
+suswa.testing.internal.exactly :
+  Socket -> Nat -> [Bytes] -> Nat ->{IO, Exception} Bytes
+suswa.testing.internal.exactly sock n chunks have =
+  use Bytes size
+  use List :+
+  use Nat + >=
+  use internal concat
+  if have >= n then concat chunks
+  else
+    more = receiveAtMost sock 1048576
+    if size more === 0 then concat chunks
+    else
+      suswa.testing.internal.exactly sock n (chunks :+ more) (have + size more)
+
+{{
+Reads from a socket until the blank line that ends the head. Returns the head
+and what was read of the body, or nothing if the connection ended first.
+}}
+suswa.testing.internal.head :
+  Socket -> Bytes ->{IO, Exception} Optional (Text, Bytes)
+suswa.testing.internal.head sock acc =
+  match Bytes.indexOf (Text.toUtf8 "\r\n\r\n") acc with
+    Some i -> Some (fromUtf8 (Bytes.take i acc), Bytes.drop (i Nat.+ 4) acc)
+    None ->
+      use Bytes ++
+      more = receiveAtMost sock 65536
+      if Bytes.size more === 0 then None
+      else suswa.testing.internal.head sock (acc ++ more)
+
+{{
+The header lines of a head, with lower-case names.
+}}
+suswa.testing.internal.headers : [Text] -> [(Text, Text)]
+suswa.testing.internal.headers =
+  use Nat +
+  List.filterMap
+    (l ->
+      (match Text.indexOf ":" l with
+        Some i ->
+          Some (Text.toLowercase (Text.take i l), trim (Text.drop (i + 1) l))
+        None -> None))
+
+{{
+Reads one request from a connection, or nothing if it ended first.
+}}
+suswa.testing.internal.request : Socket ->{IO, Exception} Optional Req
+suswa.testing.internal.request sock =
+  match internal.head sock Bytes.empty with
+    None -> None
+    Some (head, rest) ->
+      use Nat +
+      use Optional getOrElse
+      lines = splitOnText "\r\n" head
+      first = getOrElse "" (List.head lines)
+      words = Text.split ?\s first
+      verb = getOrElse "" (List.head words)
+      target = getOrElse "" (List.at 1 words)
+      (path, query) =
+        match Text.indexOf "?" target with
+          Some i -> (Text.take i target, Text.drop (i + 1) target)
+          None   -> (target, "")
+      headers = internal.headers (List.drop 1 lines)
+      length =
+        testing.header "content-length" headers
+          |> Optional.flatMap Nat.fromText
+          |> getOrElse 0
+      body = exactly sock length [rest] (Bytes.size rest)
+      Some (Req verb path query headers body)
+
+{{
+Reads until the connection ends.
+}}
+suswa.testing.internal.toEnd : Socket -> [Bytes] ->{IO, Exception} Bytes
+suswa.testing.internal.toEnd sock chunks =
+  use List :+
+  more = receiveAtMost sock 1048576
+  if Bytes.size more === 0 then internal.concat chunks
+  else suswa.testing.internal.toEnd sock (chunks :+ more)
+
+{{
+The value at a path of field names, or `null`.
+}}
+suswa.testing.json.at : [Text] -> Json -> Json
+suswa.testing.json.at path j =
+  List.foldLeft (acc k -> Optional.getOrElse Null (json.get k acc)) j path
+
+{{
+A JSON value as UTF-8 bytes.
+}}
+suswa.testing.json.bytes : Json -> Bytes
+suswa.testing.json.bytes j = Text.toUtf8 (Json.toText j)
+
+{{
+The value of a field of a JSON object.
+}}
+suswa.testing.json.get : Text -> Json -> Optional Json
+suswa.testing.json.get k = cases
+  Object fields ->
+    Optional.map Tuple.at2 (List.find (f -> Tuple.at1 f === k) fields)
+  _ -> None
+
+{{
+The items of a JSON array, or none.
+}}
+suswa.testing.json.items : Json -> [Json]
+suswa.testing.json.items = cases
+  Array xs -> xs
+  _        -> []
+
+{{
+The number of a JSON number, or 0.
+}}
+suswa.testing.json.num : Json -> Nat
+suswa.testing.json.num = cases
+  Number n -> Optional.getOrElse 0 (Nat.fromText n)
+  _        -> 0
+
+{{
+Parses JSON bytes.
+}}
+suswa.testing.json.parse : Bytes ->{Exception} Json
+suswa.testing.json.parse b = Json.fromText (fromUtf8 b)
+
+{{
+The text of a JSON string, or the empty text.
+}}
+suswa.testing.json.str : Json -> Text
+suswa.testing.json.str = cases
+  Json.Text t -> t
+  _           -> ""
+
+{{
+Unix time in milliseconds, for measuring how long something takes.
+}}
+suswa.testing.now : '{IO, Exception} Nat
+suswa.testing.now =
+  do truncate0 (countMicrosecondsInt Clock.monotonic()) Nat./ 1000
+
+{{
+Kills a started process and everything it started (`SIGKILL`), and waits.
+}}
+suswa.testing.Proc.kill : Proc ->{IO} ()
+suswa.testing.Proc.kill p =
+  _ = catchAll do Handle.close (Proc.input p)
+  _ = Process.wait (Proc.process p)
+  ()
+
+{{
+Whether a started process still runs.
+}}
+suswa.testing.Proc.running : Proc ->{IO} Boolean
+suswa.testing.Proc.running p = isNone (exitCode (Proc.process p))
+
+{{
+The text of a body.
+}}
+suswa.testing.Resp.text : Resp ->{Exception} Text
+suswa.testing.Resp.text r = fromUtf8 (Resp.body r)
+
+{{
+Writes a whole response.
+}}
+suswa.testing.respond :
+  Socket -> Nat -> [(Text, Text)] -> Bytes ->{IO, Exception} ()
+suswa.testing.respond sock status headers body =
+  use Nat toText
+  lines =
+    List.map
+      (h -> Tuple.at1 h Text.++ ": " Text.++ Tuple.at2 h Text.++ "\r\n")
+      (headers
+        List.++ [ ("content-length", toText (Bytes.size body))
+        , ("connection", "close")
+        ])
+  head =
+    "HTTP/1.1 "
+      Text.++ toText status
+      Text.++ " X\r\n"
+      Text.++ Text.join "" lines
+      Text.++ "\r\n"
+  Socket.send sock (Text.toUtf8 head Bytes.++ body)
+
+{{
+Writes a JSON response.
+}}
+suswa.testing.respondJson : Socket -> Nat -> Json ->{IO, Exception} ()
+suswa.testing.respondJson sock status j =
+  testing.respond
+    sock status [("content-type", "application/json")] (json.bytes j)
+
+{{
+Serves HTTP on a free port of 127.0.0.1 and returns the port. Each connection
+carries one request, which `answer` answers by writing to the socket; it is
+closed afterwards. A handler that fails ends its connection and no more.
+}}
+suswa.testing.serve :
+  (Req -> Socket ->{IO, Exception} ()) ->{IO, Exception} Nat
+suswa.testing.serve answer =
+  use concurrent fork_
+  (BoundServerSocket sock) =
+    Socket.server (Some (HostName "127.0.0.1")) (Port "0")
+  port = portNumber sock
+  listening = listen (BoundServerSocket sock)
+  one : Socket ->{IO} ()
+  one conn =
+    _ = catchAll do match internal.request conn with
+      Some req -> answer req conn
+      None     -> ()
+    _ = catchAll do Socket.close conn
+    ()
+  loop : '{IO} ()
+  loop _ = match catchAll do Socket.accept listening with
+    Right conn ->
+      fork_ do one conn
+      loop()
+    Left _     -> ()
+  fork_ loop
+  port
+
+{{
+Starts a command with these variables added to the environment. What it prints
+is appended to the file `log`.
+}}
+suswa.testing.spawn : Text -> [(Text, Text)] -> [Text] ->{IO, Exception} Proc
+suswa.testing.spawn log env command =
+  use Handle close
+  args =
+    ["-c", spawn.script, "spawn", log, "/usr/bin/env"]
+      List.++ List.map (v -> Tuple.at1 v Text.++ "=" Text.++ Tuple.at2 v) env
+      List.++ command
+  (input, out, err, p) = Process.start "/bin/bash" args
+  close out
+  close err
+  Proc input p
+
+{{
+The bash script behind {spawn}: a log file, then the command.
+}}
+suswa.testing.spawn.script : Text
+suswa.testing.spawn.script =
+  Text.join
+    "\n"
+    [ "log=$1; shift"
+    , "exec 2>/dev/null 3<&0"
+    , "set -m"
+    , "\"$@\" </dev/null >>\"$log\" 2>&1 3<&- &"
+    , "child=$!"
+    , "(cat <&3 >/dev/null; kill -KILL -\"$child\") &"
+    , "watch=$!"
+    , "exec 3<&-"
+    , "while :; do wait \"$child\"; code=$?; kill -0 \"$child\" || break; done"
+    , "kill -KILL -\"$watch\""
+    , "exit $code"
+    ]
+
+{{
+The end of a file, at most `n` characters, or nothing if it can't be read.
+}}
+suswa.testing.tail : Nat -> Text ->{IO} Text
+suswa.testing.tail n path =
+  match catchAll do readFile (FilePath path) with
+    Left _ -> ""
+    Right bytes ->
+      use Int -
+      use Nat toInt
+      cut = truncate0 (toInt (Bytes.size bytes) - toInt n)
+      fromUtf8.impl (Bytes.drop cut bytes)
+        |> Either.fold (_ -> "(not UTF-8)") (x -> x)
+
+{{
+{testing.await} for a condition.
+}}
+suswa.testing.until :
+  Nat
+  -> Text
+  -> '{IO, Exception} Text
+  -> '{IO, Exception} Boolean
+  ->{IO, Exception} ()
+suswa.testing.until seconds what context done = 
+  testing.await seconds what context do if done() then Some() else None
+
+{{
+Runs `f` on a new temporary directory and removes it afterwards.
+}}
+suswa.testing.withDir : (Text ->{g, IO, Exception} a) ->{g, IO, Exception} a
+suswa.testing.withDir f =
+  bracket
+    (do FilePath.toText (createTempDirectory (FilePath "suswa-e2e"))) (d -> let
+      _ = catch do removeDirectory (FilePath d)
+      ()) f
+
+{{
+A chat, empty if it is new.
+}}
+suswa.testing.worker.chat : Text -> worker.State -> Chat
+suswa.testing.worker.chat cid s =
+  Map.get cid (State.chats s) |> Optional.getOrElse (Chat [] None "" None)
+
+{{
+The `/chat` routes.
+}}
+suswa.testing.worker.chats :
+  Req -> worker.State ->{Exception} (worker.State, Answer)
+suswa.testing.worker.chats r s =
+  use Chat turn
+  use Int fromText
+  use worker chat error json
+  parts = Text.split ?/ (Req.path r)
+  verb = Req.method r
+  close cid tid req =
+    use Boolean not
+    use Json Text boolean object text
+    use List :+ map
+    use Nat - >
+    use State replies
+    use json get
+    reply = match get "reply" req with
+      Some (Text t) -> Some (Some t)
+      Some Null     -> Some None
+      None          -> Some None
+      _             -> None
+    view = match get "view" req with
+      Some (Text v) -> Some v
+      _             -> None
+    head = str (json.at ["head"] req)
+    match (reply, view) with
+      (Some said, Some v) ->
+        if not (worker.isId head) then (s, error 400 "bad head")
+        else
+          c = chat cid s
+          match turn c with
+            Some (open, messages)| open === tid  ->
+              if isSome said
+                && refusals s > 0 then
+                ( refusals.set (refusals s - 1) s
+                , json
+                    502
+                    (object
+                      [ ("closed", boolean false)
+                      , ("error", text "telegram refused the reply")
+                      ])
+                )
+              else
+                sent =
+                  match said with
+                    None -> replies s
+                    Some t ->
+                      replies s
+                        :+ object
+                          [ ("chat", Number cid)
+                          , ("turnId", text tid)
+                          , ("text", text t)
+                          , ("parts", Json.array (map text (worker.parts t)))
+                          ]
+                taken = map (get "updateId") messages
+                left =
+                  List.filter
+                    (m -> not (List.contains (get "updateId" m) taken))
+                    (Chat.inbox c)
+                closed = Chat left None v (Some head)
+                (s2, next) = worker.openTurn cid closed (replies.set sent s)
+                ( s2
+                , json
+                    200
+                    (object
+                      [ ("closed", boolean true)
+                      , ("nextTurn", boolean (isSome next))
+                      ])
+                )
+            _ -> (s, json 200 (object [("closed", boolean false)]))
+      _ -> (s, error 400 "bad close body")
+  match parts with
+    ["", "chat", cid, "turn"]| verb === "GET" && isSome (fromText cid)  ->
+      match turn (chat cid s) with
+        Some t -> (s, json 200 (worker.turnJson t))
+        None   -> (s, error 404 "no open turn")
+    ["", "chat", cid, "turns", tid, "close"]| verb === "POST"
+      && isSome (fromText cid)  ->
+      match catch do json.parse (Req.body r) with
+        Right (Object fields) -> close cid (unquote tid) (Object fields)
+        _                     -> (s, error 400 "bad json")
+    _ -> (s, error 404 "no such route")
+
+{{
+An error answer.
+}}
+suswa.testing.worker.error : Nat -> Text -> Answer
+suswa.testing.worker.error status why =
+  worker.json status (Json.object [("error", Json.text why)])
+
+{{
+Framed records, or why the framing is bad.
+}}
+suswa.testing.worker.frames : Bytes -> [Bytes] -> Either Text [Bytes]
+suswa.testing.worker.frames data acc =
+  use Bytes size
+  use List :+
+  use Nat >
+  if size data === 0 then Right acc
+  else
+    match decodeNat32be data with
+      None -> Left "truncated length prefix"
+      Some (n, rest) ->
+        if n === 4294967295 then Left "absent record in an upload"
+        else
+          if n > size rest then Left "record longer than the body"
+          else
+            suswa.testing.worker.frames
+              (Bytes.drop n rest) (acc :+ Bytes.take n rest)
+
+{{
+The hex digest of bytes.
+}}
+suswa.testing.worker.hex : HashAlgorithm -> Bytes -> Text
+suswa.testing.worker.hex algorithm b =
+  fromUtf8.impl (Bytes.toBase16 (hashBytes algorithm b))
+    |> Either.fold (_ -> "") (x -> x)
+
+{{
+A new fake Worker that expects `token`.
+}}
+suswa.testing.worker.initial : Text -> worker.State
+suswa.testing.worker.initial token =
+  worker.State.State
+    token
+    ["@cf/meta/llama-3.1-8b-instruct"]
+    Map.empty
+    Map.empty
+    Map.empty
+    Map.empty
+    []
+    []
+    1
+    Set.empty
+    0
+
+{{
+Whether a text is a 40-character object ID.
+}}
+suswa.testing.worker.isId : Text -> Boolean
+suswa.testing.worker.isId t =
+  Text.size t === 40
+    && List.all
+      (c -> Text.contains (Char.toText c) "0123456789abcdef") (toCharList t)
+
+{{
+The `/jobs` routes. A job is done as soon as it is posted.
+}}
+suswa.testing.worker.jobs : Req -> worker.State -> (worker.State, Answer)
+suswa.testing.worker.jobs r s =
+  use Boolean not
+  use Json Text object
+  use Nat + <=
+  use State failed
+  use Text ++
+  use json at
+  use worker error json
+  field k j = match json.get k j with
+    Some (Text t) -> Some t
+    _             -> None
+  bad j =
+    match ( field "key" j
+    , field "compactor" j
+    , field "model" j
+    , field "system" j
+    , field "prompt" j
+    ) with
+      (Some key, Some compactor, Some model, Some system, Some prompt) ->
+        nul = "\NUL"
+        want =
+          worker.hex
+            Sha2_256 (Text.toUtf8 (Text.join nul [compactor, system, prompt]))
+        if key !== want then Some ("bad key for job " ++ key)
+        else
+          if not (List.contains model (models s)) then
+            Some ("model not allowed: " ++ model)
+          else None
+      _ -> Some "bad job"
+  post list =
+    match findMap bad list with
+      Some why -> (s, error 400 why)
+      None ->
+        add acc j =
+          (st, n) = acc
+          key = str (at ["key"] j)
+          prompt = str (at ["prompt"] j)
+          jobs = State.jobs st
+          if not (Map.contains key jobs)
+            || Set.contains key (failed st) then
+            st2 =
+              failed.set
+                (Set.delete key (failed st))
+                (State.jobs.set
+                  (Map.insert key ("summary:" ++ Text.take 40 prompt) jobs) st)
+            (st2, n + 1)
+          else (st, n)
+        (s2, queued) = List.foldLeft add (s, 0) list
+        (s2, json 202 (object [("queued", Json.nat queued)]))
+  statuses keys =
+    one k =
+      use Json text
+      use List +:
+      key = str k
+      rest =
+        if Set.contains key (failed s) then
+          [("status", text "failed"), ("error", text "model error (test)")]
+        else
+          match Map.get key (State.jobs s) with
+            Some t -> [("status", text "done"), ("text", text t)]
+            None   -> [("status", text "unknown")]
+      object (("key", k) +: rest)
+    (s, json 200 (object [("results", Json.array (List.map one keys))]))
+  isText = cases
+    Text _ -> true
+    _      -> false
+  if Req.method r !== "POST" then (s, error 405 "method not allowed")
+  else
+    match catch do json.parse (Req.body r) with
+      Right (Object fields) ->
+        use json get
+        req = Object fields
+        path = Req.path r
+        if path === "/jobs" then
+          match get "jobs" req with
+            Some (Array list) -> post list
+            _                 -> (s, error 400 "jobs must be a list")
+        else
+          if path === "/jobs/status" then
+            match get "keys" req with
+              Some (Array keys)| List.size keys <= 1000
+                && List.all isText keys  ->
+                statuses keys
+              _ -> (s, error 400 "keys must be at most 1000 strings")
+          else (s, error 404 "no such route")
+      _ -> (s, error 400 "bad json")
+
+{{
+A JSON answer.
+}}
+suswa.testing.worker.json : Nat -> Json -> Answer
+suswa.testing.worker.json status j =
+  Answer status "application/json" (json.bytes j)
+
+{{
+The `/mem` routes.
+}}
+suswa.testing.worker.mem :
+  Req -> worker.State ->{Exception} (worker.State, Answer)
+suswa.testing.worker.mem r s =
+  use Boolean not
+  use Json Text text
+  use List foldLeft map
+  use Map insert
+  use State objects objects.set refs
+  use Tuple at1 at2
+  use json at
+  use worker error hex isId json raw
+  path = Req.path r
+  verb = Req.method r
+  query = Req.query r
+  body = Req.body r
+  object _ =
+    oid = unquote (Text.drop 12 path)
+    if not (isId oid) then (s, error 400 "bad object id")
+    else
+      if verb === "GET" then
+        match Map.get oid (objects s) with
+          Some data -> (s, raw data)
+          None      -> (s, error 404 "not found")
+      else
+        if verb === "PUT" then
+          if hex Sha1 body !== oid then (s, error 400 "sha1 mismatch")
+          else
+            ( objects.set (insert oid body (objects s)) s
+            , json 200 (Json.object [("id", text oid)])
+            )
+        else (s, error 405 "method not allowed")
+  upload _ =
+    match worker.frames body [] with
+      Left why -> (s, error 400 ("bad framing: " Text.++ why))
+      Right records ->
+        ids = map (hex Sha1) records
+        stored =
+          foldLeft
+            (m p -> insert (at1 p) (at2 p) m)
+            (objects s)
+            (List.zip ids records)
+        ( objects.set stored s
+        , json 200 (Json.object [("ids", Json.array (map text ids))])
+        )
+  fetch req =
+    use Bytes ++
+    use Nat <=
+    ids = json.items (at ["ids"] req)
+    good = cases
+      Text i -> isId i
+      _      -> false
+    listed = cases
+      Some (Array _) -> true
+      _              -> false
+    if not
+      (listed (json.get "ids" req) && List.size ids <= 256
+        && List.all good ids) then
+      (s, error 400 "ids must be at most 256 object ids")
+    else
+      frame i = match Map.get (str i) (objects s) with
+        None   -> encodeNat32be 4294967295
+        Some d -> encodeNat32be (Bytes.size d) ++ d
+      out = foldLeft (acc i -> acc ++ frame i) Bytes.empty ids
+      (s, raw out)
+  cas req =
+    use Json boolean
+    name = json.get "name" req
+    expected = json.get "expected" req
+    new = str (at ["new"] req)
+    given = match expected with
+      Some (Text e) -> Some e
+      _             -> None
+    expectedOk = match expected with
+      None          -> true
+      Some Null     -> true
+      Some (Text e) -> isId e
+      _             -> false
+    match name with
+      Some (Text n)| validRef n  ->
+        if not expectedOk then (s, error 400 "bad expected")
+        else
+          if not (isId new) then (s, error 400 "bad new")
+          else
+            if not (Map.contains new (objects s)) then
+              ( s
+              , json
+                  422
+                  (Json.object [("ok", boolean false), ("missing", text new)])
+              )
+            else
+              current = Map.get n (refs s)
+              if current !== given then
+                shown = match current with
+                  Some c -> text c
+                  None   -> Json.null
+                ( s
+                , json
+                    409
+                    (Json.object [("ok", boolean false), ("current", shown)])
+                )
+              else (State.refs.set (insert n new (refs s)) s, worker.ok)
+      _ -> (s, error 400 "bad ref name")
+  withJson f = match catch do json.parse body with
+    Right (Object fields) -> f (Object fields)
+    Right _               -> (s, error 400 "expected a json object")
+    Left _                -> (s, error 400 "bad json")
+  if startsWith "/mem/object/" path then object()
+  else
+    if path === "/mem/objects"
+      && verb === "POST" then upload()
+    else
+      if path === "/mem/objects/get"
+        && verb === "POST" then withJson fetch
+      else
+        if path === "/mem/ref"
+          && verb === "GET" then
+          name = param "name" query
+          if not (validRef name) then (s, error 400 "bad ref name")
+          else
+            match Map.get name (refs s) with
+              Some v -> (s, json 200 (Json.object [("id", text v)]))
+              None   -> (s, error 404 "not found")
+        else
+          if path === "/mem/cas"
+            && verb === "POST" then withJson cas
+          else
+            if path === "/mem/refs"
+              && verb === "GET" then
+              prefix = param "prefix" query
+              found =
+                Map.toList (refs s)
+                  |> List.filter (p -> startsWith prefix (at1 p))
+                  |> map (p -> (at1 p, text (at2 p)))
+              (s, json 200 (Json.object [("refs", Json.object found)]))
+            else (s, error 404 "no such route")
+
+{{
+`{"ok": true}`.
+}}
+suswa.testing.worker.ok : Answer
+suswa.testing.worker.ok =
+  worker.json 200 (Json.object [("ok", Json.boolean true)])
+
+{{
+Opens a turn with the whole inbox, if none is open and there is a message.
+}}
+suswa.testing.worker.openTurn :
+  Text -> Chat -> worker.State -> (worker.State, Optional Text)
+suswa.testing.worker.openTurn cid c s =
+  use Chat inbox
+  use Map insert
+  use Nat +
+  use State chats chats.set
+  use Text ++
+  if isNone (Chat.turn c) && Boolean.not (List.isEmpty (inbox c)) then
+    tid = "turn-" ++ Nat.toText (nextTurn s)
+    c2 = turn.set (Some (tid, inbox c)) c
+    s2 = chats.set (insert cid c2 (chats s)) (nextTurn.set (nextTurn s + 1) s)
+    (s2, Some tid)
+  else (chats.set (insert cid c (chats s)) s, None)
+
+{{
+The value of a query parameter, or the empty text.
+}}
+suswa.testing.worker.param : Text -> Text ->{Exception} Text
+suswa.testing.worker.param name query =
+  use Nat +
+  Text.split ?& query |> findMap
+    (p -> (match Text.indexOf "=" p with
+      Some i | Text.take i p === name -> Some (unquote (Text.drop (i + 1) p))
+      _      -> None)) |> Optional.getOrElse ""
+
+{{
+The pieces of at most 4096 characters that Telegram would get.
+}}
+suswa.testing.worker.parts : Text -> [Text]
+suswa.testing.worker.parts t =
+  use List +:
+  use Nat <=
+  if Text.size t <= 4096 then [t]
+  else Text.take 4096 t +: suswa.testing.worker.parts (Text.drop 4096 t)
+
+{{
+An answer of bytes.
+}}
+suswa.testing.worker.raw : Bytes -> Answer
+suswa.testing.worker.raw = Answer 200 "application/octet-stream"
+
+{{
+Starts the fake Worker on a free port of 127.0.0.1 and returns the port. It
+runs until the program ends.
+}}
+suswa.testing.worker.start : Text ->{IO, Exception} Nat
+suswa.testing.worker.start token =
+  state = MVar.new (initial token)
+  testing.serve
+    (req conn -> let
+      s = MVar.take state
+      (s2, Answer status kind body) = worker.step req s
+      MVar.put state s2
+      testing.respond conn status [("content-type", kind)] body)
+
+{{
+One request to the fake Worker: the state afterwards and the answer. It serves
+`/health`, `/mem`, `/chat` and `/jobs` as CONTRACT-4G describes (bearer auth,
+SHA-1 checks, framing, 409 and 422 on compare-and-set, 413 over 1 MB), and
+routes under `/_test/` for tests: `count`, `requests`, `reset`, `turn`,
+`telegram_failures`, `fail_jobs`, `replies` and `chat/<id>`.
+}}
+suswa.testing.worker.step :
+  Req -> worker.State ->{Exception} (worker.State, Answer)
+suswa.testing.worker.step r s =
+  use List :+
+  use Nat >
+  use Text ++
+  use worker error
+  path = Req.path r
+  if startsWith "/_test/" path then testRoute r s
+  else
+    seen = log.set (State.log s :+ (Req.method r ++ " " ++ path)) s
+    given = testing.header "authorization" (Req.headers r)
+    if Bytes.size (Req.body r) > 1048576 then
+      (seen, error 413 "body too large")
+    else
+      if path === "/health" then (seen, worker.ok)
+      else
+        if path === "/telegram" then (seen, error 404 "not faked")
+        else
+          if given !== Some ("Bearer " ++ State.token s) then
+            (seen, error 401 "unauthorized")
+          else
+            if startsWith "/mem/" path then mem r seen
+            else
+              if startsWith "/chat/" path then worker.chats r seen
+              else
+                if startsWith "/jobs" path then worker.jobs r seen
+                else (seen, error 404 "no such route")
+
+{{
+The `/_test/` routes, which need no token.
+}}
+suswa.testing.worker.testRoute :
+  Req -> worker.State ->{Exception} (worker.State, Answer)
+suswa.testing.worker.testRoute r s =
+  use Chat inbox
+  use Json array null object text
+  use List ++ filter map
+  use State log
+  use json get
+  use worker chat error json ok
+  path = Req.path r
+  verb = Req.method r
+  body = match catch do json.parse (Req.body r) with
+    Right j -> j
+    Left _  -> Null
+  texts j = map str (json.items j)
+  if path === "/_test/count"
+    && verb === "GET" then
+    prefix = param "prefix" (Req.query r)
+    hit line =
+      startsWith
+        prefix (Optional.getOrElse "" (List.at 1 (Text.split ?\s line)))
+    n = List.size (filter hit (log s))
+    (s, json 200 (object [("count", Json.nat n)]))
+  else
+    if path === "/_test/requests"
+      && verb === "GET" then
+      (s, json 200 (object [("requests", array (map text (log s)))]))
+    else
+      if path === "/_test/reset"
+        && verb === "POST" then (log.set [] s, ok)
+      else
+        if path === "/_test/turn"
+          && verb === "POST" then
+          match (get "chat" body, get "messages" body) with
+            (Some (Number cid), Some (Array messages)) ->
+              c = chat cid s
+              updateId = get "updateId"
+              have = map updateId (inbox c)
+              new =
+                filter
+                  (m -> Boolean.not (List.contains (updateId m) have)) messages
+              c2 = Chat.inbox.set (inbox c ++ new) c
+              (s2, opened) = worker.openTurn cid c2 s
+              tid = match opened with
+                Some t -> text t
+                None   -> null
+              ( s2
+              , json
+                  200
+                  (object
+                    [("turnId", tid), ("opened", Json.boolean (isSome opened))])
+              )
+            _ -> (s, error 400 "need chat and messages")
+        else
+          if path === "/_test/telegram_failures"
+            && verb === "POST" then
+            n = num (json.at ["count"] body)
+            (refusals.set n s, ok)
+          else
+            if path === "/_test/fail_jobs"
+              && verb === "POST" then
+              mark st key =
+                jobs = State.jobs st
+                kept =
+                  if Map.contains key jobs then jobs
+                  else Map.insert key "" jobs
+                failed.set
+                  (Set.insert key (State.failed st)) (State.jobs.set kept st)
+              keys = texts (json.at ["keys"] body)
+              (List.foldLeft mark s keys, ok)
+            else
+              if path === "/_test/replies"
+                && verb === "GET" then
+                (s, json 200 (object [("replies", array (State.replies s))]))
+              else
+                if startsWith "/_test/chat/" path
+                  && verb === "GET" then
+                  cid = Text.drop 12 path
+                  if isNone (Int.fromText cid) then
+                    (s, error 400 "bad chat id")
+                  else
+                    c = chat cid s
+                    turn = match Chat.turn c with
+                      Some t -> worker.turnJson t
+                      None   -> null
+                    head = match Chat.head c with
+                      Some h -> text h
+                      None   -> null
+                    ( s
+                    , json
+                        200
+                        (object
+                          [ ("inbox", array (inbox c))
+                          , ("turn", turn)
+                          , ("view", text (Chat.view c))
+                          , ("head", head)
+                          ])
+                    )
+                else (s, error 404 "no such test route")
+
+{{
+A chat as `/_test/chat` shows it.
+}}
+suswa.testing.worker.turnJson : (Text, [Json]) -> Json
+suswa.testing.worker.turnJson = cases
+  (tid, messages) ->
+    Json.object [("turnId", Json.text tid), ("messages", Json.array messages)]
+
+{{
+Percent-decodes a part of a URL, with `+` as a space.
+}}
+suswa.testing.worker.unquote : Text ->{Exception} Text
+suswa.testing.worker.unquote t =
+  use Bytes ++
+  use Char toNat
+  use List +:
+  use Nat * + - <= >=
+  use Text toUtf8
+  digit : Nat -> Optional Nat
+  digit c =
+    if c >= 48 && c <= 57 then Some (c - 48)
+    else
+      if c >= 65 && c <= 70 then Some (c - 55)
+      else if c >= 97 && c <= 102 then Some (c - 87) else None
+  go : [Char] -> Bytes -> Bytes
+  go cs acc = match cs with
+    ?% +: (a +: (b +: rest)) ->
+      match (digit (toNat a), digit (toNat b)) with
+        (Some h, Some l) -> go rest (acc ++ Bytes.fromList [h * 16 + l])
+        _                -> go (a +: (b +: rest)) (acc ++ toUtf8 "%")
+    ?+ +: rest               -> go rest (acc ++ toUtf8 " ")
+    c +: rest                -> go rest (acc ++ toUtf8 (Char.toText c))
+    []                       -> acc
+  match fromUtf8.impl (go (toCharList t) Bytes.empty) with
+    Right s -> s
+    Left _  -> t
+
+{{
+Whether a text is a ref name the Worker takes.
+}}
+suswa.testing.worker.validRef : Text -> Boolean
+suswa.testing.worker.validRef name =
+  use Boolean not
+  use Char toNat
+  use Nat < <=
+  use Text contains
+  Text.size name <= 1000 && startsWith "refs/" name && not (contains ".." name)
+    && not (contains " " name)
+    && not (List.any (c -> toNat c < 32 || toNat c === 127) (toCharList name))
+
+---- Anything below this line is ignored by Unison.
+

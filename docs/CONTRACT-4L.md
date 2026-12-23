@@ -8,15 +8,17 @@ tags: [local, service]
 # Phase 4L contract: the local service
 
 `suswa.local.main` (`//:local_service`) is a chat service on one
-machine: HTTP on `127.0.0.1`, a local model behind the Anthropic Messages API,
-memory in a git repository, and turns and summary jobs in files. The turn
-protocol (`suswa.turn`) and the loop (`suswa.harness.loop`) are the ones of
-Phase 4A. There is no launchd setup yet.
+machine, and the way suswa runs: HTTP on `127.0.0.1`, a local model, memory in a
+git repository, and turns and summary jobs in files. The model is called through
+an OpenAI or Anthropic style API (`SUSWA_MODEL_API`); both model files here use
+the OpenAI one. The turn protocol (`suswa.turn`) and the loop
+(`suswa.harness.loop`) are shared with the [hosted harness](CONTRACT-4A.md).
+There is no launchd setup yet.
 
-`bazel run //:serve` is all it takes: it downloads the pinned model
-if needed and starts the service with the web page, the settings in
-`local/model.env` and the state in `~/.local/state/suswa`. Environment variables
-win over these.
+`bazel run //:serve` is all it takes, with `muse-inference` installed: it
+downloads the pinned model if needed and starts the service with the web page,
+the settings in `local/model.env` and the state in `~/.local/state/suswa`.
+Environment variables win over these.
 
 Settings of this machine go in `service.env` in the state directory, one
 `SUSWA_NAME=value` per line. They win over `local/model.env`. For Tailscale:

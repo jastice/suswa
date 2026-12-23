@@ -1,0 +1,2164 @@
+{{
+A local object cache over the Worker, in a directory:
+
+* `objects/<aa>/<rest of the hex id>` holds an object's
+  `"<type> <size>\0<content>"` bytes. Objects are immutable, so a file that
+  hashes to its name is always valid. It is written to a temporary file under
+  `tmp/` and renamed, so a reader never sees half an object.
+* `pending/<hex id>` is an empty marker for each object written by `put` that
+  the Worker may not have yet. `Cache.flush` uploads these in framed batches
+  and removes the markers. Because they live on disk, objects `put` by a
+  process that died before its `casRef` are uploaded by the next `casRef`
+  through any cache on the same directory.
+
+Open one with `Cache.open`; run computations through it with `runCached`.
+}}
+type suswa.remote.Cache
+  = { config : remote.Config, dir : Text }
+
+{{
+Where the Worker is and how to authenticate: `baseUrl` has no trailing slash
+(for example `https://agentmem.example.workers.dev`), and `token` is the
+Worker's `SUSWA_TOKEN`, sent as `Authorization: Bearer <token>` on every
+request except `/health`.
+
+Load it with {{ docLink (docEmbedTermLink do Config.load) }}. Environment
+variables are read first (`SUSWA_URL`, `SUSWA_TOKEN`), then a config file: the
+path in `SUSWA_CONFIG`, else `/workspace/agentmem/config` (the Grok Bot
+computer's layout). The file holds `key=value` lines (`url=...`, `token=...`;
+blank lines and lines starting with `#` are ignored), so it can be written by a
+bootstrap script without any quoting. The base library has {getEnv} to read
+variables but nothing to set them, and a started process (`IO.Process.start`)
+cannot be given an environment, which is why a file is the fallback.
+}}
+type suswa.remote.Config
+  = { baseUrl : Text, token : Text }
+
+suswa.posix.internal.removeQuietly : Text ->{IO} ()
+suswa.posix.internal.removeQuietly path =
+  _ = catch do removeFile (FilePath path)
+  ()
+
+{{
+Uploads every pending object to the Worker in framed `POST /mem/objects`
+batches, removes the markers of the uploaded ones and returns how many objects
+were uploaded.
+
+A marker whose object file is missing is left alone, since a `put` writes the
+marker first and may be about to write the file. It is dropped once the marker
+is more than a minute old: then the `put` that made it died, and its caller
+never got an ID back.
+}}
+suswa.remote.Cache.flush : remote.Cache ->{IO, Exception} Nat
+suswa.remote.Cache.flush cache =
+  use Int >
+  use remote.internal removeQuietly
+  ids = Cache.pending cache
+  load : ObjectId ->{IO, Exception} Optional (ObjectId, Bytes)
+  load id = match readLocal cache id with
+    Some b -> Some (id, b)
+    None   ->
+      marker = FilePath (pendingPath cache id)
+      stale = match catch do getTimestamp marker with
+        Right t -> countSeconds (between t realtime()) > +60
+        Left _  -> false
+      if stale then removeQuietly (pendingPath cache id) else ()
+      None
+  items = List.filterMap load ids
+  if List.isEmpty items then 0
+  else
+    putObjectsBytes (Cache.config cache) items
+    List.foreach (cases (id, _) -> removeQuietly (pendingPath cache id)) items
+    List.size items
+
+{{
+Opens (and if need be creates) the cache directory `dir` for the Worker
+described by `config`.
+}}
+suswa.remote.Cache.open : remote.Config -> Text ->{IO, Exception} remote.Cache
+suswa.remote.Cache.open config dir =
+  use Text ++
+  createDirectory (FilePath (dir ++ "/objects"))
+  createDirectory (FilePath (dir ++ "/pending"))
+  createDirectory (FilePath (dir ++ "/tmp"))
+  remote.Cache.Cache config dir
+
+{{
+The IDs with a pending marker, in no particular order. Anything else in
+`pending/` is ignored.
+}}
+suswa.remote.Cache.pending : remote.Cache ->{IO, Exception} [ObjectId]
+suswa.remote.Cache.pending cache =
+  use Text ++
+  names = directoryContents.texts (FilePath (Cache.dir cache ++ "/pending"))
+  List.filterMap ObjectId.fromHex names
+
+{{
+`POST /mem/cas`. `true` on 200, `false` on a 409 (the ref's value isn't
+`expected`). A 422 means the Worker doesn't have the object `new`: that is a
+bug (it should have been stored before the ref moves), so it raises, as does a
+400 (bad ref name). Not retried, since a repeated compare-and-set after a lost
+reply would report a false mismatch.
+}}
+suswa.remote.casRefRemote :
+  remote.Config
+  -> RefName
+  -> Optional ObjectId
+  -> ObjectId
+  ->{IO, Exception} Boolean
+suswa.remote.casRefRemote cfg name expected new =
+  use Text ++
+  path = "/mem/cas"
+  (code, body) =
+    internal.send
+      cfg POST path internal.json (Text.toUtf8 (encodeCas name expected new))
+  if code === 200 then true
+  else
+    if code === 409 then false
+    else
+      if code === 422 then
+        missing = match remote.codec.run missingReply (fromUtf8 body) with
+          Right (Some m) -> m
+          _              -> ObjectId.toHex new
+        raiseGeneric
+          ("suswa remote: casRef "
+            ++ refText name
+            ++ ": the Worker doesn't have object "
+            ++ missing
+            ++ " (it must be stored before the ref moves)")
+          ()
+      else unexpected "POST" path code body
+
+{{
+Concatenates byte strings.
+}}
+suswa.remote.cat : [Bytes] -> Bytes
+suswa.remote.cat bss =
+  use Bytes ++
+  Bytes.flatten (List.foldLeft (++) Bytes.empty bss)
+
+{{
+`POST /chat/<chatId>/turns/<turnId>/close`. Succeeds both when the turn was
+closed and when it wasn't open (already closed, or unknown): `Relay.closeTurn`
+is idempotent. When Telegram refuses the reply the Worker answers 502 and keeps
+the turn open; sending the same body again resumes, so a 502 is retried (like
+other 5xx replies: after 0.3 s and 1.2 s) and then raised, with the Worker's
+error text in the message.
+}}
+suswa.remote.closeTurnRemote :
+  remote.Config
+  -> ChatId
+  -> TurnId
+  -> Optional Text
+  -> Text
+  -> ObjectId
+  ->{IO, Exception} ()
+suswa.remote.closeTurnRemote cfg chat turn reply view head =
+  use Text ++
+  path =
+    "/chat/"
+      ++ internal.chatPath chat
+      ++ "/turns/"
+      ++ internal.pct (turnText turn)
+      ++ "/close"
+  (code, body) =
+    sendRetry
+      cfg POST path internal.json (Text.toUtf8 (encodeClose reply view head))
+  if code === 200 then
+    _ = decodeReply ("POST " ++ path) closedReply body
+    ()
+  else unexpected "POST" path code body
+
+{{
+`{"closed":bool,..}`, the reply of a turn close.
+}}
+suswa.remote.codec.closedReply : '{Decoder} Boolean
+suswa.remote.codec.closedReply = do object.at! "closed" Decoder.boolean
+
+suswa.remote.codec.compactorId : Text ->{Decoder} CompactorId
+suswa.remote.codec.compactorId t = match ObjectId.fromHex t with
+  Some i -> CompactorId i
+  None   -> Decoder.fail ("not a 40-character hex compactor ID: " Text.++ t)
+
+{{
+Body of `POST /mem/cas`: `{"name":..,"expected":<id>|null,"new":..}`.
+}}
+suswa.remote.codec.encodeCas : RefName -> Optional ObjectId -> ObjectId -> Text
+suswa.remote.codec.encodeCas name expected new =
+  Json.toText
+    (Json.object
+      [ ("name", Json.text (refText name))
+      , ("expected", optionalHex expected)
+      , ("new", codec.hex new)
+      ])
+
+{{
+Body of `POST /chat/<chatId>/turns/<turnId>/close`:
+`{"reply":<text>|null,"view":..,"head":..}`.
+}}
+suswa.remote.codec.encodeClose : Optional Text -> Text -> ObjectId -> Text
+suswa.remote.codec.encodeClose reply view head =
+  use Json text
+  r = match reply with
+    None   -> Json.null
+    Some t -> text t
+  Json.toText
+    (Json.object [("reply", r), ("view", text view), ("head", codec.hex head)])
+
+{{
+Body of `POST /mem/objects/get`: `{"ids":[..]}`.
+}}
+suswa.remote.codec.encodeIds : [ObjectId] -> Text
+suswa.remote.codec.encodeIds ids =
+  Json.toText (Json.object [("ids", Json.array (List.map codec.hex ids))])
+
+{{
+Body of `POST /jobs`: `{"jobs":[..]}`.
+}}
+suswa.remote.codec.encodeJobs : [JobSpec] -> Text
+suswa.remote.codec.encodeJobs jobs =
+  Json.toText (Json.object [("jobs", Json.array (List.map jobSpecJson jobs))])
+
+{{
+Body of `POST /jobs/status`: `{"keys":[..]}`.
+}}
+suswa.remote.codec.encodeKeys : [JobKey] -> Text
+suswa.remote.codec.encodeKeys keys =
+  Json.toText
+    (Json.object
+      [("keys", Json.array (List.map (k -> Json.text (codec.keyText k)) keys))])
+
+suswa.remote.codec.hex : ObjectId -> Json
+suswa.remote.codec.hex id = Json.text (ObjectId.toHex id)
+
+{{
+`{"id":..}`, the reply of `PUT /mem/object/<id>` and `GET /mem/ref`.
+}}
+suswa.remote.codec.idReply : '{Decoder} ObjectId
+suswa.remote.codec.idReply = do object.at! "id" codec.objectId
+
+{{
+`{"ids":[..]}`, the reply of `POST /mem/objects`.
+}}
+suswa.remote.codec.idsReply : '{Decoder} [ObjectId]
+suswa.remote.codec.idsReply =
+  do object.at! "ids" (Decoder.array codec.objectId)
+
+{{
+One inbox message.
+}}
+suswa.remote.codec.inMessage : '{Decoder} InMessage
+suswa.remote.codec.inMessage =
+  do
+    InMessage
+      (object.at! "updateId" Decoder.nat)
+      (object.at! "messageId" Decoder.nat)
+      (object.at! "from" Decoder.text)
+      (object.at! "date" Decoder.nat)
+      (object.at! "text" Decoder.text)
+
+{{
+An {type InMessage} as the contract's JSON object.
+}}
+suswa.remote.codec.inMessageJson : InMessage -> Json
+suswa.remote.codec.inMessageJson m =
+  use Json nat
+  Json.object
+    [ ("updateId", nat (updateId m))
+    , ("messageId", nat (messageId m))
+    , ("from", Json.text (InMessage.from m))
+    , ("date", nat (InMessage.date m))
+    , ("text", Json.text (InMessage.text m))
+    ]
+
+{{
+One entry of the `results` array of a `POST /jobs/status` reply: the key and
+the status. `text` and `error` are optional in the contract, so a `done`
+without text reads as the empty summary and a `failed` without an error as an
+empty message.
+}}
+suswa.remote.codec.jobResult : '{Decoder} (JobKey, JobStatus)
+suswa.remote.codec.jobResult = do
+  use Decoder text
+  use Optional getOrElse
+  use Text ++
+  use object at!
+  key = at! "key" text
+  status = at! "status" text
+  s = match status with
+    "done"    -> Done (getOrElse "" (optionalAt! "text" text))
+    "failed"  -> JobStatus.Failed (getOrElse "" (optionalAt! "error" text))
+    "pending" -> JobStatus.Pending
+    "unknown" -> Unknown
+    other     -> Decoder.fail ("unknown job status '" ++ other ++ "'")
+  (JobKey key, s)
+
+{{
+One entry of the `results` array of a `POST /jobs/status` reply.
+}}
+suswa.remote.codec.jobResultJson : JobKey -> JobStatus -> Json
+suswa.remote.codec.jobResultJson key status =
+  use Json text
+  k = ("key", text (codec.keyText key))
+  fields = match status with
+    Done t             -> [k, ("status", text "done"), ("text", text t)]
+    JobStatus.Failed e -> [k, ("status", text "failed"), ("error", text e)]
+    JobStatus.Pending  -> [k, ("status", text "pending")]
+    Unknown            -> [k, ("status", text "unknown")]
+  Json.object fields
+
+{{
+The reply of `POST /jobs/status`: `{"results":[..]}`.
+}}
+suswa.remote.codec.jobResultsReply : '{Decoder} [(JobKey, JobStatus)]
+suswa.remote.codec.jobResultsReply =
+  do object.at! "results" (Decoder.array jobResult)
+
+{{
+A job as posted (used by tests and by anything that wants to read a job back).
+}}
+suswa.remote.codec.jobSpec : '{Decoder} JobSpec
+suswa.remote.codec.jobSpec =
+  do
+    use Decoder text
+    use object at!
+    key = at! "key" text
+    compactor = codec.compactorId (at! "compactor" text)
+    JobSpec
+      (JobKey key)
+      compactor
+      (at! "model" text)
+      (at! "system" text)
+      (at! "prompt" text)
+
+{{
+One {type JobSpec} as the contract's JSON object.
+}}
+suswa.remote.codec.jobSpecJson : JobSpec -> Json
+suswa.remote.codec.jobSpecJson j =
+  use Json text
+  Json.object
+    [ ("key", text (codec.keyText (JobSpec.key j)))
+    , ("compactor", text (CompactorId.toHex (JobSpec.compactor j)))
+    , ("model", text (JobSpec.model j))
+    , ("system", text (JobSpec.system j))
+    , ("prompt", text (JobSpec.prompt j))
+    ]
+
+{{
+The text inside a job key.
+}}
+suswa.remote.codec.keyText : JobKey -> Text
+suswa.remote.codec.keyText = cases JobKey t -> t
+
+{{
+`{"ok":false,"missing":<id>}` (a 422 from `POST /mem/cas`): the missing ID, if
+the body says.
+}}
+suswa.remote.codec.missingReply : '{Decoder} Optional Text
+suswa.remote.codec.missingReply = do optionalAt! "missing" Decoder.text
+
+{{
+A 40-character hex object ID.
+}}
+suswa.remote.codec.objectId : '{Decoder} ObjectId
+suswa.remote.codec.objectId = do
+  use Text ++
+  t = Decoder.text()
+  match ObjectId.fromHex t with
+    Some i -> i
+    None   -> Decoder.fail ("not a 40-character hex object ID: " ++ t)
+
+suswa.remote.codec.optionalHex : Optional ObjectId -> Json
+suswa.remote.codec.optionalHex = cases
+  None    -> Json.null
+  Some id -> codec.hex id
+
+{{
+`{"queued":N}`, the reply of `POST /jobs`.
+}}
+suswa.remote.codec.queuedReply : '{Decoder} Nat
+suswa.remote.codec.queuedReply = do object.at! "queued" Decoder.nat
+
+{{
+`{"refs":{name:id,..}}`, the reply of `GET /mem/refs`.
+}}
+suswa.remote.codec.refsReply : '{Decoder} Map Text ObjectId
+suswa.remote.codec.refsReply =
+  do object.at! "refs" (Decoder.object codec.objectId)
+
+{{
+The text of a ref name.
+}}
+suswa.remote.codec.refText : RefName -> Text
+suswa.remote.codec.refText = cases RefName t -> t
+
+{{
+Runs a decoder on JSON text, with the failure turned into a message.
+}}
+suswa.remote.codec.run : '{Decoder} a -> Text -> Either Text a
+suswa.remote.codec.run d t = Either.mapLeft DecodingFailure.toText (tryRun d t)
+
+{{
+The reply of `GET /chat/<id>/turn`.
+}}
+suswa.remote.codec.turn : '{Decoder} Turn
+suswa.remote.codec.turn =
+  do
+    Turn
+      (TurnId (object.at! "turnId" Decoder.text))
+      (object.at! "messages" (Decoder.array inMessage))
+
+{{
+A {type Turn} as the Worker sends it: `{"turnId":..,"messages":[..]}`.
+}}
+suswa.remote.codec.turnJson : Turn -> Json
+suswa.remote.codec.turnJson t =
+  Json.object
+    [ ("turnId", Json.text (turnText (Turn.turnId t)))
+    , ("messages", Json.array (List.map inMessageJson (Turn.messages t)))
+    ]
+
+{{
+The text inside a turn ID.
+}}
+suswa.remote.codec.turnText : TurnId -> Text
+suswa.remote.codec.turnText = cases TurnId t -> t
+
+{{
+Default location of the config file on the Grok Bot computer.
+}}
+suswa.remote.Config.defaultPath : Text
+suswa.remote.Config.defaultPath = "/workspace/agentmem/config"
+
+{{
+Reads `SUSWA_URL` and `SUSWA_TOKEN`. `Left` when either is unset or invalid.
+}}
+suswa.remote.Config.fromEnv : '{IO} Either Text remote.Config
+suswa.remote.Config.fromEnv = do
+  use getEnv impl
+  url = impl "SUSWA_URL"
+  token = impl "SUSWA_TOKEN"
+  match (url, token) with
+    (Right u, Right t) -> Config.make u t
+    _                  -> Left "SUSWA_URL and SUSWA_TOKEN are not both set"
+
+{{
+Reads the config file at `path`.
+}}
+suswa.remote.Config.fromFile : Text ->{IO} Either Text remote.Config
+suswa.remote.Config.fromFile path =
+  match catch do readFileUtf8 (FilePath path) with
+    Left f ->
+      Left
+        ("suswa config: can't read "
+          Text.++ path
+          Text.++ ": "
+          Text.++ Failure.message f)
+    Right t -> Config.parse t
+
+{{
+Loads the configuration: the environment first, then the file named by
+`SUSWA_CONFIG` or {defaultPath}. Raises an {type Exception} that names both
+places when neither works.
+}}
+suswa.remote.Config.load : '{IO, Exception} remote.Config
+suswa.remote.Config.load =
+  do
+    match Config.fromEnv() with
+      Right c -> c
+      Left envMsg ->
+        use Text ++
+        path = match getEnv.impl "SUSWA_CONFIG" with
+          Right p -> p
+          Left _  -> defaultPath
+        match fromFile path with
+          Right c -> c
+          Left fileMsg ->
+            raiseGeneric
+              (envMsg ++ "; " ++ fileMsg) (remote.Config.Config "" "")
+
+{{
+Builds a {type remote.Config} from the two values, normalising the URL. Checks
+both are non-empty.
+}}
+suswa.remote.Config.make : Text -> Text -> Either Text remote.Config
+suswa.remote.Config.make url token =
+  use Text ++ isEmpty
+  u = Config.normalize (trim url)
+  t = trim token
+  if isEmpty u then Left "suswa config: the Worker URL is empty"
+  else
+    if isEmpty t then Left "suswa config: the token is empty"
+    else
+      if Boolean.not (startsWith "http://" u || startsWith "https://" u) then
+        Left
+          ("suswa config: the URL must start with http:// or https://, got '"
+            ++ u
+            ++ "'")
+      else Right (remote.Config.Config u t)
+
+{{
+Drops trailing slashes from a base URL, so paths can be appended with a leading
+slash.
+}}
+suswa.remote.Config.normalize : Text -> Text
+suswa.remote.Config.normalize url =
+  if endsWith "/" url then suswa.remote.Config.normalize (Text.dropEnd 1 url)
+  else url
+
+{{
+Parses the `key=value` file format described on {type remote.Config}. Unknown
+keys are ignored. A key may appear once; the last one wins. A line without `=`
+that is not blank or a comment is an error.
+}}
+suswa.remote.Config.parse : Text -> Either Text remote.Config
+suswa.remote.Config.parse contents =
+  use Map get
+  use Nat +
+  use Text ++
+  line :
+    (Map Text Text, Optional Text) -> Text -> (Map Text Text, Optional Text)
+  line = cases
+    (m, Some e), _ -> (m, Some e)
+    (m, None), raw ->
+      l = trim raw
+      if Text.isEmpty l || startsWith "#" l then (m, None)
+      else
+        match Text.indexOf "=" l with
+          None   -> (m, Some ("suswa config: line without '=': " ++ l))
+          Some i ->
+            k = trim (Text.take i l)
+            v = trim (Text.drop (i + 1) l)
+            (Map.insert k v m, None)
+  (kv, err) = List.foldLeft line (Map.empty, None) (splitOnText "\n" contents)
+  match err with
+    Some e -> Left e
+    None   ->
+      match (get "url" kv, get "token" kv) with
+        (Some u, Some t) -> Config.make u t
+        (None, _)        -> Left "suswa config: no 'url=' line"
+        (_, None)        -> Left "suswa config: no 'token=' line"
+
+{{
+The `length = 0xFFFFFFFF` marker for a missing record in a
+`POST /mem/objects/get` reply.
+}}
+suswa.remote.frames.absent : Nat
+suswa.remote.frames.absent = 4294967295
+
+{{
+Decodes a framed body. `Left` names what is wrong: a truncated length prefix,
+or a record that claims more bytes than remain. Never reads past the end.
+}}
+suswa.remote.frames.decode : Bytes -> Either Text [Optional Bytes]
+suswa.remote.frames.decode bs =
+  use Bytes size
+  use List +:
+  use Nat < == toText
+  use Text ++
+  go : [Optional Bytes] -> Bytes -> Either Text [Optional Bytes]
+  go acc rest =
+    if size rest == 0 then Right (List.reverse acc)
+    else
+      match decodeNat32be rest with
+        None ->
+          Left
+            ("frames: truncated length prefix ("
+              ++ toText (size rest)
+              ++ " bytes left)")
+        Some (n, tail) ->
+          if n == frames.absent then go (None +: acc) tail
+          else
+            if size tail < n then
+              Left
+                ("frames: record claims "
+                  ++ toText n
+                  ++ " bytes but only "
+                  ++ toText (size tail)
+                  ++ " remain")
+            else go (Some (Bytes.take n tail) +: acc) (Bytes.drop n tail)
+  go [] bs
+
+{{
+Encodes records as the contract's framed body: for each record a 4-byte
+big-endian length and then that many bytes, with `None` (a missing object) as
+the length `0xFFFFFFFF` and no bytes. A record can be empty, and can't reach 4
+GiB.
+}}
+suswa.remote.frames.encode : [Optional Bytes] -> Bytes
+suswa.remote.frames.encode records =
+  use Bytes ++
+  one : Optional Bytes -> Bytes
+  one = cases
+    Some b -> encodeNat32be (Bytes.size b) ++ b
+    None   -> encodeNat32be frames.absent
+  remote.cat (List.map one records)
+
+{{
+Fetches one object's `"<type> <size>\0<content>"` bytes: `None` for a 404. The
+bytes are checked against the ID (SHA-1), so a corrupt or lying Worker raises
+instead of returning wrong data.
+}}
+suswa.remote.getObjectBytes :
+  remote.Config -> ObjectId ->{IO, Exception} Optional Bytes
+suswa.remote.getObjectBytes cfg id =
+  use Text ++
+  path = "/mem/object/" ++ ObjectId.toHex id
+  (code, body) = sendRetry cfg GET path None Bytes.empty
+  if code === 200 then
+    if hashBytes Sha1 body === ObjectId.raw id then Some body
+    else
+      raiseGeneric
+        ("suswa remote: GET "
+          ++ path
+          ++ " returned bytes that don't hash to the ID")
+        ()
+  else if code === 404 then None else unexpected "GET" path code body
+
+{{
+Fetches objects with `POST /mem/objects/get`, in chunks of `objectsPerGet`. The
+result is in the order of `ids`, `None` for an object the Worker doesn't have.
+Every object is checked against its ID.
+}}
+suswa.remote.getObjectsBytes :
+  remote.Config -> [ObjectId] ->{IO, Exception} [Optional Bytes]
+suswa.remote.getObjectsBytes cfg ids =
+  chunk : [ObjectId] ->{IO, Exception} [Optional Bytes]
+  chunk part =
+    use List size
+    use Nat toText
+    use Text ++
+    path = "/mem/objects/get"
+    (code, body) =
+      sendRetry cfg POST path internal.json (Text.toUtf8 (encodeIds part))
+    if code === 200 then
+      match frames.decode body with
+        Left e -> raiseGeneric ("suswa remote: POST " ++ path ++ ": " ++ e) ()
+        Right recs ->
+          if size recs !== size part then
+            raiseGeneric
+              ("suswa remote: POST "
+                ++ path
+                ++ " answered "
+                ++ toText (size recs)
+                ++ " records for "
+                ++ toText (size part)
+                ++ " ids")
+              ()
+          else
+            check : (ObjectId, Optional Bytes) ->{Exception} Optional Bytes
+            check = cases
+              (_, None) -> None
+              (id, Some b) ->
+                if hashBytes Sha1 b === ObjectId.raw id then Some b
+                else
+                  raiseGeneric
+                    ("suswa remote: POST "
+                      ++ path
+                      ++ " returned bytes that don't hash to "
+                      ++ ObjectId.toHex id)
+                    ()
+            List.map check (List.zip part recs)
+    else unexpected "POST" path code body
+  List.flatMap chunk (List.chunk objectsPerGet ids)
+
+{{
+`GET /mem/ref`: the ref's value, `None` for a 404.
+}}
+suswa.remote.getRef :
+  remote.Config -> RefName ->{IO, Exception} Optional ObjectId
+suswa.remote.getRef cfg name =
+  use Text ++
+  path = "/mem/ref?name=" ++ internal.pct (refText name)
+  (code, body) = sendRetry cfg GET path None Bytes.empty
+  if code === 200 then Some (decodeReply ("GET " ++ path) idReply body)
+  else if code === 404 then None else unexpected "GET" path code body
+
+{{
+Handler step for `runCached`.
+}}
+suswa.remote.internal.cachedHandler :
+  remote.Cache -> abilities.Request {g, MemStore} a ->{g, IO, Exception} a
+suswa.remote.internal.cachedHandler cache = cases
+  { a }                                           -> a
+  { MemStore.put o -> resume }                    ->
+    id = Object.id o
+    match readLocal cache id with
+      Some _ -> ()
+      None   ->
+        writeFile (FilePath (pendingPath cache id)) Bytes.empty
+        writeLocal cache id (Object.encode o)
+    handle resume id with suswa.remote.internal.cachedHandler cache
+  { MemStore.get id -> resume }                   ->
+    local = match readLocal cache id with
+      Some b -> Right (Object.decode b)
+      None   -> Left()
+    r = match local with
+      Right (Right o) -> Some o
+      _               ->
+        match getObjectBytes (Cache.config cache) id with
+          None   -> None
+          Some b ->
+            writeLocal cache id b
+            Some (decodeObject id b)
+    handle resume r with suswa.remote.internal.cachedHandler cache
+  { MemStore.ref name -> resume }                 ->
+    r = getRef (Cache.config cache) name
+    handle resume r with suswa.remote.internal.cachedHandler cache
+  { MemStore.casRef name expected new -> resume } ->
+    _ = flush cache
+    ok = casRefRemote (Cache.config cache) name expected new
+    handle resume ok with suswa.remote.internal.cachedHandler cache
+
+{{
+A chat ID as it goes in a path: decimal, with a leading `-` for group chats.
+}}
+suswa.remote.internal.chatPath : ChatId -> Text
+suswa.remote.internal.chatPath = cases
+  ChatId i ->
+    if Int.isNegative i then "-" Text.++ Nat.toText (Int.abs i)
+    else Nat.toText (Int.abs i)
+
+{{
+Raises when an object can't fit in a request body.
+}}
+suswa.remote.internal.checkSize : ObjectId -> Bytes ->{Exception} ()
+suswa.remote.internal.checkSize id bytes =
+  use Bytes size
+  use Nat + >
+  use Text ++
+  if size bytes + 4 > uploadBatchBytes then
+    raiseGeneric
+      ("suswa remote: object "
+        ++ ObjectId.toHex id
+        ++ " is "
+        ++ Nat.toText (size bytes)
+        ++ " bytes, over the Worker's 1 MB request limit")
+      ()
+  else ()
+
+{{
+Decodes bytes the Worker returned for `id` into an object. A Worker object that
+suswa can't decode (not canonical, or not a git object) raises an error naming
+it.
+}}
+suswa.remote.internal.decodeObject : ObjectId -> Bytes ->{Exception} Object
+suswa.remote.internal.decodeObject id bytes =
+  match Object.decode bytes with
+    Right o -> o
+    Left e ->
+      raiseGeneric
+        ("suswa remote: object "
+          Text.++ ObjectId.toHex id
+          Text.++ " can't be decoded: "
+          Text.++ e)
+        ()
+
+{{
+Decodes a JSON reply body, raising an error that names the route when it
+doesn't fit.
+}}
+suswa.remote.internal.decodeReply :
+  Text -> '{Decoder} a -> Bytes ->{Exception} a
+suswa.remote.internal.decodeReply what d body =
+  match remote.codec.run d (fromUtf8 body) with
+    Right a -> a
+    Left e ->
+      raiseGeneric
+        ("suswa remote: bad reply from "
+          Text.++ what
+          Text.++ ": "
+          Text.++ e
+          Text.++ " in "
+          Text.++ preview body)
+        ()
+
+{{
+Handler step for `runHttp`.
+}}
+suswa.remote.internal.httpHandler :
+  remote.Config -> abilities.Request {g, MemStore} a ->{g, IO, Exception} a
+suswa.remote.internal.httpHandler cfg = cases
+  { a }                                           -> a
+  { MemStore.put o -> resume }                    ->
+    id = Object.id o
+    putObjectBytes cfg id (Object.encode o)
+    handle resume id with suswa.remote.internal.httpHandler cfg
+  { MemStore.get id -> resume }                   ->
+    r = match getObjectBytes cfg id with
+      None   -> None
+      Some b -> Some (decodeObject id b)
+    handle resume r with suswa.remote.internal.httpHandler cfg
+  { MemStore.ref name -> resume }                 ->
+    r = getRef cfg name
+    handle resume r with suswa.remote.internal.httpHandler cfg
+  { MemStore.casRef name expected new -> resume } ->
+    ok = casRefRemote cfg name expected new
+    handle resume ok with suswa.remote.internal.httpHandler cfg
+
+{{
+Splits job specs into `POST /jobs` bodies of at most `uploadBatchBytes` of
+JSON, one request each. A single job that doesn't fit in a body raises.
+}}
+suswa.remote.internal.jobBatches : [JobSpec] ->{Exception} [[JobSpec]]
+suswa.remote.internal.jobBatches jobs =
+  use List +: isEmpty reverse
+  use Nat + >
+  use Text ++
+  size : JobSpec -> Nat
+  size j = Bytes.size (Text.toUtf8 (Json.toText (jobSpecJson j))) + 1
+  step :
+    ([[JobSpec]], [JobSpec], Nat)
+    -> JobSpec
+    ->{Exception} ([[JobSpec]], [JobSpec], Nat)
+  step = cases
+    (done, cur, total), j ->
+      n = size j
+      if n + 100 > uploadBatchBytes then
+        raiseGeneric
+          ("suswa remote: job "
+            ++ codec.keyText (JobSpec.key j)
+            ++ " is "
+            ++ Nat.toText n
+            ++ " bytes of JSON, over the Worker's 1 MB request limit")
+          ()
+      else
+        if Boolean.not (isEmpty cur) && total + n + 100 > uploadBatchBytes then
+          (reverse cur +: done, [j], n)
+        else (done, j +: cur, total + n)
+  (done, cur, _) = List.foldLeft step ([], [], 0) jobs
+  reverse (if isEmpty cur then done else reverse cur +: done)
+
+suswa.remote.internal.json : Optional Text
+suswa.remote.internal.json = Some "application/json"
+
+{{
+Where an object's bytes live in the cache.
+}}
+suswa.remote.internal.objectPath : remote.Cache -> ObjectId -> Text
+suswa.remote.internal.objectPath cache id =
+  use Text ++
+  hex = ObjectId.toHex id
+  Cache.dir cache ++ "/objects/" ++ Text.take 2 hex ++ "/" ++ Text.drop 2 hex
+
+suswa.remote.internal.octet : Optional Text
+suswa.remote.internal.octet = Some "application/octet-stream"
+
+{{
+Percent-encodes `t` (UTF-8) for a URL path segment or query value: only
+`A-Z a-z 0-9 - . _ ~` stay as they are.
+}}
+suswa.remote.internal.pct : Text -> Text
+suswa.remote.internal.pct t =
+  piece : Nat -> Text
+  piece n =
+    use Nat <= >=
+    use Text ++
+    unreserved =
+      n >= 48 && n <= 57 || n >= 65 && n <= 90 || n >= 97 && n <= 122
+        || n === 45
+        || n === 46
+        || n === 95
+        || n === 126
+    if unreserved then fromCharList [fromNat.impl n]
+    else "%" ++ Text.toUppercase (Bytes.toHex (fromList.impl [n]))
+  Text.join "" (List.map piece (Bytes.toList (Text.toUtf8 t)))
+
+{{
+Where an object's pending marker lives.
+}}
+suswa.remote.internal.pendingPath : remote.Cache -> ObjectId -> Text
+suswa.remote.internal.pendingPath cache id =
+  use Text ++
+  Cache.dir cache ++ "/pending/" ++ ObjectId.toHex id
+
+{{
+The first 200 characters of a reply body, for error messages.
+}}
+suswa.remote.internal.preview : Bytes -> Text
+suswa.remote.internal.preview b = match fromUtf8.impl (Bytes.take 200 b) with
+  Right t -> t
+  Left _  -> "<" Text.++ Nat.toText (Bytes.size b) Text.++ " bytes, not text>"
+
+{{
+The cached bytes of an object, if there is a file for it whose contents hash to
+the ID. A damaged file counts as absent (it is overwritten the next time the
+object is fetched).
+}}
+suswa.remote.internal.readLocal :
+  remote.Cache -> ObjectId ->{IO} Optional Bytes
+suswa.remote.internal.readLocal cache id =
+  path = FilePath (internal.objectPath cache id)
+  match catch do if FilePath.exists path then Some (readFile path) else None with
+    Right (Some b) ->
+      if hashBytes Sha1 b === ObjectId.raw id then Some b else None
+    _ -> None
+
+{{
+Handler step for `runRelay`.
+}}
+suswa.remote.internal.relayHandler :
+  remote.Config -> abilities.Request {g, Relay} a ->{g, IO, Exception} a
+suswa.remote.internal.relayHandler cfg = cases
+  { a }                                             -> a
+  { Relay.openTurn chat -> resume }                 ->
+    r = openTurnRemote cfg chat
+    handle resume r with suswa.remote.internal.relayHandler cfg
+  { closeTurn chat turn reply view head -> resume } ->
+    closeTurnRemote cfg chat turn reply view head
+    handle resume() with suswa.remote.internal.relayHandler cfg
+  { Relay.postJobs jobs -> resume }                 ->
+    postJobsRemote cfg jobs
+    handle resume() with suswa.remote.internal.relayHandler cfg
+  { jobResults keys -> resume }                     ->
+    r = jobResultsRemote cfg keys
+    handle resume r with suswa.remote.internal.relayHandler cfg
+
+suswa.remote.internal.removeQuietly.doc : Doc
+suswa.remote.internal.removeQuietly.doc =
+  {{ Removes a file, ignoring a failure (it may already be gone). }}
+
+{{
+One HTTP request to the Worker: the `Authorization` header and `identity`
+encoding are added here. Transport failures (refused connection, TLS, timeout)
+raise an {type Exception} naming the route. The reply is returned whatever its
+status.
+}}
+suswa.remote.internal.send :
+  remote.Config
+  -> Method
+  -> Text
+  -> Optional Text
+  -> Bytes
+  ->{IO, Exception} (Nat, Bytes)
+suswa.remote.internal.send cfg method path contentType body =
+  use Text ++
+  what = Method.toText method ++ " " ++ path
+  uri = URI.parse (remote.Config.baseUrl cfg ++ path)
+  base = HttpRequest.method.set method (HttpRequest.post uri (Body body))
+  withAuth = setHeader "Authorization" ["Bearer " ++ Config.token cfg] base
+  withEnc = setHeader "Accept-Encoding" ["identity"] withAuth
+  req = match contentType with
+    None    -> withEnc
+    Some ct -> setHeader "Content-Type" [ct] withEnc
+  result = Threads.run do Http.run do tryRequest req
+  match result with
+    Left f ->
+      raiseGeneric
+        ("suswa remote: " ++ what ++ " failed: " ++ Failure.message f) ()
+    Right r ->
+      (Status.code (HttpResponse.status r), Body.toBytes (HttpResponse.body r))
+
+{{
+Like `internal.send`, for requests that are safe to repeat (everything except
+`casRef`): a transport failure or a 5xx reply is retried twice, after 0.3 s and
+1.2 s.
+}}
+suswa.remote.internal.sendRetry :
+  remote.Config
+  -> Method
+  -> Text
+  -> Optional Text
+  -> Bytes
+  ->{IO, Exception} (Nat, Bytes)
+suswa.remote.internal.sendRetry cfg method path contentType body =
+  attempt : Nat ->{IO, Exception} (Nat, Bytes)
+  attempt n =
+    use Nat + < == >=
+    r = catch do internal.send cfg method path contentType body
+    again = n < 2
+    wait = if n == 0 then 300000 else 1200000
+    match r with
+      Right (code, b) ->
+        if code >= 500 && again then
+          sleepMicroseconds wait
+          attempt (n + 1)
+        else (code, b)
+      Left f          ->
+        if again then
+          sleepMicroseconds wait
+          attempt (n + 1)
+        else Exception.raise f
+  attempt 0
+
+{{
+Raises the standard error for a reply that has a status the route's contract
+doesn't list.
+}}
+suswa.remote.internal.unexpected : Text -> Text -> Nat -> Bytes ->{Exception} a
+suswa.remote.internal.unexpected method path code body =
+  use Text ++
+  raiseGeneric
+    ("suswa remote: "
+      ++ method
+      ++ " "
+      ++ path
+      ++ " returned HTTP "
+      ++ Nat.toText code
+      ++ ": "
+      ++ preview body)
+    ()
+
+{{
+Writes an object's bytes into the cache: to a fresh file under `tmp/`, then a
+rename into place.
+}}
+suswa.remote.internal.writeLocal :
+  remote.Cache -> ObjectId -> Bytes ->{IO, Exception} ()
+suswa.remote.internal.writeLocal cache id bytes =
+  use Cache dir
+  use Text ++
+  final = internal.objectPath cache id
+  createDirectory
+    (FilePath (dir cache ++ "/objects/" ++ Text.take 2 (ObjectId.toHex id)))
+  tmp = FilePath (dir cache ++ "/tmp/" ++ Bytes.toHex (randomBytes 12))
+  writeFile tmp bytes
+  renameFile tmp (FilePath final)
+
+{{
+The key of a summary job as the Worker checks it: lowercase hex SHA-256 of the
+compactor ID's hex, a NUL byte, the system text, a NUL byte and the prompt (all
+UTF-8).
+}}
+suswa.remote.jobKey : CompactorId -> Text -> Text -> JobKey
+suswa.remote.jobKey compactor system prompt =
+  use Text toUtf8
+  nulByte = 0xs00
+  input =
+    remote.cat
+      [ toUtf8 (CompactorId.toHex compactor)
+      , nulByte
+      , toUtf8 system
+      , nulByte
+      , toUtf8 prompt
+      ]
+  JobKey (Bytes.toHex (hashBytes Sha2_256 input))
+
+{{
+`POST /jobs/status`: the status of each key, in order (in chunks of
+`keysPerStatus`). Raises if the Worker answers for other keys than the ones
+asked about.
+}}
+suswa.remote.jobResultsRemote :
+  remote.Config -> [JobKey] ->{IO, Exception} [JobStatus]
+suswa.remote.jobResultsRemote cfg keys =
+  chunk : [JobKey] ->{IO, Exception} [JobStatus]
+  chunk part =
+    use List map
+    use Text ++
+    path = "/jobs/status"
+    (code, body) =
+      sendRetry cfg POST path internal.json (Text.toUtf8 (encodeKeys part))
+    if code === 200 then
+      results = decodeReply ("POST " ++ path) jobResultsReply body
+      if map (cases (k, _) -> k) results !== part then
+        raiseGeneric
+          ("suswa remote: POST "
+            ++ path
+            ++ " answered for other keys than the ones asked")
+          ()
+      else map (cases (_, s) -> s) results
+    else unexpected "POST" path code body
+  List.flatMap chunk (List.chunk keysPerStatus keys)
+
+{{
+A {type JobSpec} for `model` with the key {remote.jobKey} computes, ready for
+`postJobs`.
+}}
+suswa.remote.jobSpec : CompactorId -> Text -> Text -> Text -> JobSpec
+suswa.remote.jobSpec compactor model system prompt =
+  JobSpec (remote.jobKey compactor system prompt) compactor model system prompt
+
+{{
+Most keys the Worker takes in one `POST /jobs/status`.
+}}
+suswa.remote.keysPerStatus : Nat
+suswa.remote.keysPerStatus = 1000
+
+{{
+`GET /mem/refs`: every ref whose name starts with `prefix`.
+}}
+suswa.remote.listRefs :
+  remote.Config -> Text ->{IO, Exception} Map Text ObjectId
+suswa.remote.listRefs cfg prefix =
+  use Text ++
+  path = "/mem/refs?prefix=" ++ internal.pct prefix
+  (code, body) = sendRetry cfg GET path None Bytes.empty
+  if code === 200 then decodeReply ("GET " ++ path) refsReply body
+  else unexpected "GET" path code body
+
+{{
+The most ids the Worker answers in one `POST /mem/objects/get`.
+}}
+suswa.remote.objectsPerGet : Nat
+suswa.remote.objectsPerGet = 256
+
+{{
+`GET /chat/<chatId>/turn`: the chat's open turn, `None` on a 404 (no turn is
+open).
+}}
+suswa.remote.openTurnRemote :
+  remote.Config -> ChatId ->{IO, Exception} Optional Turn
+suswa.remote.openTurnRemote cfg chat =
+  use Text ++
+  path = "/chat/" ++ internal.chatPath chat ++ "/turn"
+  (code, body) = sendRetry cfg GET path None Bytes.empty
+  if code === 200 then Some (decodeReply ("GET " ++ path) codec.turn body)
+  else if code === 404 then None else unexpected "GET" path code body
+
+{{
+`POST /jobs`: queues the jobs (in several requests when they don't fit in one
+body). Keys the Worker already knows are skipped, except failed ones, which it
+queues again. A 400 (a bad key, or a model that isn't in `SUMMARY_MODELS`)
+raises.
+}}
+suswa.remote.postJobsRemote : remote.Config -> [JobSpec] ->{IO, Exception} ()
+suswa.remote.postJobsRemote cfg jobs =
+  one : [JobSpec] ->{IO, Exception} ()
+  one batch =
+    use Text ++
+    path = "/jobs"
+    (code, body) =
+      sendRetry cfg POST path internal.json (Text.toUtf8 (encodeJobs batch))
+    if code === 202 || code === 200 then
+      _ = decodeReply ("POST " ++ path) queuedReply body
+      ()
+    else unexpected "POST" path code body
+  List.foreach one (jobBatches jobs)
+
+{{
+Fetches objects the cache doesn't have yet in `POST /mem/objects/get` batches
+(256 per request) and stores them locally, so later `get`s don't touch the
+network. Returns the IDs the Worker doesn't have (the others are now cached).
+Objects already cached aren't requested.
+}}
+suswa.remote.prefetch : remote.Cache -> [ObjectId] ->{IO, Exception} [ObjectId]
+suswa.remote.prefetch cache ids =
+  wanted = List.filter (id -> isNone (readLocal cache id)) (distinct ids)
+  fetched = getObjectsBytes (Cache.config cache) wanted
+  store : (ObjectId, Optional Bytes) ->{IO, Exception} Optional ObjectId
+  store = cases
+    (id, Some b) ->
+      writeLocal cache id b
+      None
+    (id, None)   -> Some id
+  List.filterMap store (List.zip wanted fetched)
+
+{{
+Stores one object's bytes under its ID with `PUT /mem/object/<id>`. Idempotent.
+A 400 means the bytes don't hash to the ID, which is a bug here, so it raises.
+}}
+suswa.remote.putObjectBytes :
+  remote.Config -> ObjectId -> Bytes ->{IO, Exception} ()
+suswa.remote.putObjectBytes cfg id bytes =
+  use ObjectId toHex
+  use Text ++
+  checkSize id bytes
+  path = "/mem/object/" ++ toHex id
+  (code, body) = sendRetry cfg PUT path octet bytes
+  if code === 200 then
+    got = decodeReply ("PUT " ++ path) idReply body
+    if got !== id then
+      raiseGeneric
+        ("suswa remote: PUT " ++ path ++ " stored it as " ++ toHex got) ()
+    else ()
+  else unexpected "PUT" path code body
+
+{{
+Uploads objects in framed `POST /mem/objects` batches, and checks that the
+Worker answers with the IDs it should have computed (a 400 is a bug: nothing
+stored). Returns when every batch is stored.
+}}
+suswa.remote.putObjectsBytes :
+  remote.Config -> [(ObjectId, Bytes)] ->{IO, Exception} ()
+suswa.remote.putObjectsBytes cfg items =
+  use List foreach
+  foreach (cases (id, b) -> checkSize id b) items
+  one : [(ObjectId, Bytes)] ->{IO, Exception} ()
+  one batch =
+    use List map
+    use Text ++
+    path = "/mem/objects"
+    payload = frames.encode (map (cases (_, b) -> Some b) batch)
+    (code, body) = sendRetry cfg POST path octet payload
+    if code === 200 then
+      ids = decodeReply ("POST " ++ path) idsReply body
+      if ids !== map (cases (i, _) -> i) batch then
+        raiseGeneric
+          ("suswa remote: POST "
+            ++ path
+            ++ " answered with other IDs than the objects sent")
+          ()
+      else ()
+    else unexpected "POST" path code body
+  foreach one (uploadBatches items)
+
+{{
+Runs a `MemStore` computation through a local cache over the Worker's `/mem`
+routes:
+
+* `get` reads the cached object first (a hit is always valid, objects being
+  immutable), and on a miss fetches it from the Worker and caches it.
+* `put` computes the ID and stores the object in the cache with a pending
+  marker, with no network call at all.
+* `casRef` first uploads every pending object (`Cache.flush`, framed batches),
+  then does the compare-and-set. So a ref only moves after the objects it can
+  reach are stored, and a turn's writes cost one upload plus the
+  compare-and-set.
+* `ref` always asks the Worker.
+
+Objects `put` but never followed by a `casRef` stay pending (on disk) until the
+next `casRef` or `Cache.flush`. Errors are as for `runHttp`.
+}}
+suswa.remote.runCached :
+  remote.Cache -> '{g, MemStore} a ->{g, IO, Exception} a
+suswa.remote.runCached cache thunk = handle thunk() with cachedHandler cache
+
+{{
+Runs a `MemStore` computation against the Worker's `/mem` routes (see
+`docs/CONTRACT-4G.md`), one request per operation:
+
+* `put` computes the ID and PUTs the object.
+* `get` fetches it and decodes it (`None` on a 404).
+* `ref` reads the ref (`None` on a 404).
+* `casRef` is a `POST /mem/cas`: a 409 is `false`.
+
+HTTP and transport errors raise an `Exception` that names the route and status.
+A 422 from the compare-and-set (the Worker lacks the new object) raises too: it
+is a bug here. See `runCached` for the handler that saves round trips.
+}}
+suswa.remote.runHttp : remote.Config -> '{g, MemStore} a ->{g, IO, Exception} a
+suswa.remote.runHttp cfg thunk = handle thunk() with httpHandler cfg
+
+{{
+Runs a `Relay` computation against the Worker's `/chat` and `/jobs` routes (see
+`docs/CONTRACT-4G.md`): `openTurn` is `GET /chat/<id>/turn`, `closeTurn` the
+close POST (retrying a 502 a few times), `postJobs` `POST /jobs` and
+`jobResults` `POST /jobs/status`. HTTP errors raise an `Exception` naming the
+route and status. It composes with `runHttp` or `runCached` by nesting the
+handlers.
+}}
+suswa.remote.runRelay : remote.Config -> '{g, Relay} a ->{g, IO, Exception} a
+suswa.remote.runRelay cfg thunk = handle thunk() with relayHandler cfg
+
+test> suswa.remote.tests.batches = 
+  test.verify do
+    use List map
+    use Nat % range
+    use test ensureEqual
+    id n = ObjectId (fromList.impl (map (_ -> n) (range 0 20)))
+    obj n size = (id n, patternBytes n size)
+    ensureEqual (uploadBatches []) []
+    items = map (n -> obj n 300000) (range 0 10)
+    batches = uploadBatches items
+    ensureEqual (List.flatMap (b -> b) batches) items
+    ensureEqual (List.size batches) 4
+    fits : [(ObjectId, Bytes)] ->{Exception} ()
+    fits b =
+      use Nat + <=
+      total =
+        List.foldLeft (acc item -> acc + Bytes.size (Tuple.at2 item) + 4) 0 b
+      ensure (total <= uploadBatchBytes)
+    List.foreach fits batches
+    small = map (n -> obj (n % 200) 1) (range 0 2500)
+    ensureEqual (map List.size (uploadBatches small)) [1000, 1000, 500]
+    ensureEqual
+      (map List.size (uploadBatches [obj 1 10, obj 2 2000000, obj 3 10]))
+      [1, 1, 1]
+
+test> suswa.remote.tests.codecsEdge = 
+  test.verify do
+    use Either isLeft
+    use codec turn
+    use internal chatPath
+    use remote.codec run
+    use test ensureEqual
+    ensureEqual
+      (run (do Decoder.text()) "\"\\ud83d\\ude00 \\u00e9 \\/\"")
+      (Right "😀 é /")
+    ensureEqual
+      (run
+        jobResultsReply
+        "{\"results\":[{\"key\":\"k\",\"status\":\"done\",\"extra\":1},{\"key\":\"j\",\"status\":\"failed\"}],\"more\":true}")
+      (Right [(JobKey "k", Done ""), (JobKey "j", JobStatus.Failed "")])
+    ensure
+      (isLeft
+        (run
+          jobResultsReply
+          "{\"results\":[{\"key\":\"k\",\"status\":\"weird\"}]}"))
+    ensure (isLeft (run turn "{\"turnId\":\"t\"}"))
+    ensure
+      (isLeft (run turn "{\"turnId\":\"t\",\"messages\":[{\"updateId\":1}]}"))
+    ensure (isLeft (run turn "not json"))
+    ensure (isLeft (run turn ""))
+    ensureEqual (chatPath (ChatId +123)) "123"
+    ensureEqual (chatPath (ChatId -1001234567890)) "-1001234567890"
+    ensureEqual (chatPath (ChatId +0)) "0"
+
+test> suswa.remote.tests.codecsEncode = 
+  test.verify do
+    use Either isLeft mapRight
+    use ObjectId toHex
+    use Text ++
+    use remote.codec run
+    use test ensureEqual
+    id n = ObjectId (fromList.impl (List.map (_ -> n) (Nat.range 0 20)))
+    hexOf n = toHex (id n)
+    ensureEqual
+      (encodeCas (RefName "refs/agents/a") None (id 1))
+      ("{\"name\":\"refs/agents/a\",\"expected\":null,\"new\":\""
+        ++ hexOf 1
+        ++ "\"}")
+    ensureEqual
+      (encodeCas (RefName "refs/x") (Some (id 2)) (id 1))
+      ("{\"name\":\"refs/x\",\"expected\":\""
+        ++ hexOf 2
+        ++ "\",\"new\":\""
+        ++ hexOf 1
+        ++ "\"}")
+    ensureEqual (encodeIds []) "{\"ids\":[]}"
+    ensureEqual
+      (encodeIds [id 1, id 2])
+      ("{\"ids\":[\"" ++ hexOf 1 ++ "\",\"" ++ hexOf 2 ++ "\"]}")
+    ensureEqual (encodeKeys [JobKey "ab"]) "{\"keys\":[\"ab\"]}"
+    ensureEqual
+      (encodeClose None "v" (id 3))
+      ("{\"reply\":null,\"view\":\"v\",\"head\":\"" ++ hexOf 3 ++ "\"}")
+    ensureEqual
+      (encodeClose (Some "a\"b\\c\nd") "" (id 3))
+      ("{\"reply\":\"a\\\"b\\\\c\\nd\",\"view\":\"\",\"head\":\""
+        ++ hexOf 3
+        ++ "\"}")
+    ensureEqual (run idReply ("{\"id\":\"" ++ hexOf 4 ++ "\"}")) (Right (id 4))
+    ensureEqual
+      (run idsReply ("{\"ids\":[\"" ++ hexOf 4 ++ "\",\"" ++ hexOf 5 ++ "\"]}"))
+      (Right [id 4, id 5])
+    ensureEqual
+      (mapRight
+        Map.toList
+        (run
+          refsReply
+          ("{\"refs\":{\"refs/a\":\""
+            ++ hexOf 6
+            ++ "\",\"refs/b\":\""
+            ++ hexOf 7
+            ++ "\"}}")))
+      (Right [("refs/a", id 6), ("refs/b", id 7)])
+    ensureEqual (run refsReply "{\"refs\":{}}" |> mapRight Map.size) (Right 0)
+    ensureEqual (run queuedReply "{\"queued\":3}") (Right 3)
+    ensureEqual
+      (run closedReply "{\"closed\":true,\"nextTurn\":false}") (Right true)
+    ensureEqual (run closedReply "{\"closed\":false}") (Right false)
+    ensureEqual
+      (run missingReply "{\"ok\":false,\"missing\":\"ab\"}")
+      (Right (Some "ab"))
+    ensureEqual (run missingReply "{\"ok\":false}") (Right None)
+    ensure (isLeft (run idReply "{\"id\":\"xyz\"}"))
+    ensure (isLeft (run idReply ("{\"id\":\"" ++ toHex (id 1) ++ "\"")))
+    ensure (isLeft (run idReply "{}"))
+    ensure (isLeft (run idReply "[]"))
+    ensure (isLeft (run queuedReply "{\"queued\":-1}"))
+    ensure (isLeft (run queuedReply "{\"queued\":\"3\"}"))
+
+test> suswa.remote.tests.codecsRoundTrip = 
+  test.verify do
+    use Json toText
+    use List map
+    use Nat +
+    use Text ++
+    use codec turnJson
+    use remote.codec run
+    use test ensureEqual
+    texts =
+      [ ""
+      , "plain"
+      , "quote \" backslash \\ slash / tab \t newline \n cr \r"
+      , "control "
+          ++ fromCharList (map fromNat.impl [1, 31, 0, 8, 12, 127, 8232, 8233])
+          ++ " end"
+      , "héllo wörld ✓ ñ 日本語"
+      , "emoji 😀 and 𝒳 outside the BMP"
+      , "<script>&amp;</script> \8232 \8233"
+      , Text.repeat 5000 "long line "
+      ]
+    msg n t = InMessage n (n + 1) t 1763800000 t
+    msgs =
+      map (cases (t, i) -> msg (9007199254740993 + i) t) (List.indexed texts)
+    ms = msgs
+    turn = Turn (TurnId "turn-\"1\"") ms
+    ensureEqual (run codec.turn (toText (turnJson turn))) (Right turn)
+    ensureEqual
+      (run codec.turn (toText (turnJson (Turn (TurnId "t") []))))
+      (Right (Turn (TurnId "t") []))
+    List.foreach
+      (m -> ensureEqual (run inMessage (toText (inMessageJson m))) (Right m))
+      msgs
+    jobs = map (t -> remote.jobSpec tests.compactor "@cf/meta/llama" t t) texts
+    ensureEqual
+      (run (do Decoder.array codec.jobSpec ()) (jobsArray (encodeJobs jobs)))
+      (Right jobs)
+    statuses =
+      [ Done "summary:é\n✓"
+      , Done ""
+      , JobStatus.Failed "model said \"no\""
+      , JobStatus.Pending
+      , Unknown
+      ]
+    entries = map (s -> (JobKey (statusKey s), s)) statuses
+    reply =
+      toText
+        (Json.object
+          [ ( "results"
+            , Json.array (map (cases (k, s) -> jobResultJson k s) entries)
+            )
+          ])
+    ensureEqual (run jobResultsReply reply) (Right entries)
+
+{{
+A fixed compactor ID.
+}}
+suswa.remote.tests.compactor : CompactorId
+suswa.remote.tests.compactor =
+  CompactorId (ObjectId (fromList.impl (Nat.range 1 21)))
+
+test> suswa.remote.tests.config = 
+  test.verify do
+    use Config parse
+    use Either isLeft
+    use remote.Config Config
+    use test ensureEqual
+    parsed =
+      parse
+        "# comment\n\nurl = https://w.example.workers.dev/ \ntoken=abc=def\nother=1\n"
+    ensureEqual
+      parsed (Right (Config "https://w.example.workers.dev" "abc=def"))
+    ensureEqual
+      (parse "url=http://127.0.0.1:8787\ntoken=t")
+      (Right (Config "http://127.0.0.1:8787" "t"))
+    ensure (isLeft (parse "url=https://x"))
+    ensure (isLeft (parse "token=t"))
+    ensure (isLeft (parse "url=ftp://x\ntoken=t"))
+    ensure (isLeft (parse "url=https://x\ntoken="))
+    ensure (isLeft (parse "url=https://x\ngarbage\ntoken=t"))
+    ensureEqual (Config.normalize "https://x///") "https://x"
+
+test> suswa.remote.tests.framing = 
+  test.verify do
+    use Bytes empty
+    use Either isLeft
+    use Text toUtf8
+    use frames decode encode
+    use test ensureEqual
+    ensureEqual (encode []) empty
+    ensureEqual (decode empty) (Right [])
+    ensureEqual (encode [Some (toUtf8 "ab")]) 0xs000000026162
+    ensureEqual (encode [None]) 0xsffffffff
+    ensureEqual (encode [Some empty]) 0xs00000000
+    big = patternBytes 7 70000
+    samples =
+      [ []
+      , [Some empty]
+      , [None]
+      , [None, None]
+      , [Some (toUtf8 "a"), None, Some empty, Some big, None]
+      , [Some big, Some big]
+      , [Some 0xs00000005, Some 0xsffffffff]
+      ]
+    List.foreach (c -> ensureEqual (decode (encode c)) (Right c)) samples
+    ensureEqual
+      (decode (encode [Some (encode [Some (toUtf8 "x")])]))
+      (Right [Some (encode [Some (toUtf8 "x")])])
+    ensure (isLeft (decode 0xs00))
+    ensure (isLeft (decode 0xs000000))
+    ensure (isLeft (decode 0xs000000030102))
+    ensure (isLeft (decode 0xs00000001010000))
+    ensure (isLeft (decode 0xsfffffffe01))
+    ensure (isLeft (decode (encode [Some (toUtf8 "abc")] |> Bytes.take 6)))
+
+suswa.remote.tests.io.batchScenario :
+  remote.Config -> Text ->{IO, Exception} [Result]
+suswa.remote.tests.io.batchScenario cfg dir =
+  use Cache pending
+  use List map size
+  use MemStore casRef get
+  use Nat +
+  use Object canonical
+  use Optional getOrBug
+  use Text ++
+  use io count
+  use remote.tests.io http
+  use test ensureEqual
+  cache = Cache.open cfg (dir ++ "/a")
+  name = RefName "refs/test/batch"
+  objs = map (n -> Object.Blob (patternBytes n (100 + n))) (Nat.range 0 5)
+  reset cfg
+  ids = runCached cache do map MemStore.put objs
+  afterPut = count cfg "/"
+  pendingBeforeCas = size (pending cache)
+  got = runCached cache do map get ids
+  afterGet = count cfg "/"
+  head = getOrBug "ids" (List.head ids)
+  ok = runCached cache do casRef name None head
+  objectPosts = count cfg "/mem/objects"
+  objectGets = count cfg "/mem/object/"
+  casPosts = count cfg "/mem/cas"
+  total = count cfg "/mem"
+  pendingAfter = size (pending cache)
+  onWorker = http cfg do map get ids
+  refOnWorker = http cfg do MemStore.ref name
+  reset cfg
+  ok2 = 
+    runCached cache do casRef name (Some head) (getOrBug "ids" (List.last ids))
+  second = count cfg "/mem/objects"
+  secondCas = count cfg "/mem/cas"
+  test.verify do
+    ensureEqual ids (map Object.id objs)
+    labeled "put makes no request" do
+      ensureEqual afterPut 0
+      ensureEqual pendingBeforeCas 5
+    labeled "get of a put object is a local hit" do
+      ensureEqual got (map (o -> Some (canonical o)) objs)
+      ensureEqual afterGet 0
+    labeled "casRef: one framed upload, then the compare-and-set" do
+      ensure ok
+      ensureEqual objectPosts 1
+      ensureEqual objectGets 0
+      ensureEqual casPosts 1
+      ensureEqual total 2
+      ensureEqual pendingAfter 0
+    labeled "the objects and the ref are on the Worker" do
+      ensureEqual onWorker (map (o -> Some (canonical o)) objs)
+      ensureEqual refOnWorker (Some head)
+    labeled "a later casRef has nothing to upload" do
+      ensure ok2
+      ensureEqual second 0
+      ensureEqual secondCas 1
+
+{{
+A blob of about `n` bytes that depends on `seed` (built from 1000-byte pieces,
+so it's quick).
+}}
+suswa.remote.tests.io.blob : Nat -> Nat -> Object
+suswa.remote.tests.io.blob seed n =
+  use Bytes ++
+  use Nat /
+  piece = patternBytes seed 1000
+  Object.Blob
+    (remote.cat (List.replicate (n / 1000) do piece)
+      ++ Text.toUtf8 (Nat.toText seed))
+
+{{
+A cache handler's `put` makes no request (the fake counts them), `get` of its
+own objects makes none either, and `casRef` costs one framed upload plus the
+compare-and-set.
+}}
+suswa.remote.tests.io.cacheBatching : '{IO, Exception} [Result]
+suswa.remote.tests.io.cacheBatching = do
+  scenario cfg = withScratch (dir -> batchScenario cfg dir)
+  withFake scenario
+
+{{
+The laws against the cache handler over a scratch directory and the fake
+Worker.
+}}
+suswa.remote.tests.io.cacheLaws : '{IO, Exception} [Result]
+suswa.remote.tests.io.cacheLaws = do
+  scenario cfg = withScratch (dir -> cacheScenario cfg dir)
+  withFake scenario
+
+{{
+Objects put by a process that died before its `casRef` are uploaded by the next
+`casRef`.
+}}
+suswa.remote.tests.io.cacheResume : '{IO, Exception} [Result]
+suswa.remote.tests.io.cacheResume = do
+  scenario cfg = withScratch (dir -> resumeScenario cfg dir)
+  withFake scenario
+
+suswa.remote.tests.io.cacheScenario :
+  remote.Config -> Text ->{IO, Exception} [Result]
+suswa.remote.tests.io.cacheScenario cfg dir =
+  use Text ++
+  cache = Cache.open cfg (dir ++ "/cache")
+  laws.verify (h -> runCached cache h)
+
+{{
+A second cache directory reads another's objects through the Worker; `prefetch`
+batches.
+}}
+suswa.remote.tests.io.cacheShared : '{IO, Exception} [Result]
+suswa.remote.tests.io.cacheShared = do
+  scenario cfg = withScratch (dir -> sharedScenario cfg dir)
+  withFake scenario
+
+{{
+`Config.fromFile` reads the `key=value` file; a missing file is a `Left`.
+}}
+suswa.remote.tests.io.config : '{IO, Exception} [Result]
+suswa.remote.tests.io.config = do withScratch configScenario
+
+suswa.remote.tests.io.configScenario : Text ->{IO, Exception} [Result]
+suswa.remote.tests.io.configScenario dir =
+  use Text ++
+  path = dir ++ "/config"
+  writeFileUtf8
+    (FilePath path)
+    "# written by the bootstrap script\nurl=https://agentmem.example.workers.dev/\ntoken=secret-token\n"
+  good = fromFile path
+  missing = fromFile (dir ++ "/nope")
+  test.verify do
+    test.ensureEqual
+      good
+      (Right
+        (remote.Config.Config
+          "https://agentmem.example.workers.dev" "secret-token"))
+    ensure (Either.isLeft missing)
+
+{{
+How many requests the fake has seen whose path starts with `prefix` (`/_test/`
+ones excluded).
+}}
+suswa.remote.tests.io.count : remote.Config -> Text ->{IO, Exception} Nat
+suswa.remote.tests.io.count cfg prefix =
+  use Text ++
+  (code, body) =
+    internal.send
+      cfg GET ("/_test/count?prefix=" ++ internal.pct prefix) None Bytes.empty
+  if code === 200 then
+    decodeReply "/_test/count" (do object.at! "count" Decoder.nat) body
+  else unexpected "GET" "/_test/count" code body
+
+{{
+HTTP errors become exceptions that name the route; 409 is `false`; 422 is
+raised.
+}}
+suswa.remote.tests.io.errors : '{IO, Exception} [Result]
+suswa.remote.tests.io.errors = do withFake errorsScenario
+
+suswa.remote.tests.io.errorsScenario : remote.Config ->{IO, Exception} [Result]
+suswa.remote.tests.io.errorsScenario cfg =
+  use Bytes empty
+  use MemStore casRef ref
+  use Object Blob
+  use ObjectId toHex
+  use Text ++ toUtf8
+  use internal send
+  use io failure has
+  use remote.Config Config
+  use remote.tests.io http
+  use test ensureEqual
+  name = RefName "refs/test/errors"
+  odd = RefName "refs/agents/é+&=#?%/x y"
+  fine = RefName "refs/agents/é+&=#?%/xy"
+  o = Blob (toUtf8 "stored")
+  id = http cfg do MemStore.put o
+  unstored = Object.id (Blob (toUtf8 "not stored"))
+  bad = Config (remote.Config.baseUrl cfg) "wrong"
+  unauthorized = failure do http bad do ref name
+  missing422 = failure do http cfg do casRef name None unstored
+  mismatch = http cfg do casRef name (Some id) id
+  invalidName = failure do http cfg do ref odd
+  longName = 
+    failure do http cfg do ref (RefName ("refs/" ++ Text.repeat 1000 "x"))
+  created = http cfg do casRef fine None id
+  readFine = http cfg do ref fine
+  listed = listRefs cfg "refs/agents/"
+  refused = Config "http://127.0.0.1:1" "t"
+  down = failure do http refused do ref name
+  wrongId = toHex unstored
+  (c400, _) =
+    send cfg PUT ("/mem/object/" ++ wrongId) octet (toUtf8 "other bytes")
+  (c400b, _) = send cfg POST "/mem/objects" octet 0xs0000000901
+  (c413, _) = send cfg POST "/mem/objects" octet (patternBytes 1 1100000)
+  (c404, _) = send cfg GET "/mem/nothing" None empty
+  (c401, _) = send bad GET "/mem/refs?prefix=refs/" None empty
+  (cHealth, _) = send bad GET "/health" None empty
+  test.verify do
+    ensure (has "401" unauthorized)
+    labeled "a 422 from casRef is raised" do
+      ensure (has "doesn't have object" missing422)
+      ensure (has (toHex unstored) missing422)
+    labeled "a 409 is false" do ensure (Boolean.not mismatch)
+    ensure (has "400" invalidName)
+    ensure (has "400" longName)
+    labeled "ref names with URL-special characters survive" do
+      ensure created
+      ensureEqual readFine (Some id)
+      ensureEqual (Map.toList listed) [("refs/agents/é+&=#?%/xy", id)]
+    labeled "a refused connection is an error naming the route" do
+      ensure (has "GET /mem/ref" down)
+    labeled "the Worker's own checks" do
+      ensureEqual c400 400
+      ensureEqual c400b 400
+      ensureEqual c413 413
+      ensureEqual c404 404
+      ensureEqual c401 401
+      ensureEqual cHealth 200
+
+{{
+The error message of a computation that is expected to raise, or `"NO ERROR"`.
+}}
+suswa.remote.tests.io.failure : '{IO, Exception} a ->{IO} Text
+suswa.remote.tests.io.failure thunk = match catch thunk with
+  Left f  -> Failure.message f
+  Right _ -> "NO ERROR"
+
+{{
+The token the fake Worker expects.
+}}
+suswa.remote.tests.io.fakeToken : Text
+suswa.remote.tests.io.fakeToken = "fake-token"
+
+suswa.remote.tests.io.has.doc : Doc
+suswa.remote.tests.io.has.doc = {{ Whether `needle` occurs in `hay`. }}
+
+{{
+Runs `thunk` against the Worker through the plain HTTP handler.
+}}
+suswa.remote.tests.io.http : remote.Config -> '{MemStore} a ->{IO, Exception} a
+suswa.remote.tests.io.http cfg thunk = runHttp cfg thunk
+
+{{
+The laws against the HTTP handler and the fake Worker.
+}}
+suswa.remote.tests.io.httpLaws : '{IO, Exception} [Result]
+suswa.remote.tests.io.httpLaws = do
+  scenario cfg = laws.verify (h -> runHttp cfg h)
+  withFake scenario
+
+suswa.remote.tests.io.isDone : JobStatus -> Boolean
+suswa.remote.tests.io.isDone = cases
+  Done _ -> true
+  _      -> false
+
+{{
+`Relay` jobs end to end against the fake: posting, status, re-queueing,
+chunking.
+}}
+suswa.remote.tests.io.jobs : '{IO, Exception} [Result]
+suswa.remote.tests.io.jobs = do withFake jobsScenario
+
+suswa.remote.tests.io.jobsScenario : remote.Config ->{IO, Exception} [Result]
+suswa.remote.tests.io.jobsScenario cfg =
+  use JobSpec key
+  use List +: all map replicate size
+  use Nat >= range
+  use Relay postJobs
+  use Text repeat
+  use io count failure has
+  use remote jobSpec runRelay
+  use test ensureEqual
+  c = tests.compactor
+  model = "@cf/meta/llama-3.1-8b-instruct"
+  prompt n =
+    "The quick brown fox jumps over the lazy dog, again and again "
+      Text.++ Nat.toText n
+  specs = map (n -> jobSpec c model "system é" (prompt n)) (range 0 3)
+  keys = map key specs
+  unknownKey = JobKey "ab"
+  before = runRelay cfg do jobResults (unknownKey +: keys)
+  runRelay cfg do postJobs specs
+  after = runRelay cfg do jobResults (keys List.++ [unknownKey])
+  runRelay cfg do postJobs specs
+  runRelay cfg do postJobs []
+  wrongModel = 
+    failure do runRelay cfg do postJobs [jobSpec c "@cf/other" "s" "p"]
+  wrongKey = 
+    failure do
+      runRelay cfg do
+        postJobs [JobSpec.key.set (JobKey "00") (jobSpec c model "s" "p")]
+  _ =
+    testPost
+      cfg
+      "/_test/fail_jobs"
+      (Json.toText
+        (Json.object
+          [("keys", Json.array (map (k -> Json.text (codec.keyText k)) keys))]))
+  failed = runRelay cfg do jobResults keys
+  runRelay cfg do postJobs specs
+  requeued = runRelay cfg do jobResults keys
+  many = map (n -> JobKey (Nat.toText n)) (range 0 2500)
+  reset cfg
+  manyResults = runRelay cfg do jobResults many
+  statusPosts = count cfg "/jobs/status"
+  bigPrompt n = repeat 30000 "word " Text.++ Nat.toText n
+  bigSpecs = map (n -> jobSpec c model "s" (bigPrompt n)) (range 0 20)
+  reset cfg
+  runRelay cfg do postJobs bigSpecs
+  bigPosts = count cfg "/jobs"
+  bigAfter = runRelay cfg do jobResults (map key bigSpecs)
+  tooBig = 
+    failure do
+      runRelay cfg do postJobs [jobSpec c model "s" (repeat 250000 "word ")]
+  test.verify do
+    summary n = Done ("summary:" Text.++ Text.take 40 (prompt n))
+    labeled "postJobs and jobResults" do
+      use List ++
+      ensureEqual before (replicate 4 do Unknown)
+      ensureEqual after (map summary (range 0 3) ++ [Unknown])
+    labeled "bad jobs are errors" do
+      ensure (has "400" wrongModel)
+      ensure (has "400" wrongKey)
+    labeled "failed jobs are re-queued by posting them again" do
+      ensureEqual failed (replicate 3 do JobStatus.Failed "model error (test)")
+      ensureEqual requeued (map summary (range 0 3))
+    labeled "many keys are chunked" do
+      ensureEqual (size manyResults) 2500
+      ensure (all (s -> s === Unknown) manyResults)
+      ensureEqual statusPosts 3
+    labeled "big batches of jobs are split" do
+      ensure (bigPosts >= 2)
+      ensureEqual (size bigAfter) 20
+      ensure (all io.isDone bigAfter)
+      ensure (has "1 MB" tooBig)
+
+{{
+`Relay` end to end against the fake: turns, closing with a 502 retry, and jobs.
+}}
+suswa.remote.tests.io.relay : '{IO, Exception} [Result]
+suswa.remote.tests.io.relay = do withFake relayScenario
+
+suswa.remote.tests.io.relayScenario : remote.Config ->{IO, Exception} [Result]
+suswa.remote.tests.io.relayScenario cfg =
+  use Relay openTurn
+  use Turn messages turnId
+  use io has testGet
+  use remote runRelay
+  use test ensureEqual
+  groupId = Int.negate +1001234
+  chat = ChatId groupId
+  other = ChatId +77
+  m1 = InMessage 101 11 "Ann Lee" 1763800000 "hello \"world\" 😀\nline two"
+  m2 = InMessage 102 12 "@bob" 1763800001 "second"
+  m3 = InMessage 103 13 "Ann Lee" 1763800002 "third, arrives during the turn"
+  head = Object.id (Object.Blob (Text.toUtf8 "head"))
+  chatJson n ms =
+    Json.toText
+      (Json.object
+        [ ("chat", Json.int n)
+        , ("messages", Json.array (List.map inMessageJson ms))
+        ])
+  noTurn = runRelay cfg do openTurn chat
+  _ = testPost cfg "/_test/turn" (chatJson groupId [m1, m2])
+  turn1 = runRelay cfg do openTurn chat
+  otherTurn = runRelay cfg do openTurn other
+  _ = testPost cfg "/_test/turn" (chatJson groupId [m3])
+  stillTurn1 = runRelay cfg do openTurn chat
+  turnId1 = match turn1 with
+    Some t -> turnId t
+    None   -> TurnId "none"
+  long = Text.repeat 5000 "é"
+  runRelay cfg do closeTurn chat turnId1 (Some long) "VIEW 1" head
+  runRelay cfg do closeTurn chat turnId1 (Some "again") "VIEW X" head
+  runRelay cfg do closeTurn chat (TurnId "nope") None "VIEW X" head
+  turn2 = runRelay cfg do openTurn chat
+  turnId2 = match turn2 with
+    Some t -> turnId t
+    None   -> TurnId "none"
+  replies1 = statusReplies (testGet cfg "/_test/replies")
+  chatState = testGet cfg "/_test/chat/-1001234"
+  _ = testPost cfg "/_test/telegram_failures" "{\"count\":2}"
+  runRelay cfg do closeTurn chat turnId2 (Some "retried") "VIEW 2" head
+  turn3 = runRelay cfg do openTurn chat
+  replies2 = statusReplies (testGet cfg "/_test/replies")
+  _ = testPost cfg "/_test/turn" (chatJson +77 [m1])
+  openOther = runRelay cfg do openTurn other
+  otherId = match openOther with
+    Some t -> turnId t
+    None   -> TurnId "none"
+  _ = testPost cfg "/_test/telegram_failures" "{\"count\":10}"
+  giveUp = 
+    io.failure do runRelay cfg do closeTurn other otherId (Some "x") "V" head
+  stillOpen = runRelay cfg do openTurn other
+  runRelay cfg do closeTurn other otherId None "V" head
+  closedOther = runRelay cfg do openTurn other
+  test.verify do
+    labeled "openTurn" do
+      use Optional map
+      ensureEqual noTurn None
+      ensureEqual (map messages turn1) (Some [m1, m2])
+      ensureEqual otherTurn None
+      ensureEqual (map messages stillTurn1) (Some [m1, m2])
+    labeled
+      "closeTurn sends the reply in 4096-character parts and opens the next turn"
+      do
+      use Optional map
+      ensureEqual replies1 [(long, 2)]
+      ensure (has "VIEW 1" chatState)
+      ensureEqual (map messages turn2) (Some [m3])
+      ensure (map turnId turn2 !== Some turnId1)
+    labeled "a 502 is retried, then raised" do
+      ensureEqual turn3 None
+      ensureEqual (List.map (cases (t, _) -> t) replies2) [long, "retried"]
+      ensure (has "502" giveUp)
+      ensure (isSome stillOpen)
+      ensureEqual closedOther None
+
+suswa.remote.tests.io.repliesDecoder : '{Decoder} [(Text, Nat)]
+suswa.remote.tests.io.repliesDecoder =
+  do object.at! "replies" (Decoder.array replyDecoder)
+
+{{
+One reply as the fake reports it: its text and how many Telegram parts it was
+sent in.
+}}
+suswa.remote.tests.io.replyDecoder : '{Decoder} (Text, Nat)
+suswa.remote.tests.io.replyDecoder =
+  do
+    ( object.at! "text" Decoder.text
+    , List.size (object.at! "parts" (Decoder.array Decoder.text))
+    )
+
+{{
+Clears the fake's request log.
+}}
+suswa.remote.tests.io.reset : remote.Config ->{IO, Exception} ()
+suswa.remote.tests.io.reset cfg =
+  _ = testPost cfg "/_test/reset" "{}"
+  ()
+
+suswa.remote.tests.io.resumeScenario :
+  remote.Config -> Text ->{IO, Exception} [Result]
+suswa.remote.tests.io.resumeScenario cfg dir =
+  use Cache open
+  use List head map
+  use MemStore casRef get put
+  use Object canonical
+  use Optional getOrBug
+  use Text ++
+  use io blob failure has
+  use remote.tests.io http
+  use test ensureEqual
+  name = RefName "refs/test/resume"
+  o = Object.Blob (Text.toUtf8 "written before a crash")
+  first = open cfg (dir ++ "/c")
+  id = runCached first do put o
+  pendingThen = List.size (Cache.pending first)
+  workerThen = http cfg do get id
+  second = open cfg (dir ++ "/c")
+  ok = runCached second do casRef name None id
+  workerNow = http cfg do get id
+  blobs = map (n -> blob n 100000) (Nat.range 0 30)
+  reset cfg
+  bigIds = runCached second do map put blobs
+  bigOk = 
+    runCached second do casRef name (Some id) (getOrBug "ids" (head bigIds))
+  posts = io.count cfg "/mem/objects"
+  third = open cfg (dir ++ "/other")
+  readBack = runCached third do map get bigIds
+  huge = blob 99 1100000
+  hugeCache = runCached second do put huge
+  hugeErr = 
+    failure do
+      runCached second do
+        casRef name (Some (getOrBug "ids" (head bigIds))) hugeCache
+  hugeHttp = failure do http cfg do put huge
+  test.verify do
+    ensureEqual pendingThen 1
+    ensureEqual workerThen None
+    ensure ok
+    ensureEqual workerNow (Some (canonical o))
+    labeled "uploads stay under the request limit" do
+      ensure bigOk
+      ensureEqual posts 4
+      ensureEqual readBack (map (b -> Some (canonical b)) blobs)
+    labeled "an object over 1 MB is refused" do
+      ensure (has "1 MB" hugeErr)
+      ensure (has "1 MB" hugeHttp)
+
+suswa.remote.tests.io.sharedScenario :
+  remote.Config -> Text ->{IO, Exception} [Result]
+suswa.remote.tests.io.sharedScenario cfg dir =
+  use Cache open
+  use List head map
+  use MemStore get
+  use Object Blob canonical
+  use Optional getOrBug
+  use Text toUtf8
+  use io count
+  use test ensureEqual
+  a = open cfg (dir Text.++ "/a")
+  b = open cfg (dir Text.++ "/b")
+  c = open cfg (dir Text.++ "/c")
+  name = RefName "refs/test/shared"
+  objs = map (n -> Blob (patternBytes n 50)) (Nat.range 0 4)
+  unknown = Object.id (Blob (toUtf8 "never stored"))
+  ids = runCached a do map MemStore.put objs
+  _ = runCached a do MemStore.casRef name None (getOrBug "ids" (head ids))
+  reset cfg
+  viaB = runCached b do map get ids
+  getsB = count cfg "/mem/object/"
+  viaB2 = runCached b do map get ids
+  getsB2 = count cfg "/mem/object/"
+  refB = runCached b do MemStore.ref name
+  missingB = runCached b do get unknown
+  reset cfg
+  absent = prefetch c (ids List.++ [unknown])
+  prefetchPosts = count cfg "/mem/objects/get"
+  prefetchAgain = prefetch c ids
+  prefetchPostsAgain = count cfg "/mem/objects/get"
+  viaC = runCached c do map get ids
+  getsC = count cfg "/mem/object/"
+  damaged = FilePath (internal.objectPath c (getOrBug "ids" (head ids)))
+  writeFile damaged (toUtf8 "garbage")
+  repaired = runCached c do get (getOrBug "ids" (head ids))
+  test.verify do
+    expected = map (o -> Some (canonical o)) objs
+    labeled "a second cache on a fresh directory reads what the first wrote" do
+      ensureEqual viaB expected
+      ensureEqual getsB 4
+      ensureEqual viaB2 expected
+      ensureEqual getsB2 4
+      ensureEqual refB (Some (getOrBug "ids" (head ids)))
+      ensureEqual missingB None
+    labeled "prefetch" do
+      ensureEqual absent [unknown]
+      ensureEqual prefetchPosts 1
+      ensureEqual prefetchAgain []
+      ensureEqual prefetchPostsAgain 1
+      ensureEqual viaC expected
+      ensureEqual getsC 0
+    labeled "a damaged cache file is refetched" do
+      ensureEqual repaired (Some (canonical (getOrBug "ids" (head objs))))
+
+suswa.remote.tests.io.statusReplies : Text ->{Exception} [(Text, Nat)]
+suswa.remote.tests.io.statusReplies body =
+  match remote.codec.run repliesDecoder body with
+    Right r -> r
+    Left e  -> raiseGeneric e ()
+
+{{
+Gets a `/_test/` route and returns the reply text.
+}}
+suswa.remote.tests.io.testGet : remote.Config -> Text ->{IO, Exception} Text
+suswa.remote.tests.io.testGet cfg path =
+  (code, reply) = internal.send cfg GET path None Bytes.empty
+  if code === 200 then fromUtf8 reply else unexpected "GET" path code reply
+
+{{
+Posts JSON to a `/_test/` route and returns the reply text.
+}}
+suswa.remote.tests.io.testPost :
+  remote.Config -> Text -> Text ->{IO, Exception} Text
+suswa.remote.tests.io.testPost cfg path body =
+  (code, reply) = internal.send cfg POST path internal.json (Text.toUtf8 body)
+  if code === 200 then fromUtf8 reply else unexpected "POST" path code reply
+
+{{
+Starts the fake Worker ({suswa.testing.worker.start}) in this process and runs
+`f` with a {type remote.Config} that points at it.
+}}
+suswa.remote.tests.io.withFake :
+  (remote.Config ->{g, IO, Exception} a) ->{g, IO, Exception} a
+suswa.remote.tests.io.withFake f =
+  use Text ++
+  token = fakeToken
+  port = worker.start token
+  f (remote.Config.Config ("http://127.0.0.1:" ++ Nat.toText port) token)
+
+test> suswa.remote.tests.jobKey = 
+  test.verify do
+    use ObjectId fromHex
+    use Optional getOrBug
+    use remote jobKey
+    use test ensureEqual
+    hex = "0123456789abcdef0123456789abcdef01234567"
+    c = CompactorId (getOrBug "hex" (fromHex hex))
+    ensureEqual
+      (jobKey c "You are a summarizer." "héllo wörld ✓ \n second line")
+      (JobKey
+        "fe482f061bebd39c10e6f533d96398b79a7442eedb139c612888caaeab158f0d")
+    ensureEqual
+      (jobKey c "" "")
+      (JobKey
+        "063c1de5ca76b9c56c1c07db60c8805a36a6eda0a18ab9a2c511b10dadb778c5")
+    ensure (jobKey c "a" "bc" !== jobKey c "ab" "c")
+    ensure (jobKey c "a" "" !== jobKey c "" "a")
+    other =
+      CompactorId
+        (getOrBug "hex" (fromHex "ff23456789abcdef0123456789abcdef01234567"))
+    ensure (jobKey c "s" "p" !== jobKey other "s" "p")
+    spec = remote.jobSpec c "@cf/m" "s" "p"
+    ensureEqual (JobSpec.key spec) (jobKey c "s" "p")
+    ensureEqual (JobSpec.model spec) "@cf/m"
+
+{{
+Pulls the `jobs` array out of a `POST /jobs` body.
+}}
+suswa.remote.tests.jobsArray : Text -> Text
+suswa.remote.tests.jobsArray body = match tryFromText body with
+  Right (Object kvs) ->
+    match List.find (cases (k, _) -> k === "jobs") kvs with
+      Some (_, j) -> Json.toText j
+      None        -> "null"
+  _                  -> "null"
+
+{{
+Bytes of the given length, with a pattern that depends on the seed.
+}}
+suswa.remote.tests.patternBytes : Nat -> Nat -> Bytes
+suswa.remote.tests.patternBytes seed n =
+  use Nat % * +
+  fromList.impl (List.map (i -> (i * 31 + seed) % 256) (Nat.range 0 n))
+
+test> suswa.remote.tests.pct = test.verify do
+  use internal pct
+  use test ensureEqual
+  ensureEqual (pct "refs/agents/a-b_c.d~e") "refs%2Fagents%2Fa-b_c.d~e"
+  ensureEqual (pct "a b&c=d?e#f+g%") "a%20b%26c%3Dd%3Fe%23f%2Bg%25"
+  ensureEqual (pct "é✓") "%C3%A9%E2%9C%93"
+  ensureEqual (pct "") ""
+
+{{
+The text of a status, to make distinct keys.
+}}
+suswa.remote.tests.statusKey : JobStatus -> Text
+suswa.remote.tests.statusKey = cases
+  Done t             -> "done" Text.++ t
+  JobStatus.Failed t -> "failed" Text.++ t
+  JobStatus.Pending  -> "pending"
+  Unknown            -> "unknown"
+
+{{
+The most bytes in one request body: the contract caps every body at 1 MB (413
+above), and 1,000,000 is safe whichever way the Worker counts a megabyte. A
+framed upload batch (4 length bytes per object plus the objects) stays within
+it, and an object that can't fit in a body of its own can't be stored at all.
+}}
+suswa.remote.uploadBatchBytes : Nat
+suswa.remote.uploadBatchBytes = 1000000
+
+{{
+Splits `(id, bytes)` pairs into upload batches, each within `uploadBatchBytes`
+and `uploadBatchObjects`.
+}}
+suswa.remote.uploadBatches : [(ObjectId, Bytes)] -> [[(ObjectId, Bytes)]]
+suswa.remote.uploadBatches items =
+  use List +: reverse
+  use Nat + > >=
+  step :
+    ([[(ObjectId, Bytes)]], [(ObjectId, Bytes)], Nat)
+    -> (ObjectId, Bytes)
+    -> ([[(ObjectId, Bytes)]], [(ObjectId, Bytes)], Nat)
+  step = cases
+    (done, cur, size), (id, b) ->
+      n = Bytes.size b
+      if
+        List.size cur > 0
+          && (size + n + 4 > uploadBatchBytes
+            || List.size cur >= keysPerStatus) then
+        (reverse cur +: done, [(id, b)], n + 4)
+      else (done, (id, b) +: cur, size + n + 4)
+  (done, cur, _) = List.foldLeft step ([], [], 0) items
+  all = if List.isEmpty cur then done else reverse cur +: done
+  reverse all
+
+suswa.remote.uploadBatchObjects.doc : Doc
+suswa.remote.uploadBatchObjects.doc = {{ Most objects in one upload batch. }}
+
+suswa.turn.testing.has : Text -> Text -> Boolean
+suswa.turn.testing.has needle t = isSome (Text.indexOf needle t)
+
+---- Anything below this line is ignored by Unison.
+

@@ -7,6 +7,7 @@ load(
     "//rules_unison:defs.bzl",
     "unison_binary",
     "unison_namespace",
+    "unison_program_test",
     "unison_source",
     "unison_test",
 )
@@ -26,6 +27,16 @@ unison_test(
     name = "tests",
     size = "large",  # slow CI runners need more than the default 300 s
     namespace = ":tests_namespace",
+)
+
+# The fake Worker and Anthropic API, and the checks, are Unison too.
+unison_program_test(
+    name = "harness_e2e_test",
+    size = "medium",
+    args = ["$(rootpath :harness)"],
+    codebase = "//codebase:suswa",
+    data = [":harness"],
+    main = "suswa.harness.e2e.main",
 )
 
 # Phase 0 libc probe, compiled (macOS only for now).
@@ -52,16 +63,16 @@ unison_binary(
 )
 
 # Kills the service at random moments, with a scripted model.
-py_test(
+unison_program_test(
     name = "local_crash_test",
     size = "medium",
-    srcs = ["local/e2e_test.py"],
     args = [
         "crash",
         "$(rootpath :local_service)",
     ],
+    codebase = "//codebase:suswa",
     data = [":local_service"],
-    main = "local/e2e_test.py",
+    main = "suswa.local.e2e.main",
 )
 
 # The same service with a tool that acts, for the test below only.
@@ -73,16 +84,16 @@ unison_binary(
 )
 
 # Kills the service while a tool acts. Each action has to happen exactly once.
-py_test(
+unison_program_test(
     name = "local_action_test",
     size = "medium",
-    srcs = ["local/e2e_test.py"],
     args = [
         "actions",
         "$(rootpath :local_acting_service)",
     ],
+    codebase = "//codebase:suswa",
     data = [":local_acting_service"],
-    main = "local/e2e_test.py",
+    main = "suswa.local.e2e.main",
 )
 
 # The page's scripts, compiled from TypeScript. A type error fails the build.
@@ -110,47 +121,59 @@ filegroup(
     ],
 )
 
+# The end-to-end program as a binary, for the stand-ins that it starts itself.
+unison_binary(
+    name = "local_e2e",
+    testonly = True,
+    codebase = "//codebase:suswa",
+    main = "suswa.local.e2e.main",
+)
+
 # The page's routes, access checks and retry, with a scripted model.
-py_test(
+unison_program_test(
     name = "local_web_test",
     size = "medium",
-    srcs = ["local/e2e_test.py"],
     args = [
         "web",
         "$(rootpath :local_service)",
         "web",
     ],
+    codebase = "//codebase:suswa",
     data = [
         ":local_service",
         ":web",
     ],
-    main = "local/e2e_test.py",
+    main = "suswa.local.e2e.main",
 )
 
 # Live reasoning and text, with a scripted model that streams on both APIs.
-py_test(
+unison_program_test(
     name = "local_stream_test",
     size = "medium",
-    srcs = ["local/e2e_test.py"],
     args = [
         "stream",
         "$(rootpath :local_service)",
     ],
+    codebase = "//codebase:suswa",
     data = [":local_service"],
-    main = "local/e2e_test.py",
+    main = "suswa.local.e2e.main",
 )
 
 # `search` and `read` over stand-in Obsidian vaults, with a scripted model.
-py_test(
+unison_program_test(
     name = "local_knowledge_test",
     size = "medium",
-    srcs = ["local/e2e_test.py"],
     args = [
         "knowledge",
+        "$(rootpath :local_e2e)",
         "$(rootpath :local_service)",
     ],
-    data = [":local_service"],
-    main = "local/e2e_test.py",
+    codebase = "//codebase:suswa",
+    data = [
+        ":local_e2e",
+        ":local_service",
+    ],
+    main = "suswa.local.e2e.main",
 )
 
 # `run`: programs that work, that don't compile, and that try to get out. With the
@@ -412,10 +435,10 @@ unison_binary(
 )
 
 # Reviewable text export of the codebase. The SQLite codebase is the source of
-# truth; `bazel run :src_update` refreshes src/suswa.u, `:src_test` checks it.
+# truth; `bazel run :src_update` refreshes src/unison, `:src_test` checks it.
 unison_source(
     name = "src",
     codebase = "//codebase:suswa",
-    namespaces = ["suswa"],
-    src = "src/suswa.u",
+    namespace = "suswa",
+    src_dir = "src/unison",
 )

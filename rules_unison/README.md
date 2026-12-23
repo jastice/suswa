@@ -220,28 +220,31 @@ target namespace in both generated and actual codebases, resolves each name to
 
 ### `unison_export` / `unison_source`
 
-`unison_export` pretty-prints namespaces from a codebase into one `.u` file using
-`edit.namespace`. The output is deterministic, and the action only reruns when
-the codebase changes.
+`unison_export` pretty-prints a namespace from a codebase into a directory of
+`.u` files with `edit.namespace`: one file per child namespace, plus one named
+after the namespace for the definitions directly in it. The output is
+deterministic, and the action only reruns when the codebase changes.
 
-`unison_source(name, codebase, namespaces, src)` keeps a committed `.u` export
-in sync, so codebase changes show up as readable diffs:
+`unison_source(name, codebase, namespace, src_dir)` keeps a committed export in
+sync, for reading, search and diffs:
 
 ```starlark
 unison_source(
     name = "src",
     codebase = ":codebase",
-    namespaces = ["demo"],
-    src = "src/demo.u",
+    namespace = "demo",
+    src_dir = "src/unison",
 )
 ```
 
-- `bazel run :src_update` overwrites `src/demo.u` with a fresh export.
-- `bazel test :src_test` fails if `src/demo.u` is stale.
+- `bazel run :src_update` replaces the `.u` files in `src/unison` with a fresh
+  export.
+- `bazel test :src_test` fails if `src/unison` is stale.
 
-The SQLite codebase stays the source of truth. To rebuild a codebase from the
-export, run `builtins.mergeio lib.builtins`, `load src/demo.u`, and `add` in a
-fresh codebase.
+`src_dir` must hold only the export. The SQLite codebase stays the source of
+truth. The files depend on each other, so to rebuild a codebase, run
+`builtins.mergeio lib.builtins` in a fresh one, concatenate the files into one,
+`load` it and `add`.
 
 ### `unison_ucm`
 

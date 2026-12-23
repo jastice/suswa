@@ -37,14 +37,6 @@ done
 
 [[ -n "${DB}" && -n "${NAMESPACE}" && "${#GENERATED[@]}" -gt 0 ]] || usage
 
-strip_output() {
-  if command -v perl > /dev/null 2>&1; then
-    perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/[\x00-\x08\x0B\x0C\x0E-\x1F]//g'
-  else
-    sed -E 's/\x1B\[[0-9;?]*[[:alpha:]]//g'
-  fi
-}
-
 list_namespace_names() {
   local codebase="$1"
   local output_file="$2"

@@ -349,7 +349,9 @@ exec "${UNISON_UCM}" run.compiled "$(rlocation %s)" "$@"
         _shell_quote(_workspace_key(ctx, bytecode)),
     ), is_executable = True)
 
-    runfiles = ctx.runfiles(files = [bytecode]).merge(_ucm_runfiles_for_runner(ctx))
+    runfiles = ctx.runfiles(files = [bytecode] + getattr(ctx.files, "data", [])).merge(_ucm_runfiles_for_runner(ctx))
+    for data in getattr(ctx.attr, "data", []):
+        runfiles = runfiles.merge(data[DefaultInfo].default_runfiles)
 
     return [
         DefaultInfo(
@@ -394,6 +396,38 @@ unison_binary = rule(
     },
     toolchains = [_UNISON_TOOLCHAIN_TYPE],
     doc = "Compiles a Unison main term from a `.usync` slice to `.uc` bytecode plus a launcher.",
+)
+
+unison_program_test = rule(
+    implementation = _binary_impl,
+    test = True,
+    attrs = {
+        "codebase": attr.label(
+            mandatory = True,
+            providers = [UnisonCodebaseInfo],
+        ),
+        "main": attr.string(mandatory = True),
+        "slice_strategy": attr.string(
+            default = "closure",
+            values = ["closure", "branch"],
+        ),
+        "data": attr.label_list(
+            allow_files = True,
+            doc = "Files the program reads or runs; pass their paths in `args` with `$(rootpath)`.",
+        ),
+        "_compile_usync_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:compile_usync_tool"),
+            executable = True,
+        ),
+        "_slice_usync_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:slice_usync_tool"),
+            executable = True,
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = "A test that is a compiled Unison program: it gets `args` and passes unless it raises.",
 )
 
 def _database_impl(ctx):
@@ -595,10 +629,9 @@ unison_codegen_freshness_test = rule(
 
 def _export_impl(ctx):
     codebase = ctx.attr.codebase[UnisonCodebaseInfo]
-    out = ctx.actions.declare_file(ctx.label.name + ".u")
+    out = ctx.actions.declare_directory(ctx.label.name + ".d")
     args = ["--ucm", _ucm_command(ctx), "--codebase", codebase.slice.path, "--out", out.path]
-    for ns in ctx.attr.namespaces:
-        args += ["--namespace", ns]
+    args += ["--namespace", ctx.attr.namespace]
 
     ctx.actions.run(
         executable = ctx.attr._export_tool[DefaultInfo].files_to_run,
@@ -607,7 +640,7 @@ def _export_impl(ctx):
         outputs = [out],
         tools = _ucm_runfiles(ctx),
         mnemonic = "UnisonExport",
-        progress_message = "Exporting Unison namespaces to %{output}",
+        progress_message = "Exporting a Unison namespace to %{output}",
     )
     return [DefaultInfo(files = depset([out]))]
 
@@ -618,7 +651,7 @@ unison_export = rule(
             mandatory = True,
             providers = [UnisonCodebaseInfo],
         ),
-        "namespaces": attr.string_list(mandatory = True),
+        "namespace": attr.string(mandatory = True),
         "_export_tool": attr.label(
             cfg = "exec",
             default = Label("//rules_unison:export_namespace_tool"),
@@ -626,7 +659,7 @@ unison_export = rule(
         ),
     },
     toolchains = [_UNISON_TOOLCHAIN_TYPE],
-    doc = "Pretty-prints namespaces from a codebase into a single `.u` file (`edit.namespace`).",
+    doc = "Pretty-prints a namespace from a codebase into a directory of `.u` files, one per child namespace.",
 )
 
 def _export_script(ctx, body):
@@ -640,39 +673,42 @@ EXPORTED="$(rlocation %s)"
     return script
 
 def _export_test_impl(ctx):
+    src_dir = ctx.label.package + "/" + ctx.attr.src_dir if ctx.label.package else ctx.attr.src_dir
     script = _export_script(ctx, """COMMITTED="$(rlocation %s)"
-if ! diff -u "${COMMITTED}" "${EXPORTED}"; then
-  printf '\nrules_unison: %s is out of sync with the codebase.\n' >&2
-  printf 'Run: bazel run %s\n' >&2
+if ! diff -ruN "${COMMITTED}" "${EXPORTED}"; then
+  printf '\\nrules_unison: %s is out of sync with the codebase.\\n' >&2
+  printf 'Run: bazel run %s\\n' >&2
   exit 1
 fi""" % (
-        _shell_quote(_workspace_key(ctx, ctx.file.src)),
-        ctx.file.src.short_path,
+        _shell_quote(ctx.workspace_name + "/" + src_dir),
+        src_dir,
         ctx.attr.update_target,
     ))
     return [DefaultInfo(
         executable = script,
-        runfiles = ctx.runfiles(files = [ctx.file.export, ctx.file.src]),
+        runfiles = ctx.runfiles(files = [ctx.file.export] + ctx.files.srcs),
     )]
 
 _unison_export_test = rule(
     implementation = _export_test_impl,
     test = True,
     attrs = {
-        "export": attr.label(allow_single_file = [".u"], mandatory = True),
-        "src": attr.label(allow_single_file = [".u"], mandatory = True),
+        "export": attr.label(allow_single_file = True, mandatory = True),
+        "src_dir": attr.string(mandatory = True),
+        "srcs": attr.label_list(allow_files = [".u"]),
         "update_target": attr.string(mandatory = True),
     },
 )
 
 def _export_update_impl(ctx):
-    dest = ctx.label.package + "/" + ctx.attr.src
+    dest = ctx.label.package + "/" + ctx.attr.src_dir if ctx.label.package else ctx.attr.src_dir
     script = _export_script(ctx, """: "${BUILD_WORKSPACE_DIRECTORY:?run this with bazel run}"
 DEST="${BUILD_WORKSPACE_DIRECTORY}/%s"
-mkdir -p "$(dirname "${DEST}")"
-cp "${EXPORTED}" "${DEST}"
-chmod u+w "${DEST}"
-printf 'rules_unison: wrote %%s\n' "${DEST}"
+mkdir -p "${DEST}"
+rm -f "${DEST}"/*.u
+cp "${EXPORTED}"/*.u "${DEST}/"
+chmod 644 "${DEST}"/*.u
+printf 'rules_unison: wrote %%s\\n' "${DEST}"
 """ % dest)
     return [DefaultInfo(
         executable = script,
@@ -683,34 +719,36 @@ _unison_export_update = rule(
     implementation = _export_update_impl,
     executable = True,
     attrs = {
-        "export": attr.label(allow_single_file = [".u"], mandatory = True),
-        "src": attr.string(mandatory = True),
+        "export": attr.label(allow_single_file = True, mandatory = True),
+        "src_dir": attr.string(mandatory = True),
     },
 )
 
-def unison_source(name, codebase, namespaces, src, **kwargs):
-    """Keeps a committed `.u` export of a codebase in sync, for review and diffs.
+def unison_source(name, codebase, namespace, src_dir, **kwargs):
+    """Keeps a committed `.u` export of a codebase in sync, for reading, search and diffs.
 
-    The SQLite codebase stays the source of truth. This macro defines:
-
-    - `name`: the exported `.u` file, rebuilt only when the codebase changes.
-    - `name_test`: fails if `src` differs from a fresh export.
-    - `name_update`: `bazel run` it to overwrite `src` with a fresh export.
+    Defines:
+    - `name`: a directory with one `.u` file per child of `namespace`, rebuilt
+      only when the codebase changes.
+    - `name_test`: fails if `src_dir` differs from a fresh export.
+    - `name_update`: `bazel run` it to replace the `.u` files in `src_dir`.
 
     Args:
-      name: Base target name.
-      codebase: A `unison_codebase` target.
-      namespaces: Namespaces to export, e.g. `["demo"]`.
-      src: Package-relative path of the committed `.u` file.
-      **kwargs: Common attributes (tags, visibility) for all three targets.
+      name: target name.
+      codebase: a `unison_codebase`.
+      namespace: namespace to export, e.g. `"demo"`.
+      src_dir: package-relative directory that holds only the export.
+      **kwargs: common attributes such as `visibility`.
     """
     update = name + "_update"
-    unison_export(name = name, codebase = codebase, namespaces = namespaces, **kwargs)
-    _unison_export_update(name = update, export = name, src = src, **kwargs)
+    unison_export(name = name, codebase = codebase, namespace = namespace, **kwargs)
+    _unison_export_update(name = update, export = name, src_dir = src_dir, **kwargs)
     _unison_export_test(
         name = name + "_test",
+        size = "small",
         export = name,
-        src = src,
+        src_dir = src_dir,
+        srcs = native.glob([src_dir + "/*.u"], allow_empty = True),
         update_target = "//%s:%s" % (native.package_name(), update),
         **kwargs
     )

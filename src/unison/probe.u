@@ -1,0 +1,148 @@
+{{
+Probe of the libc calls suswa's git store needs (macOS constants):
+open(O_WRONLY|O_CREAT|O_EXCL) twice (fd, then -1), fchmod, write, fsync, close,
+link (success, then failure). Prints one line per call and cleans up.
+}}
+suswa.probe.libc : '{IO, Exception} ()
+suswa.probe.libc = do
+  use Text ++
+  use Type pinnedByteArray
+  use libc cstr
+  libc = DLL.open (FilePath "/usr/lib/libSystem.B.dylib")
+  openC = getSymbol libc "open" (fnIO2 pinnedByteArray int32 int32)
+  fchmodC = getSymbol libc "fchmod" (fnIO2 int32 int32 int32)
+  writeC = getSymbol libc "write" (fnIO3 int32 pinnedByteArray uint64 int64)
+  fsyncC = getSymbol libc "fsync" (fnIO1 int32 int32)
+  closeC = getSymbol libc "close" (fnIO1 int32 int32)
+  linkC = getSymbol libc "link" (fnIO2 pinnedByteArray pinnedByteArray int32)
+  flags = +2561
+  suffix = Bytes.toHex (randomBytes 6)
+  path = "/tmp/suswa-probe-" ++ suffix
+  path2 = path ++ ".link"
+  report label v = printLine (label ++ " = " ++ Int.toText v)
+  fd1 = openC (cstr path) flags
+  report "open #1 (expect fd >= 0)" fd1
+  fd2 = openC (cstr path) flags
+  report "open #2 (expect -1)" fd2
+  report "fchmod 0644 (expect 0)" (fchmodC fd1 +420)
+  payload = Text.toUtf8 "suswa probe\n"
+  n = writeC fd1 (pinBytes payload) (Bytes.size payload)
+  report "write (expect 15)" n
+  report "fsync (expect 0)" (fsyncC fd1)
+  report "close (expect 0)" (closeC fd1)
+  report "link #1 (expect 0)" (linkC (cstr path) (cstr path2))
+  report "link #2 (expect -1)" (linkC (cstr path) (cstr path2))
+  removeFile (FilePath path)
+  removeFile (FilePath path2)
+  printLine "done"
+
+{{
+NUL-terminated copy of a UTF-8 text in pinned memory, for passing a C string to
+libc.
+}}
+suswa.probe.libc.cstr : Text ->{IO, Exception} Pinned {IO}
+suswa.probe.libc.cstr t =
+  use Bytes ++
+  use Nat +
+  bs = Text.toUtf8 t
+  n = Bytes.size bs
+  pinned = IO.Raw.pinnedByteArray (n + 1)
+  arr = Pinned.slice 0 (n + 1) pinned
+  writeBytes arr 0 (bs ++ Bytes.fromList [0])
+  pinned
+
+{{
+Pinned copy of raw bytes (not NUL-terminated).
+}}
+suswa.probe.libc.pinBytes : Bytes ->{IO, Exception} Pinned {IO}
+suswa.probe.libc.pinBytes bs =
+  use Nat max
+  n = Bytes.size bs
+  pinned = IO.Raw.pinnedByteArray (max 1 n)
+  arr = Pinned.slice 0 (max 1 n) pinned
+  writeBytes arr 0 bs
+  pinned
+
+{{
+Platform probe for a deployment host (Phase 0 tasks 3 and 5). Prints the OS
+that {{ docLink (docEmbedTermLink do Libc.load) }} detected, runs the
+`suswa.posix` tests and the libsodium secretbox checks, and raises if any of
+them failed. Run it compiled: `ucm run.compiled platform.uc`.
+}}
+suswa.probe.platform.main : '{IO, Exception} ()
+suswa.probe.platform.main =
+  do
+    use Nat ==
+    use Text ++
+    os = match Libc.os Libc.load() with
+      Darwin -> "Darwin"
+      Linux  -> "Linux"
+    printLine ("libc os = " ++ os)
+    suites : [(Text, '{IO, Exception} [Result])]
+    suites =
+      [ ("posix.createExclusiveTwice", createExclusiveTwice)
+      , ("posix.concurrentCreateExclusive", concurrentCreateExclusive)
+      , ("posix.fileMode0644", fileMode0644)
+      , ("posix.fsyncPathFileAndDir", fsyncPathFileAndDir)
+      , ("posix.linkTwice", linkTwice)
+      , ("posix.lockRaceStress", lockRaceStress)
+      , ("posix.missingParentRaises", missingParentRaises)
+      , ("posix.withLockPaths", withLockPaths)
+      , ("posix.writeReadBack", writeReadBack)
+      , ("sodium.roundTrip", secretbox.roundTrip)
+      , ("sodium.wrongKey", secretbox.wrongKey)
+      , ("sodium.suswaRoundTrip", sodiumRoundTrip)
+      ]
+    oks = List.map (cases (name, suite) -> runSuite name suite) suites
+    failed = List.size (List.filter Boolean.not oks)
+    if failed == 0 then printLine "all passed"
+    else
+      Exception.raise
+        (Generic.failure (Nat.toText failed ++ " suites failed") failed)
+
+{{
+Run one test suite and print `PASS name` or `FAIL name` with the failure
+messages. An exception counts as a failure. Returns whether it passed.
+}}
+suswa.probe.platform.runSuite :
+  Text -> '{IO, Exception} [Result] ->{IO, Exception} Boolean
+suswa.probe.platform.runSuite name suite =
+  use Text ++
+  results = match catchAll suite with
+    Right rs -> rs
+    Left f   -> [Fail ("raised: " ++ Failure.message f)]
+  passed = cases
+    Ok _   -> true
+    Fail _ -> false
+  ok = List.all passed results
+  printLine ((if ok then "PASS " else "FAIL ") ++ name)
+  printFail = cases
+    Fail msg -> printLine ("  " ++ msg)
+    Ok _     -> ()
+  List.foreach printFail results
+  ok
+
+{{
+A secretbox round trip through the system libsodium: the ciphertext is the
+message plus {bytesMin}, it decrypts back, and a different key doesn't decrypt
+it.
+}}
+suswa.probe.platform.sodiumRoundTrip : '{IO, Exception} [Result]
+suswa.probe.platform.sodiumRoundTrip = do
+  use Bytes size
+  use Nat +
+  use secretbox decrypt generateKey
+  use test ensureEqual
+  s = loadSystem()
+  key = generateKey()
+  nonce = secretbox.generateNonce()
+  msg = Text.toUtf8 "suswa blob envelope"
+  box = secretbox.encrypt s key nonce msg
+  other = generateKey()
+  test.verify do
+    labeled "ciphertext size" do ensureEqual (size box) (size msg + bytesMin)
+    labeled "decrypts" do ensureEqual (decrypt s key nonce box) (Some msg)
+    labeled "wrong key fails" do ensureEqual (decrypt s other nonce box) None
+
+---- Anything below this line is ignored by Unison.
+

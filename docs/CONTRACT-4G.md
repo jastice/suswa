@@ -5,7 +5,13 @@ description: "The HTTP contract between the Cloudflare Worker and the program th
 tags: [worker, relay]
 ---
 
-# Phase 4G contract: Worker ⇄ Grok Bot computer
+# Phase 4G contract: Worker ⇄ harness
+
+Part of the hosted shape; the [local service](CONTRACT-4L.md) uses no Worker.
+The Worker was designed for a Grok Bot routine running turns through MCP tools,
+hence the `GROK_WEBHOOK_*` names. Its client now is the
+[harness](CONTRACT-4A.md). This repository has no MCP server for the turn
+protocol; `suswa.mcp` is a generic library with a demo.
 
 The Unison types are in `suswa.relay`: `ChatId`, `TurnId`, `InMessage`, `Turn`,
 `JobKey`, `JobSpec`, `JobStatus` and the ability `Relay`.
@@ -16,11 +22,10 @@ The Unison types are in `suswa.relay`: `ChatId`, `TurnId`, `InMessage`, `Turn`,
 |---|---|---|
 | Worker (TypeScript) | `worker/` | |
 | HTTP `MemStore` handler, local cache, HTTP `Relay` handler, fake Worker | `fake/` | `suswa.remote` |
-| Generic stdio MCP server | | `suswa.mcp` |
 | Turn protocol (`begin`, `zoom`, `note`, `reply`, summary folding) | | `suswa.turn` |
 
-The binary on the Grok Bot computer is an MCP server whose tools call the turn
-protocol, which runs over the remote `MemStore` and `Relay` handlers.
+The harness runs the turn protocol over the remote `MemStore` and `Relay`
+handlers.
 
 ## Flow
 
@@ -28,13 +33,13 @@ protocol, which runs over the remote `MemStore` and `Relay` handlers.
    runs the content filter, and gives the message to the chat's Durable Object,
    which adds it to the inbox (deduplicated by `update_id`).
 2. If the chat has no open turn, the DO opens one with every inbox message,
-   POSTs the routine's webhook (body below) and sets an alarm.
-3. The run calls the MCP tool `begin`. It reads the open turn (`GET /chat/<id>/turn`),
+   POSTs the webhook (body below) and sets an alarm.
+3. The harness calls `turn.begin`. It reads the open turn (`GET /chat/<id>/turn`),
    appends the messages whose `update_id` is above the last one recorded in the
    agent's head commit, folds in finished summaries, commits, and returns the
    full view: memory plus this turn's messages. The webhook body is too small
-   to carry memory, so `begin` is where memory enters the run.
-4. The run uses `zoom` and `note` as needed, and ends with `reply`. That
+   to carry memory, so `begin` is where memory enters the turn.
+4. The model uses `zoom` and `note` as needed, and ends with `reply`. That
    appends the reply leaf, commits, builds the next view, posts summary jobs,
    and closes the turn, which makes the Worker send the reply to Telegram.
 5. If the turn's inbox gained messages meanwhile, the DO opens the next turn
@@ -46,7 +51,7 @@ protocol, which runs over the remote `MemStore` and `Relay` handlers.
   `TELEGRAM_WEBHOOK_SECRET`. Anything else gets 401.
 - Every other route except `/health`: `Authorization: Bearer <SUSWA_TOKEN>`.
   Anything else gets 401.
-- The Worker calls the routine with `Authorization: Bearer <GROK_WEBHOOK_KEY>`
+- The Worker calls the webhook with `Authorization: Bearer <GROK_WEBHOOK_KEY>`
   at `GROK_WEBHOOK_URL`, and Telegram with `TELEGRAM_BOT_TOKEN`. All four are
   Worker secrets.
 
@@ -102,25 +107,23 @@ On close, the DO:
 
 `chatId` in paths is the decimal Telegram chat ID; it may be negative.
 
-### The routine webhook body
+### The webhook body
 
 ```json
 {"turnId":"...","chat":-1001234,"head":"<agent head commit id>"|null,"attempt":1,
  "truncated":false,"messages":[{"from":"...","text":"..."},...]}
 ```
 
-The probe showed the Bot sees only about the first 4000 characters of the
-body. So the body carries no memory, and its serialized JSON is at most
+The Grok Bot saw only about the first 4000 characters of the body. So the body
+carries no memory, and its serialized JSON is at most
 `WEBHOOK_BODY_CHARS` (default 3500).
 - `messages` is a preview, oldest first, with just `from` and `text`.
 - The Worker shortens the texts, newest message first and down to 200
   characters each, then drops the oldest messages, until the body fits.
 - `truncated` is `true` if anything was shortened or dropped.
 
-The run gets the full messages and the memory from the `begin` tool, which
-reads them from the Worker and the store. The fixed instructions (call `begin`
-first, answer only through `reply`, and so on) live in the routine's own
-instruction, not here.
+The full messages and the memory come from `begin`, which reads them from the
+Worker and the store. The harness takes only `chat` and `turnId` from the body.
 
 ### Timeouts
 

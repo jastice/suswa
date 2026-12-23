@@ -8,15 +8,24 @@ content-addressed tree of one-line summaries stored as git objects. The agent se
 the whole chat: recent messages with a line each, older ones with a line for
 more and more of them, and it can zoom from any line back to the full messages.
 
-It is an experiment, not a product. It runs in three shapes:
+It is an experiment, not a product. It runs as one service on your own machine:
+you chat with it in the browser, a local model answers, and the memory is a git
+repository on disk. No API key or cloud account is needed. The model can look at
+images, search and read your Obsidian notes, and write and run Unison programs.
+[docs/CONTRACT-4L.md](docs/CONTRACT-4L.md) has the details.
 
-- **Local service:** chat in the browser with a model on your own machine. See
-  [docs/CONTRACT-4L.md](docs/CONTRACT-4L.md).
-- **Harness on a host:** a webhook server calling the Anthropic API, with a
-  Cloudflare Worker in front. See [docs/CONTRACT-4A.md](docs/CONTRACT-4A.md) and
-  [deploy/](deploy/README.md).
-- **MCP server for another agent:** the turn protocol as tools. See
-  [docs/CONTRACT-4G.md](docs/CONTRACT-4G.md).
+## Run
+
+macOS on Apple silicon only. Each command downloads its model weights the first
+time.
+
+```sh
+bazel run //:serve       # Muse Glimmer 1.5, 17 GiB; needs muse-inference installed
+bazel run //:serve_nano  # Mistral 5 Nano, 55 GiB, in ds4; needs an M4 or later and Xcode
+```
+
+Then open http://127.0.0.1:8790. The state is in `~/.local/state/suswa`.
+`bazel run //:swap` loads a new build into the running service.
 
 ## Build and test
 
@@ -28,23 +37,20 @@ toolchains. The tests need no model and no API key: they use scripted stand-ins.
 bazel test //...                             # Unison tests, service tests, export freshness, docs
 bazel test --config=fake //rules_unison:all  # ruleset smoke tests, fake UCM
 bazel test //:web_render_test                # needs Chrome; CHROME names the binary (--test_env=CHROME)
+```
+
+CI also tests the [hosted harness](#the-hosted-harness):
+
+```sh
 fake/e2e-harness.sh                          # the harness against a fake Worker and API
 (cd worker && npm ci && npm run typecheck && npm test)
 ```
 
-## Run the local service
-
-macOS on Apple silicon only. These download model weights the first time.
-
-```sh
-bazel run //:serve       # Muse Glimmer 1.5, 17 GiB; needs muse-inference installed
-bazel run //:serve_nano  # Mistral 5 Nano, 55 GiB, in ds4
-```
-
 ## Change the code
 
-The SQLite codebase in `codebase/` is the source of truth; `src/suswa.u` is a
-reviewable export of it. Use the pinned UCM, since an older one can't open a
+The SQLite codebase in `codebase/` is the source of truth; `src/unison/` is a
+text export of it, one file per namespace, for reading and search. The
+pre-commit hook (`tools/git/install.sh`) regenerates it. Use the pinned UCM, since an older one can't open a
 codebase that a newer one has migrated.
 
 ```sh
@@ -62,12 +68,21 @@ Agents get UCM's MCP server through `.mcp.json`, and the project's skills with
 |---|---|
 | `codebase/`, `src/` | The Unison code and its text export |
 | `local/`, `web/` | The local service's scripts, tests and web page |
-| `worker/` | The Cloudflare Worker (TypeScript) |
-| `deploy/`, `fake/`, `mcp/` | Host deployment, stand-ins for tests, MCP check |
+| `third_party/` | The ds4 model server's build |
 | `rules_unison/` | Bazel rules for Unison codebases |
 | `tools/git/` | Pre-commit hook and UCM merge driver |
 | `agent/` | Agent skills |
 | `docs/` | How the parts work |
+| `worker/`, `deploy/`, `fake/` | The hosted harness: Cloudflare Worker, host deployment, stand-ins for tests |
+| `mcp/` | Check of the demo of the MCP server library (`suswa.mcp`) |
+
+## The hosted harness
+
+The first shape of suswa, before the local service: a Telegram bot, with a
+Cloudflare Worker for the chat and the memory, and a harness on a host that calls
+the Anthropic API. It is not how suswa runs now. The code and its tests are still
+here. See [docs/CONTRACT-4A.md](docs/CONTRACT-4A.md),
+[docs/CONTRACT-4G.md](docs/CONTRACT-4G.md) and [deploy/](deploy/README.md).
 
 The project was called agentmem; some deployment names still are.
 

@@ -1,0 +1,79 @@
+{{
+A Telegram chat ID. Group chats have negative IDs.
+}}
+type suswa.relay.ChatId
+  = ChatId Int
+
+{{
+A Telegram message waiting in the Worker's inbox for a chat. `updateId` is
+Telegram's `update_id`, which grows with every update, so a turn can skip
+messages already appended. `date` is Unix seconds.
+}}
+type suswa.relay.InMessage
+  = { updateId : Nat, messageId : Nat, from : Text, date : Nat, text : Text }
+
+{{
+The key of a summary job: lowercase hex SHA-256 of the compactor ID's hex, a
+NUL byte, the system text, a NUL byte and the prompt text (UTF-8). Equal
+requests get equal keys, so posting a job twice is harmless.
+}}
+type suswa.relay.JobKey
+  = JobKey Text
+
+{{
+A summary job for the Worker's summariser: the compactor it belongs to, the
+Workers AI model to run (part of the compactor's identity, so the Worker runs
+exactly this one or fails the job), and the request {Compactor.summarize} would
+get.
+}}
+type suswa.relay.JobSpec
+  = { key : JobKey,
+      compactor : CompactorId,
+      model : Text,
+      system : Text,
+      prompt : Text }
+
+{{
+Where a posted summary job stands.
+}}
+type suswa.relay.JobStatus
+  = Done Text
+  | Failed Text
+  | Pending
+  | Unknown
+
+{{
+The Worker's turn and summary operations, as the Grok Bot computer sees them.
+The HTTP form is in `docs/CONTRACT-4G.md`.
+
+* `openTurn chat` returns the chat's open turn, or `None` if there is none.
+* `closeTurn chat turn reply view head` closes the turn: the Worker sends
+  `reply` to Telegram (none for a turn that ends without one), stores `view` as
+  the memory text for the next turn together with the agent commit `head` it
+  was built from, and drops the turn's messages from the inbox. Closing a turn
+  that is already closed does nothing.
+* `postJobs jobs` queues summary jobs; known keys are ignored.
+* `jobResults keys` returns the status of each key, in order.
+}}
+ability suswa.relay.Relay where
+  closeTurn :
+    ChatId -> TurnId -> Optional Text -> Text -> ObjectId ->{Relay} ()
+  jobResults : [JobKey] ->{Relay} [JobStatus]
+  openTurn : ChatId ->{Relay} Optional Turn
+  postJobs : [JobSpec] ->{Relay} ()
+
+{{
+The chat's open turn as the Worker holds it: its ID and the inbox messages
+delivered with it, oldest first.
+}}
+type suswa.relay.Turn
+  = { turnId : TurnId, messages : [InMessage] }
+
+{{
+The Worker's ID for one turn of a chat: opaque text, unique per turn.
+}}
+type suswa.relay.TurnId
+  = TurnId Text
+
+---- Anything below this line is ignored by Unison.
+

@@ -1,0 +1,657 @@
+{{
+An open file descriptor, from {createExclusive} or inside {withLock}. Release
+it with {posix.close}.
+}}
+type suswa.posix.Fd
+  = Fd Int
+
+{{
+Raw C calls looked up by {Libc.load}. Each returns -1 on failure.
+}}
+type suswa.posix.internal.Raw
+  = { os : Os,
+      openC : Pinned {IO} -> Int ->{IO} Int,
+      fchmodC : Int -> Int ->{IO} Int,
+      writeC : Int -> Pinned {IO} -> Nat ->{IO} Int,
+      fsyncC : Int ->{IO} Int,
+      closeC : Int ->{IO} Int,
+      linkC : Pinned {IO} -> Pinned {IO} ->{IO} Int,
+      errnoC : '{IO} Int }
+
+{{
+A loaded C library: get one with {{ docLink (docEmbedTermLink do Libc.load) }}
+and pass it to the functions in `suswa.posix`.
+}}
+type suswa.posix.Libc
+  = Libc internal.Raw
+
+{{
+The operating systems {type Libc} supports. Read it with {Libc.os}.
+}}
+type suswa.posix.Os
+  = Darwin
+  | Linux
+
+{{
+`close(2)` on the descriptor. Raises on failure. Not retried on `EINTR`: the
+descriptor is released either way, and a retry could close a reused number.
+}}
+suswa.posix.close : Libc -> Fd ->{IO, Exception} ()
+suswa.posix.close libc fd =
+  use Int <
+  raw = internal.raw libc
+  n = fdInt fd
+  (rc, e) = posix.internal.call raw false do closeC raw n
+  if rc < +0 then posix.internal.fail "close" (Int.toText n) e else ()
+
+{{
+Creates `path` exclusively (''open'' with `O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC`)
+and sets its mode to 0644 with `fchmod` (a mode passed through the variadic
+`open` is lost on Apple arm64).
+
+Returns {None} when the file already exists, detected with {FilePath.exists}
+after a failed `open`, not with errno. If `open` fails and the file is absent
+(for example a holder just renamed its lock away), `open` is retried, up to 5
+attempts in all, before raising. A missing parent directory therefore raises.
+If `fchmod` fails, the new file is closed and removed before raising. The
+caller closes the {type Fd}; prefer {withLock}.
+}}
+suswa.posix.createExclusive : Libc -> Text ->{IO, Exception} Optional Fd
+suswa.posix.createExclusive libc path =
+  use Nat +
+  use posix.internal call fail
+  raw = internal.raw libc
+  c = internal.cstr path
+  flags = createExclusiveFlags (Raw.os raw)
+  attempt n =
+    (fd, e) = call raw true do openC raw c flags
+    if fd Int.< +0 then
+      if FilePath.exists (FilePath path) then None
+      else
+        if n Nat.< 5 then attempt (n + 1)
+        else fail "open(O_CREAT|O_EXCL)" path e
+    else
+      (rc, e2) = call raw false do fchmodC raw fd +420
+      if rc Int.< +0 then
+        _ = closeC raw fd
+        posix.internal.removeQuietly path
+        fail "fchmod" path e2
+      else Some (Fd fd)
+  attempt 1
+
+{{
+`fsync(2)` on the descriptor, retrying on `EINTR`. Raises on failure. See
+{fsyncPath} on macOS durability.
+}}
+suswa.posix.fsync : Libc -> Fd ->{IO, Exception} ()
+suswa.posix.fsync libc fd =
+  use Int <
+  raw = internal.raw libc
+  n = fdInt fd
+  (rc, e) = posix.internal.call raw true do fsyncC raw n
+  if rc < +0 then posix.internal.fail "fsync" (Int.toText n) e else ()
+
+{{
+Opens `path` read-only (''O_RDONLY|O_CLOEXEC''), fsyncs and closes it. Works on
+files and directories (fsync a directory to make new entries and renames in it
+durable).
+
+Uses plain `fsync`. On macOS that does not flush the drive cache
+(''F_FULLFSYNC'' would); this is accepted because Linux is the deploy target.
+}}
+suswa.posix.fsyncPath : Libc -> Text ->{IO, Exception} ()
+suswa.posix.fsyncPath libc path =
+  use Int <
+  use posix.internal call fail
+  raw = internal.raw libc
+  c = internal.cstr path
+  (fd, e) = call raw true do openC raw c (readOnlyFlags (Raw.os raw))
+  if fd < +0 then fail "open(O_RDONLY)" path e
+  else
+    (rc, e2) = call raw true do fsyncC raw fd
+    _ = closeC raw fd
+    if rc < +0 then fail "fsync" path e2 else ()
+
+{{
+Runs a C call and returns `(result, errno)`, reading errno right after a
+negative result (errno is 0 otherwise). With `retryEintr`, a call failing with
+`EINTR` is repeated, up to 100 times.
+}}
+suswa.posix.internal.call :
+  internal.Raw -> Boolean -> '{IO} Int ->{IO} (Int, Int)
+suswa.posix.internal.call raw retryEintr c =
+  go n =
+    use Int ==
+    use Nat +
+    rc = c()
+    if rc Int.< +0 then
+      use Nat <
+      e = errnoC raw ()
+      if retryEintr && e == eintr && n < 100 then go (n + 1) else (rc, e)
+    else (rc, +0)
+  go 0
+
+{{
+Flags for an exclusive create: `O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC`.
+}}
+suswa.posix.internal.createExclusiveFlags : Os -> Int
+suswa.posix.internal.createExclusiveFlags os =
+  use Int +
+  oWronly os + oCreat os + oExcl os + oCloexec os
+
+{{
+NUL-terminated copy of a UTF-8 text in pinned memory (a C string).
+}}
+suswa.posix.internal.cstr : Text ->{IO, Exception} Pinned {IO}
+suswa.posix.internal.cstr t =
+  use Bytes ++
+  use Nat +
+  bs = Text.toUtf8 t
+  n = Bytes.size bs + 1
+  pinned = IO.Raw.pinnedByteArray n
+  writeBytes (Pinned.slice 0 n pinned) 0 (bs ++ Bytes.fromList [0])
+  pinned
+
+{{
+`EINTR`, 4 on both systems.
+}}
+suswa.posix.internal.eintr : Int
+suswa.posix.internal.eintr = +4
+
+{{
+Name of the function returning the address of errno. The Linux value is
+unverified.
+}}
+suswa.posix.internal.errnoSymbol : Os -> Text
+suswa.posix.internal.errnoSymbol = cases
+  Darwin -> "__error"
+  Linux  -> "__errno_location"
+
+{{
+Raises a failure naming the C call, its argument and the errno captured right
+after the call.
+}}
+suswa.posix.internal.fail : Text -> Text -> Int ->{Exception} a
+suswa.posix.internal.fail c arg errno =
+  use Text ++
+  Exception.raise
+    (Generic.failure
+      ("suswa.posix: "
+        ++ c
+        ++ " failed (errno "
+        ++ Int.toText errno
+        ++ "): "
+        ++ arg)
+      arg)
+
+{{
+The raw descriptor number.
+}}
+suswa.posix.internal.fdInt : Fd -> Int
+suswa.posix.internal.fdInt = cases Fd n -> n
+
+{{
+Path of the C library. The Linux value is unverified.
+}}
+suswa.posix.internal.libcPath : Os -> Text
+suswa.posix.internal.libcPath = cases
+  Darwin -> "/usr/lib/libSystem.B.dylib"
+  Linux  -> "libc.so.6"
+
+{{
+`O_CLOEXEC`: `0x1000000` on macOS, `0x80000` on Linux (Linux unverified).
+}}
+suswa.posix.internal.oCloexec : Os -> Int
+suswa.posix.internal.oCloexec = cases
+  Darwin -> +16777216
+  Linux  -> +524288
+
+{{
+`O_CREAT`: `0x200` on macOS, `0x40` on Linux (Linux unverified).
+}}
+suswa.posix.internal.oCreat : Os -> Int
+suswa.posix.internal.oCreat = cases
+  Darwin -> +512
+  Linux  -> +64
+
+{{
+`O_EXCL`: `0x800` on macOS, `0x80` on Linux (Linux unverified).
+}}
+suswa.posix.internal.oExcl : Os -> Int
+suswa.posix.internal.oExcl = cases
+  Darwin -> +2048
+  Linux  -> +128
+
+{{
+`O_RDONLY`, 0 on both systems.
+}}
+suswa.posix.internal.oRdonly : Os -> Int
+suswa.posix.internal.oRdonly _ = +0
+
+{{
+Maps the `sysname` field of `uname(2)` to an {type Os}.
+}}
+suswa.posix.internal.osFromSysname : Text -> Optional Os
+suswa.posix.internal.osFromSysname = cases
+  "Darwin" -> Some Darwin
+  "Linux"  -> Some Linux
+  _        -> None
+
+{{
+`O_WRONLY`, 1 on both systems.
+}}
+suswa.posix.internal.oWronly : Os -> Int
+suswa.posix.internal.oWronly _ = +1
+
+{{
+Pinned copy of raw bytes (at least one byte is allocated).
+}}
+suswa.posix.internal.pin : Bytes ->{IO, Exception} Pinned {IO}
+suswa.posix.internal.pin bs =
+  n = Nat.max 1 (Bytes.size bs)
+  pinned = IO.Raw.pinnedByteArray n
+  writeBytes (Pinned.slice 0 n pinned) 0 bs
+  pinned
+
+{{
+The raw C calls of a {type Libc}.
+}}
+suswa.posix.internal.raw : Libc -> internal.Raw
+suswa.posix.internal.raw = cases Libc r -> r
+
+{{
+Flags for a read-only open: `O_RDONLY|O_CLOEXEC`.
+}}
+suswa.posix.internal.readOnlyFlags : Os -> Int
+suswa.posix.internal.readOnlyFlags os =
+  use Int +
+  oRdonly os + oCloexec os
+
+{{
+Removes a file, ignoring failures.
+}}
+suswa.posix.internal.removeQuietly : Text ->{IO} ()
+suswa.posix.internal.removeQuietly path =
+  _ = catch do removeFile (FilePath path)
+  ()
+
+test> suswa.posix.internal.tests.darwinFlags = test.verify do
+  use test ensureEqual
+  ensureEqual (createExclusiveFlags Darwin) +16779777
+  ensureEqual (readOnlyFlags Darwin) +16777216
+
+test> suswa.posix.internal.tests.linuxFlags = test.verify do
+  use test ensureEqual
+  ensureEqual (createExclusiveFlags Linux) +524481
+  ensureEqual (readOnlyFlags Linux) +524288
+
+test> suswa.posix.internal.tests.osFromSysname = test.verify do
+  use internal osFromSysname
+  use test ensureEqual
+  ensureEqual (osFromSysname "Darwin") (Some Darwin)
+  ensureEqual (osFromSysname "Linux") (Some Linux)
+  ensureEqual (osFromSysname "FreeBSD") None
+
+{{
+Loads libc and looks up the functions suswa needs. Detects the OS at runtime:
+it opens `/usr/lib/libSystem.B.dylib`, falling back to `libc.so.6`, then asks
+`uname(2)` for the system name and picks constants from it. Raises on an
+unknown OS.
+
+Verified on macOS arm64 and on Linux x86_64 (Ubuntu 24.04, compiled and in UCM)
+with the `suswa.posix.tests` suites, run by
+{{ docLink (docEmbedTermLink do platform.main) }}.
+}}
+suswa.posix.Libc.load : '{IO, Exception} Libc
+suswa.posix.Libc.load =
+  do
+    use DLL open
+    use Exception raise
+    use Generic failure
+    use Int <
+    use Nat !=
+    use Text ++
+    use Type pinnedByteArray
+    dll = match catch do open (FilePath (libcPath Darwin)) with
+      Right d -> d
+      Left _  -> open (FilePath (libcPath Linux))
+    unameC = getSymbol dll "uname" (fnIO1 pinnedByteArray int32)
+    buf = IO.Raw.pinnedByteArrayOf 0 4096
+    rc = unameC buf
+    if rc < +0 then raise (failure "suswa.posix: uname failed" rc) else ()
+    raw = readBytes (Pinned.slice 0 256 buf) 0 256
+    sysname =
+      fromUtf8
+        (Bytes.fromList (List.takeWhile (b -> b != 0) (Bytes.toList raw)))
+    os =
+      match internal.osFromSysname sysname with
+        Some os -> os
+        None ->
+          raise (failure ("suswa.posix: unsupported OS " ++ sysname) sysname)
+    errnoPtr : '{IO} Ptr Int32
+    errnoPtr = getSymbol dll (errnoSymbol os) (fnIO0 ptr)
+    Libc
+      (Raw.Raw
+        os
+        (getSymbol dll "open" (fnIO2 pinnedByteArray int32 int32))
+        (getSymbol dll "fchmod" (fnIO2 int32 int32 int32))
+        (getSymbol dll "write" (fnIO3 int32 pinnedByteArray uint64 int64))
+        (getSymbol dll "fsync" (fnIO1 int32 int32))
+        (getSymbol dll "close" (fnIO1 int32 int32))
+        (getSymbol dll "link" (fnIO2 pinnedByteArray pinnedByteArray int32))
+        do Int32.get errnoPtr())
+
+{{
+The operating system {Libc.load} detected.
+}}
+suswa.posix.Libc.os : Libc -> Os
+suswa.posix.Libc.os libc = Raw.os (internal.raw libc)
+
+{{
+`link(existing, new)`: a hard link. {true} on success, {false} when `new`
+already exists. Raises when `existing` is missing (even if `new` exists) and on
+other failures. Existence is checked with {FilePath.exists}, not errno.
+}}
+suswa.posix.link : Libc -> Text -> Text ->{IO, Exception} Boolean
+suswa.posix.link libc existing new =
+  use FilePath exists
+  use Int >=
+  use Text ++
+  use internal cstr
+  use posix.internal fail
+  raw = internal.raw libc
+  a = cstr existing
+  b = cstr new
+  (rc, e) = posix.internal.call raw false do linkC raw a b
+  arg = existing ++ " -> " ++ new
+  if rc >= +0 then true
+  else
+    if Boolean.not (exists (FilePath existing)) then
+      fail "link (source missing)" arg e
+    else if exists (FilePath new) then false else fail "link" arg e
+
+suswa.posix.tests.concurrentCreateExclusive : '{IO, Exception} [Result]
+suswa.posix.tests.concurrentCreateExclusive =
+  do
+    use Nat range
+    libc = Libc.load()
+    round dir _ =
+      use Text ++
+      path = dir ++ "/lock"
+      results = 
+        Threads.run do parMap (_ -> createExclusive libc path) (range 0 16)
+      winners = List.somes results
+      List.foreach (fd -> posix.close libc fd) winners
+      renameFile (FilePath path) (FilePath (dir ++ "/target"))
+      List.size winners
+    scenario dir = List.map (round dir) (range 0 20)
+    wins = withTempDir scenario
+    test.verify do test.ensureEqual wins (List.replicate 20 do 1)
+
+suswa.posix.tests.createExclusiveTwice : '{IO, Exception} [Result]
+suswa.posix.tests.createExclusiveTwice = do
+  libc = Libc.load()
+  scenario dir =
+    use Text ++
+    path = dir ++ "/lock"
+    a = createExclusive libc path
+    b = createExclusive libc path
+    match a with
+      Some fd -> posix.close libc fd
+      None    -> ()
+    (isSome a, isSome b)
+  results = withTempDir scenario
+  test.verify do
+    labeled "first create" do ensure (Tuple.at1 results)
+    labeled "second create" do ensure (Boolean.not (Tuple.at2 results))
+
+suswa.posix.tests.fileMode0644 : '{IO, Exception} [Result]
+suswa.posix.tests.fileMode0644 = do
+  libc = Libc.load()
+  scenario dir =
+    use Text ++
+    path = dir ++ "/lock"
+    match createExclusive libc path with
+      None    -> Exception.raise (Generic.failure "unexpected None" path)
+      Some fd -> posix.close libc fd
+    args = match Libc.os libc with
+      Darwin -> ["-f", "%Lp", path]
+      Linux  -> ["-c", "%a", path]
+    (_, out, _, p) = Process.start "stat" args
+    mode = trim (getAllText out)
+    _ = Process.wait p
+    mode
+  mode = withTempDir scenario
+  test.verify do test.ensureEqual mode "644"
+
+suswa.posix.tests.fsyncPathFileAndDir : '{IO, Exception} [Result]
+suswa.posix.tests.fsyncPathFileAndDir = do
+  libc = Libc.load()
+  scenario dir =
+    use Text ++
+    path = dir ++ "/f"
+    writeFile (FilePath path) (Text.toUtf8 "x")
+    fsyncPath libc path
+    fsyncPath libc dir
+    Either.isLeft (catch do fsyncPath libc (dir ++ "/missing"))
+  missingRaises = withTempDir scenario
+  test.verify do labeled "missing path raises" do ensure missingRaises
+
+suswa.posix.tests.linkTwice : '{IO, Exception} [Result]
+suswa.posix.tests.linkTwice =
+  do
+    use test ensureEqual
+    libc = Libc.load()
+    scenario dir =
+      use Either isLeft
+      use Text ++
+      use posix link
+      src = dir ++ "/src"
+      dst = dir ++ "/dst"
+      writeFile (FilePath src) (Text.toUtf8 "hello")
+      a = link libc src dst
+      b = link libc src dst
+      c = isLeft (catch do link libc (dir ++ "/missing") (dir ++ "/dst2"))
+      d = isLeft (catch do link libc (dir ++ "/missing") dst)
+      ([a, Boolean.not b, c, d], readFileUtf8 (FilePath dst))
+    (checks, content) = withTempDir scenario
+    test.verify do
+      labeled "true, false, missing source raises twice" do
+        ensureEqual checks [true, true, true, true]
+      labeled "link content" do ensureEqual content "hello"
+
+suswa.posix.tests.lockRaceStress : '{IO, Exception} [Result]
+suswa.posix.tests.lockRaceStress = do
+  use Nat >
+  libc = Libc.load()
+  scenario dir =
+    use IO ref
+    use Nat + -
+    use Ref read
+    use Text ++
+    use ref atomically
+    lockPath = dir ++ "/lock"
+    target = dir ++ "/target"
+    inside = ref 0
+    violations = ref 0
+    wins = ref 0
+    write tid fd =
+      use Nat !=
+      prev = atomically inside (n -> (n + 1, n))
+      if prev != 0 then atomically violations (n -> (n + 1, ())) else ()
+      writeAll libc fd (Text.toUtf8 (Nat.toText tid))
+      tid
+    commit = cases
+      (lock, tid) ->
+        atomically inside (n -> (n - 1, ()))
+        renameFile (FilePath lock) (FilePath target)
+        atomically wins (n -> (n + 1, ()))
+    worker tid =
+      use Nat ==
+      go i =
+        if i == 0 then ()
+        else
+          _ = withLock libc lockPath (write tid) commit
+          go (i - 1)
+      go 50
+    _ = Threads.run do parMap worker (Nat.range 0 16)
+    lockLeft = FilePath.exists (FilePath lockPath)
+    (read violations, read wins, lockLeft)
+  (violations, wins, lockLeft) = withTempDir scenario
+  test.verify do
+    labeled "mutual exclusion" do test.ensureEqual violations 0
+    labeled "some rounds won" do ensure (wins > 0)
+    labeled "lock released" do ensure (Boolean.not lockLeft)
+
+suswa.posix.tests.missingParentRaises : '{IO, Exception} [Result]
+suswa.posix.tests.missingParentRaises = do
+  use Text ++
+  libc = Libc.load()
+  scenario dir = catch do createExclusive libc (dir ++ "/nope/lock")
+  r = withTempDir scenario
+  test.verify do ensure (Either.isLeft r)
+
+suswa.posix.tests.withLockPaths : '{IO, Exception} [Result]
+suswa.posix.tests.withLockPaths =
+  do
+    libc = Libc.load()
+    scenario dir =
+      use Either isLeft
+      use Text ++ toUtf8
+      lockPath = dir ++ "/ref.lock"
+      target = dir ++ "/ref"
+      noLock _ = Boolean.not (FilePath.exists (FilePath lockPath))
+      renameOver = cases
+        (lock, _) -> renameFile (FilePath lock) (FilePath target)
+      r1 = 
+        catch do
+          withLock
+            libc
+            lockPath
+            (fd -> Exception.raise (Generic.failure "boom" ()))
+            renameOver
+      ok1 = isLeft r1 && noLock()
+      badCommit = cases
+        (lock, _) -> renameFile (FilePath lock) (FilePath (dir ++ "/no/ref"))
+      r2 = 
+        catch do
+          withLock
+            libc lockPath (fd -> writeAll libc fd (toUtf8 "x")) badCommit
+      ok2 = isLeft r2 && noLock()
+      r3 =
+        withLock
+          libc lockPath (fd -> writeAll libc fd (toUtf8 "abc")) renameOver
+      ok3 =
+        r3 === Some() && noLock() && readFileUtf8 (FilePath target) === "abc"
+      writeFile (FilePath lockPath) (toUtf8 "held")
+      r4 = withLock libc lockPath (fd -> ()) renameOver
+      ok4 = isNone r4 && readFileUtf8 (FilePath lockPath) === "held"
+      [ok1, ok2, ok3, ok4]
+    oks = withTempDir scenario
+    test.verify do test.ensureEqual oks [true, true, true, true]
+
+{{
+Runs `f` on a fresh temporary directory, then removes the directory and the
+files in it.
+}}
+suswa.posix.tests.withTempDir : (Text ->{IO, Exception} a) ->{IO, Exception} a
+suswa.posix.tests.withTempDir f =
+  create _ = FilePath.toText (createTempDirectory (FilePath "suswa-posix"))
+  cleanup dir =
+    use Text ++ ==
+    removeEntry name =
+      if name == "." || name == ".." then ()
+      else removeFile (FilePath (dir ++ "/" ++ name))
+    List.foreach removeEntry (directoryContents.texts (FilePath dir))
+    removeDirectory (FilePath dir)
+  bracket create cleanup f
+
+suswa.posix.tests.writeReadBack : '{IO, Exception} [Result]
+suswa.posix.tests.writeReadBack = do
+  use Nat %
+  libc = Libc.load()
+  payload = Bytes.fromList (List.map (i -> i % 256) (Nat.range 0 100000))
+  scenario dir =
+    use Text ++
+    path = dir ++ "/obj"
+    match createExclusive libc path with
+      None    -> Exception.raise (Generic.failure "unexpected None" path)
+      Some fd ->
+        writeAll libc fd payload
+        fsync libc fd
+        posix.close libc fd
+        readFile (FilePath path)
+  readBack = withTempDir scenario
+  test.verify do test.ensureEqual readBack payload
+
+{{
+Takes the lock file `lockPath` with {createExclusive} and, if it got it, runs
+`write fd`, then fsyncs and closes the descriptor, then runs
+`commit (lockPath, a)` with the result `a` of `write`. Returns {None} when the
+lock is held, otherwise `Some` of the result of `commit`.
+
+`commit` is where the lock is published or released, typically git style:
+rename the lock over the ref (''FilePath.renameFile (FilePath lockPath)
+(FilePath ref)''). It must leave `lockPath` in place if it raises. `write` must
+not close the descriptor; {withLock} does.
+
+On every path the descriptor is closed. If `write`, the fsync, the close or
+`commit` raises, `lockPath` is removed and the failure re-raised. After
+`commit` returns, `lockPath` is never touched, so a lock taken by someone else
+in the meantime is safe.
+}}
+suswa.posix.withLock :
+  Libc
+  -> Text
+  -> (Fd ->{g, IO, Exception} a)
+  -> ((Text, a) ->{g, IO, Exception} b)
+  ->{g, IO, Exception} Optional b
+suswa.posix.withLock libc lockPath write commit =
+  match createExclusive libc lockPath with
+    None    -> None
+    Some fd ->
+      abandon err =
+        posix.internal.removeQuietly lockPath
+        Exception.raise err
+      written = catch do
+        a = write fd
+        fsync libc fd
+        a
+      match written with
+        Left err ->
+          _ = closeC (internal.raw libc) (fdInt fd)
+          abandon err
+        Right a  ->
+          match catch do posix.close libc fd with
+            Left err -> abandon err
+            Right _  ->
+              match catch do commit (lockPath, a) with
+                Left err -> abandon err
+                Right b  -> Some b
+
+{{
+Writes all of `bytes` to the descriptor, looping on short writes and retrying
+on `EINTR`. Raises if `write` fails or writes nothing. Base FFI has no pointer
+arithmetic, so after a short write the rest is copied into fresh pinned memory.
+}}
+suswa.posix.writeAll : Libc -> Fd -> Bytes ->{IO, Exception} ()
+suswa.posix.writeAll libc fd bytes =
+  raw = internal.raw libc
+  n0 = fdInt fd
+  go bs =
+    use Int < toText
+    use posix.internal fail
+    n = Bytes.size bs
+    if n Nat.== 0 then ()
+    else
+      use Int ==
+      p = pin bs
+      (k, e) = posix.internal.call raw true do writeC raw n0 p n
+      if k < +0 then fail "write" (toText n0) e
+      else
+        if k == +0 then fail "write (0 bytes)" (toText n0) e
+        else go (Bytes.drop (truncate0 k) bs)
+  go bytes
+
+---- Anything below this line is ignored by Unison.
+

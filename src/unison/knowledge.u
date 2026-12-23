@@ -1,0 +1,771 @@
+{{
+A document: `source:path`, such as `life:travel/Kenya.md`.
+}}
+type suswa.knowledge.DocId
+  = DocId Text
+
+{{
+One search result: the document, the heading its best passage stands under
+(empty if none), the page that passage starts on, and an excerpt of it.
+}}
+type suswa.knowledge.Hit
+  = { id : DocId, heading : Text, page : Nat, snippet : Text }
+
+{{
+Read-only access to sources of knowledge.
+
+* `search source keywords limit` finds documents. Without a source it uses the
+  default one.
+* `read doc n` gives page `n` of a document, from 1.
+
+`Left` says for the model what went wrong. It is a value, because a failure
+raised by a handler would end the turn and not only the tool call.
+}}
+ability suswa.knowledge.Knowledge where
+  read : DocId -> Nat ->{Knowledge} Either Text Page
+  search : Optional Text -> Text -> Nat ->{Knowledge} Either Text [Hit]
+
+{{
+Obsidian vaults as a source, through Obsidian's own command line program at
+`cli`. `vaults` are the names of those that may be read; the first is the
+default.
+
+The program talks to the running app and starts it if needed. A vault that
+isn't open yet is opened, with a window. Only `files`, `vaults`, `search` and
+`read` are ever called: the program can also change notes.
+}}
+type suswa.knowledge.Obsidian
+  = { cli : Text, vaults : [Text] }
+
+{{
+One page of a document, as text. `number` counts from 1.
+}}
+type suswa.knowledge.Page
+  = { id : DocId, number : Nat, pages : Nat, text : Text }
+
+{{
+A knowledge source the model can search: its `name`, as used in document IDs
+and in the `source` argument, and what is in it.
+}}
+type suswa.knowledge.Source
+  = { name : Text, about : Text }
+
+{{
+No sources: every request gets an error.
+}}
+suswa.knowledge.none : '{g, Knowledge} a ->{g} a
+suswa.knowledge.none thunk =
+  knowledge.run
+    (_ _ _ -> Left "there are no sources")
+    (_ _ -> Left "there are no sources")
+    0
+    thunk
+
+{{
+Searches a vault. Obsidian finds the notes that have each word. They are ranked
+by which words they have, rare ones and those in the name counting more. The
+best 30 are read, and rank by their best section as well.
+}}
+suswa.knowledge.Obsidian.find :
+  Obsidian -> Optional Text -> Text -> Nat ->{IO, Exception} Either Text [Hit]
+suswa.knowledge.Obsidian.find o source query limit =
+  use Float + negate
+  use List foldLeft map
+  use Text ++
+  use Tuple at1 at2
+  words = text.terms query
+  match vaultOf o source with
+    Left e -> Left e
+    Right _| List.isEmpty words  -> Left "give one or more keywords"
+    Right vault ->
+      total = internal.ready o vault
+      found = map (w -> (w, withWord o vault w)) words
+      weighted =
+        map (cases (w, ps) -> (w, text.weight total (List.size ps))) found
+      nameScore path =
+        low = Text.toLowercase path
+        foldLeft
+          (acc bef7vri8ae1 -> let
+            (w, x) = bef7vri8ae1
+            if Text.contains w low then acc + x else acc) 0.0 weighted
+      add m = cases
+        (ps, w) ->
+          foldLeft (m2 p -> Map.insert p (Map.getOrElse 0.0 p m2 + w) m2) m ps
+      sums =
+        foldLeft
+          (m x -> add m x)
+          Map.empty
+          (List.zip (map at2 found) (map at2 weighted))
+      ranked =
+        Map.toList sums
+          |> (map cases (p, s) -> (p, s + nameScore p))
+          |> (sortBy cases (_, s) -> negate s)
+          |> List.take 60
+      allowed = inside (internal.root o vault) (map at1 ranked)
+      open = cases
+        (path, s) ->
+          if List.contains path allowed then
+            match internal.note o vault path with
+              None -> None
+              Some t ->
+                lines = Text.lines (Text.take 400000 t)
+                scored =
+                  map
+                    (cases
+                      (h, l, body) ->
+                        (negate (score weighted body), h, l, body))
+                    (text.sections lines)
+                match sortBy (cases (x, _, _, _) -> x) scored with
+                  (x, h, l, body) +: _ ->
+                    hit =
+                      Hit
+                        (DocId (vault ++ ":" ++ path))
+                        h
+                        (pageOf (text.pages 6000 lines) l)
+                        (excerpt 400 words body)
+                    Some (x + negate s, hit)
+                  [] ->
+                    Some
+                      ( negate s
+                      , Hit (DocId (vault ++ ":" ++ path)) "" 1 "(empty note)"
+                      )
+          else None
+      List.filterMap open (List.take 30 ranked)
+        |> sortBy at1
+        |> map at2
+        |> List.take limit
+        |> Right
+
+{{
+Calls Obsidian's program for a vault. It exits with 0 even after an error.
+}}
+suswa.knowledge.Obsidian.internal.call :
+  Obsidian -> Text -> [Text] ->{IO, Exception} Text
+suswa.knowledge.Obsidian.internal.call o vault args =
+  internal.output 60 ([cli o, "vault=" Text.++ vault] List.++ args)
+
+{{
+Of some paths in a vault, those that are plain names of notes and whose files,
+with every symbolic link followed, are still in the vault and not in a hidden
+folder of it.
+}}
+suswa.knowledge.Obsidian.internal.inside :
+  Text -> [Text] ->{IO, Exception} [Text]
+suswa.knowledge.Obsidian.internal.inside root paths =
+  candidates = List.filter plain paths
+  if List.isEmpty candidates then []
+  else
+    script =
+      "alarm shift; for (@ARGV) { my $p = realpath($_); print defined $p ? $p : '', \"\\0\" }"
+    out =
+      perl
+        (["-MCwd=realpath", "-e", script, "60", root]
+          List.++ List.map (p -> root Text.++ "/" Text.++ p) candidates)
+    match Text.split ?\0 out with
+      top +: reals| Boolean.not (Text.isEmpty top)  ->
+        use Text ++
+        ok : (Text, Text) -> Optional Text
+        ok = cases
+          (p, real) ->
+            prefix = top ++ "/"
+            if
+              startsWith prefix real
+                && plain (Text.drop (Text.size prefix) real) then Some p
+            else None
+        List.filterMap ok (List.zip candidates reals)
+      _ -> []
+
+{{
+The text of a note. The path must have passed
+{{ docLink (docEmbedTermLink do inside) }}.
+}}
+suswa.knowledge.Obsidian.internal.note :
+  Obsidian -> Text -> Text ->{IO, Exception} Optional Text
+suswa.knowledge.Obsidian.internal.note o vault path =
+  use Text ++
+  out = Obsidian.internal.call o vault ["read", "path=" ++ path]
+  if trim out === ("Error: File \"" ++ path ++ "\" not found.") then None
+  else Some out
+
+{{
+Runs a program for at most `seconds` and returns its output.
+}}
+suswa.knowledge.Obsidian.internal.output : Nat -> [Text] ->{IO, Exception} Text
+suswa.knowledge.Obsidian.internal.output seconds command =
+  use Handle close
+  use List ++
+  (inp, out, err, p) =
+    Process.start
+      "perl"
+      ([ "-e"
+      , "alarm shift; exec {$ARGV[0]} @ARGV; exit 127"
+      , Nat.toText seconds
+      ]
+        ++ command)
+  close inp
+  o = getAllBytes out
+  _ = getAllBytes err
+  close out
+  close err
+  code = Process.wait p
+  if code === 0 then
+    match fromUtf8.impl o with
+      Right t -> t
+      Left _ ->
+        raiseGeneric "the output of the Obsidian command isn't UTF-8" ()
+  else
+    raiseGeneric
+      "the Obsidian command failed or took too long. Is Obsidian installed, with its command line interface turned on?"
+      ()
+
+suswa.knowledge.Obsidian.internal.perl : [Text] ->{IO, Exception} Text
+suswa.knowledge.Obsidian.internal.perl args =
+  use List +:
+  internal.output 60 ("perl" +: args)
+
+{{
+Whether a path inside a vault may name a note: a Markdown file, relative, and
+with no part that starts with a dot. That leaves out `..`, `.obsidian` and
+`.trash`.
+}}
+suswa.knowledge.Obsidian.internal.plain : Text -> Boolean
+suswa.knowledge.Obsidian.internal.plain path =
+  use Boolean not
+  use Text contains
+  bad p = Text.isEmpty p || startsWith "." p
+  endsWith ".md" path && not (List.any bad (Text.split ?/ path))
+    && not (contains "\n" path)
+    && not (contains "\NUL" path)
+
+{{
+Waits until a vault is open, and returns how many files it has. While Obsidian
+opens a vault, the program's answers for it are wrong, not only late.
+}}
+suswa.knowledge.Obsidian.internal.ready :
+  Obsidian -> Text ->{IO, Exception} Nat
+suswa.knowledge.Obsidian.internal.ready o vault =
+  go : Nat ->{IO, Exception} Nat
+  go tries =
+    use Nat - ==
+    use Text ++
+    out = match catch do Obsidian.internal.call o vault ["files", "total"] with
+      Right t -> trim t
+      Left f  -> if tries == 0 then Exception.raise f else ""
+    match Nat.fromText out with
+      Some n| Boolean.not (n == 0) || tries == 0  -> n
+      _ ->
+        if out === "Vault not found." then
+          raiseGeneric ("Obsidian has no vault " ++ vault) ()
+        else
+          if tries == 0 then
+            raiseGeneric
+              ("Obsidian didn't open the vault " ++ vault ++ " in time") ()
+          else
+            sleepMicroseconds 500000
+            go (tries - 1)
+  go 40
+
+{{
+The folder of a vault, from Obsidian's own list.
+}}
+suswa.knowledge.Obsidian.internal.root :
+  Obsidian -> Text ->{IO, Exception} Text
+suswa.knowledge.Obsidian.internal.root o vault =
+  use Text ++
+  dirs = Text.lines (internal.output 60 [cli o, "vaults", "verbose"])
+  pick l = match Text.split ?\t l with
+    [n, d] | n === vault -> Some (trim d)
+    _      -> None
+  match List.filterMap pick dirs with
+    d +: _ -> d
+    []     -> raiseGeneric ("Obsidian has no vault " ++ vault) ()
+
+{{
+The vault a source name stands for, the default one without a name.
+}}
+suswa.knowledge.Obsidian.internal.vaultOf :
+  Obsidian -> Optional Text -> Either Text Text
+suswa.knowledge.Obsidian.internal.vaultOf o source =
+  match (source, vaults o) with
+    (_, []) -> Left "there are no sources"
+    (None, v +: _) -> Right v
+    (Some s, vs) ->
+      if List.contains s vs then Right s
+      else
+        Left
+          ("there is no source \""
+            Text.++ s
+            Text.++ "\". There are: "
+            Text.++ Text.join ", " vs)
+
+{{
+The paths of the notes that have a word, in their name or text.
+}}
+suswa.knowledge.Obsidian.internal.withWord :
+  Obsidian -> Text -> Text ->{IO, Exception} [Text]
+suswa.knowledge.Obsidian.internal.withWord o vault word =
+  use Text ++
+  out =
+    trim
+      (Obsidian.internal.call
+        o vault ["search", "query=\"" ++ word ++ "\"", "format=json"])
+  if out === "No matches found." then []
+  else
+    match catch do Json.fromText out with
+      Right (Array xs) ->
+        List.filterMap
+          (cases
+            Json.Text p -> Some p
+            _           -> None) xs
+      _ -> raiseGeneric ("Obsidian's search failed: " ++ Text.take 200 out) ()
+
+{{
+One page, of at most 6000 characters, of a note.
+}}
+suswa.knowledge.Obsidian.open :
+  Obsidian -> DocId -> Nat ->{IO, Exception} Either Text Page
+suswa.knowledge.Obsidian.open o doc n =
+  use Nat + - == >
+  use Text ++
+  (DocId id) = doc
+  missing =
+    Left
+      ("there is no document \"" ++ id ++ "\". Use an ID from a search result")
+  match Text.indexOf ":" id with
+    None -> missing
+    Some i ->
+      path = Text.drop (i + 1) id
+      match vaultOf o (Some (Text.take i id)) with
+        Left e -> Left e
+        Right vault ->
+          _ = internal.ready o vault
+          match inside (internal.root o vault) [path] with
+            [] -> missing
+            _ ->
+              match internal.note o vault path with
+                None -> missing
+                Some t ->
+                  ps = text.pages 6000 (Text.lines t)
+                  count = List.size ps
+                  if n == 0
+                    || n > count then
+                    Left ("the document has pages 1 to " ++ Nat.toText count)
+                  else
+                    match List.at (n - 1) ps with
+                      Some (_, body) -> Right (Page doc n count body)
+                      None           -> missing
+
+{{
+Answer {type Knowledge} from Obsidian vaults ({Obsidian.find},
+{{ docLink (docEmbedTermLink do Obsidian.open) }}), with at most `budget`
+characters of pages. A failure becomes an error for the model.
+}}
+suswa.knowledge.Obsidian.run :
+  Obsidian -> Nat -> '{g, IO, Exception, Knowledge} a ->{g, IO, Exception} a
+suswa.knowledge.Obsidian.run o budget thunk =
+  safely : '{IO, Exception} Either Text x ->{IO, Exception} Either Text x
+  safely act = match catch act with
+    Right r -> r
+    Left f  -> Left (Failure.message f)
+  knowledge.run
+    (s q n -> safely do Obsidian.find o s q n)
+    (d n -> safely do Obsidian.open o d n)
+    budget
+    thunk
+
+{{
+Answer {type Knowledge} with two functions. All pages read in one run may have
+at most `budget` characters together, so that reading can't outgrow the model's
+context window.
+}}
+suswa.knowledge.run :
+  (Optional Text -> Text -> Nat ->{g} Either Text [Hit])
+  -> (DocId -> Nat ->{g} Either Text Page)
+  -> Nat
+  -> '{g, Knowledge} a
+  ->{g} a
+suswa.knowledge.run find open budget thunk =
+  handle thunk() with knowledge.run.handler find open budget
+
+suswa.knowledge.run.handler :
+  (Optional Text -> Text -> Nat ->{g} Either Text [Hit])
+  -> (DocId -> Nat ->{g} Either Text Page)
+  -> Nat
+  -> abilities.Request {Knowledge} a
+  ->{g} a
+suswa.knowledge.run.handler find open left = cases
+  { a } -> a
+  { Knowledge.search s q n -> resume } ->
+    r = find s q n
+    handle resume r with suswa.knowledge.run.handler find open left
+  { Knowledge.read d n -> resume } ->
+    use Nat - >
+    use suswa.knowledge.run handler
+    r = open d n
+    size = match r with
+      Right p -> Text.size (Page.text p)
+      Left _  -> 0
+    if size > left then
+      full =
+        Left
+          "you have read as much as fits in one turn. Answer with what you have"
+      handle resume full with handler find open left
+    else handle resume r with handler find open (left - size)
+
+test> suswa.knowledge.tests.pages = test.verify do
+  use test ensureEqual
+  use text pages
+  ps = pages 5 ["ab", "cd", "efghijk", "l"]
+  ensureEqual ps [(0, "ab\ncd"), (2, "efghi"), (2, "jk\nl")]
+  ensureEqual (List.map (pageOf ps) [0, 1, 2, 3]) [1, 1, 3, 3]
+  ensureEqual (pages 5 []) [(0, "")]
+
+test> suswa.knowledge.tests.plainPaths = 
+  test.verify do
+    use List ++
+    good = ["a.md", "b c/Käse.md"]
+    bad =
+      [ ""
+      , "/etc/x.md"
+      , "../x.md"
+      , "a/../x.md"
+      , ".obsidian/x.md"
+      , "a/.trash/x.md"
+      , "x.txt"
+      , "a//x.md"
+      , "a\nb.md"
+      ]
+    test.ensureEqual (List.filter plain (good ++ bad)) good
+
+test> suswa.knowledge.tests.ranking = test.verify do
+  use Float >
+  use Text ++
+  use test ensureEqual
+  use text weight
+  rare = weight 100 1
+  common = weight 100 90
+  ensure (rare > common)
+  score = text.score [("visa", rare), ("kenya", common)]
+  ensure (score "the Visa" > score "Kenya Kenya Kenya")
+  ensure (score "Kenya visa" > score "visa")
+  ensure (score "visa" > score ("visa" ++ Text.repeat 3000 " x"))
+  ensureEqual (excerpt 8 ["visa"] "one two three\nfour visa five") "…r visa f…"
+  ensureEqual (excerpt 80 ["visa"] "a\n\n visa") "a visa"
+
+test> suswa.knowledge.tests.sections = 
+  test.verify do
+    use test ensureEqual
+    use text sections
+    lines =
+      [ "intro"
+      , "# One"
+      , "a"
+      , "```"
+      , "# no heading"
+      , "```"
+      , "#tag"
+      , "## Two "
+      , "b"
+      ]
+    ensureEqual
+      (sections lines)
+      [ ("", 0, "intro")
+      , ("One", 1, "# One\na\n```\n# no heading\n```\n#tag")
+      , ("Two", 7, "## Two \nb")
+      ]
+    ensureEqual (sections ["", " "]) []
+
+test> suswa.knowledge.tests.terms = 
+  test.verify do
+    use test ensureEqual
+    use text terms
+    ensureEqual
+      (terms "What is Diana's visa number? VISA!") ["diana", "visa", "number"]
+    ensureEqual
+      (terms "Wann war die Eigentümerversammlung") ["eigentümerversammlung"]
+    ensureEqual (terms "who are we") ["who", "are", "we"]
+    ensureEqual (terms "\" OR path:/x/ -\"") ["path"]
+    ensureEqual (terms " ?! ") []
+    ensureEqual (List.size (terms "aa bb cc dd ee ff gg hh ii jj")) 8
+
+suswa.knowledge.text.count.doc : Doc
+suswa.knowledge.text.count.doc = {{ How often `term` occurs in `t`. }}
+
+{{
+About `size` characters of a passage, around the first of the words, on one
+line.
+}}
+suswa.knowledge.text.excerpt : Nat -> [Text] -> Text -> Text
+suswa.knowledge.text.excerpt size words passage =
+  use Nat + - / >
+  use Text ++
+  flat =
+    Text.join
+      " "
+      (List.filter
+        (w -> Boolean.not (Text.isEmpty w))
+        (List.flatMap (Text.split ?\s) (Text.lines passage)))
+  low = Text.toLowercase flat
+  at = match List.sort (List.filterMap (w -> Text.indexOf w low) words) with
+    i +: _ -> i
+    []     -> 0
+  start = if Text.size flat > size then at - size / 4 else 0
+  (if start > 0 then "…" else "")
+    ++ Text.take size (Text.drop start flat)
+    ++ (if Text.size flat > start + size then "…" else "")
+
+{{
+The title of a Markdown heading line, `None` for any other line.
+}}
+suswa.knowledge.text.heading : Text -> Optional Text
+suswa.knowledge.text.heading line =
+  use Nat - <= >=
+  use Text size
+  rest = Text.dropWhile (c -> c === ?#) line
+  n = size line - size rest
+  if n >= 1 && n <= 6 && startsWith " " rest then Some (trim rest) else None
+
+{{
+The number, from 1, of the page that line `line` is on.
+}}
+suswa.knowledge.text.pageOf : [(Nat, Text)] -> Nat -> Nat
+suswa.knowledge.text.pageOf ps line =
+  use Nat <=
+  Nat.max 1 (List.size (List.filter (cases (start, _) -> start <= line) ps))
+
+{{
+Packs lines into pages of at most `size` characters, broken between lines. A
+longer line is cut. Each page comes with the number of its first line, from 0.
+There is always at least one page.
+}}
+suswa.knowledge.text.pages : Nat -> [Text] -> [(Nat, Text)]
+suswa.knowledge.text.pages size lines =
+  use List +: :+
+  use Nat + >
+  use Text join
+  cut : Text -> [Text]
+  cut l =
+    if Text.size l > size then Text.take size l +: cut (Text.drop size l)
+    else [l]
+  pieces =
+    List.flatMap
+      (cases (l, i) -> List.map (p -> (p, i)) (cut l)) (List.indexed lines)
+  step = cases
+    (start, acc, n, done), (p, i) ->
+      more = Text.size p + 1
+      if n + more > size + 1 && Boolean.not (List.isEmpty acc) then
+        (i, [p], more, done :+ (start, join "\n" acc))
+      else (start, acc :+ p, n + more, done)
+  (start, acc, _, done) = List.foldLeft (s x -> step s x) (0, [], 0, []) pieces
+  done :+ (start, join "\n" acc)
+
+{{
+BM25 score of a passage for weighted words in lower case. `800` stands for the
+average length of a section.
+}}
+suswa.knowledge.text.score : [(Text, Float)] -> Text -> Float
+suswa.knowledge.text.score weighted passage =
+  use Float * + / fromNat
+  low = Text.toLowercase passage
+  norm = 0.3 + 0.9 * fromNat (Text.size low) / 800.0
+  one = cases
+    (t, w) ->
+      tf = fromNat (text.count t low)
+      w * tf * 2.2 / (tf + norm)
+  List.foldLeft (acc x -> acc + one x) 0.0 weighted
+
+{{
+Splits Markdown lines into sections: heading, number of the first line from 0,
+and text with the heading line. What comes before the first heading is a
+section with an empty heading. A `#` in a fenced code block is no heading.
+}}
+suswa.knowledge.text.sections : [Text] -> [(Text, Nat, Text)]
+suswa.knowledge.text.sections lines =
+  use List :+
+  close h start acc done =
+    body = Text.join "\n" acc
+    if Text.isEmpty (trim body) then done else done :+ (h, start, body)
+  step = cases
+    (fenced, h, start, acc, done), (line, i) ->
+      fence = startsWith "```" (trim line)
+      match (if fenced || fence then None else text.heading line) with
+        Some title -> (false, title, i, [line], close h start acc done)
+        None ->
+          ( if fence then Boolean.not fenced else fenced
+          , h
+          , start
+          , acc :+ line
+          , done
+          )
+  (_, h, start, acc, done) =
+    List.foldLeft (s x -> step s x) (false, "", 0, [], []) (List.indexed lines)
+  close h start acc done
+
+{{
+The words of a query to search for: in lower case, without doubles, single
+letters and common English and German words. At most 8. If only common words
+are left, those.
+}}
+suswa.knowledge.text.terms : Text -> [Text]
+suswa.knowledge.text.terms query =
+  use List filter
+  use Nat >
+  word = Pattern.capture (some (patterns.char Class.alphanumeric))
+  all =
+    match Pattern.run (many (Pattern.or word anyChar)) (Text.toLowercase query) with
+      Some (ws, _) -> distinct (filter (w -> Text.size w > 1) ws)
+      None         -> []
+  common =
+    Text.split
+      ?\s
+      "the a an of in on at to for from by with and or not is are was were be been do does did has have had how what when where which who why my me we our you your it its this that these those there about any can der die das den dem des ein eine einen einem einer und oder nicht ist sind war waren im am zu zum zur von vom mit für auf aus bei nach wie was wann wo wer warum welche welcher welches mein meine meinen ich wir uns unser unsere hat habe haben"
+  rare = filter (w -> Boolean.not (List.contains w common)) all
+  List.take 8 (if List.isEmpty rare then all else rare)
+
+{{
+How much a word says: rare words more. `n` documents, `df` with the word.
+}}
+suswa.knowledge.text.weight : Nat -> Nat -> Float
+suswa.knowledge.text.weight n df =
+  use Float + / fromNat
+  Float.log (1.0 + fromNat n / fromNat (Nat.max 1 df))
+
+{{
+The tools `search` and `read` over sources of knowledge, the default one first.
+None without a source.
+}}
+suswa.knowledge.tools : [Source] -> [tools.Tool {g, Knowledge}]
+suswa.knowledge.tools sources =
+  use tools.Tool Tool
+  search =
+    Tool
+      { effect: Reads,
+        most: Some 20000,
+        run: runSearch,
+        spec: searchSpec sources}
+  read = Tool {effect: Reads, most: None, run: runRead, spec: readSpec}
+  if List.isEmpty sources then [] else [search, read]
+
+{{
+The `read` tool: pages of a document found by `search`.
+}}
+suswa.knowledge.tools.readSpec : ToolSpec
+suswa.knowledge.tools.readSpec =
+  ToolSpec
+    "read"
+    "Read a note found with search. A page has about 6000 characters."
+    (schemaOf
+      [ ( "id"
+        , "string"
+        , "The ID from a search result, such as source:folder/Note.md"
+        , true
+        )
+      , ("page", "integer", "The first page to read. Default: 1", false)
+      , ( "pages"
+        , "integer"
+        , "How many pages to read at once, 1 to 30. Default: 1. More takes much longer"
+        , false
+        )
+      ])
+
+{{
+Runs the `read` tool: up to 30 pages from the one asked for, as far as the
+document and the reading limit of the turn go. Its result isn't cut like that
+of other tools.
+}}
+suswa.knowledge.tools.runRead : Json ->{Exception, Knowledge} Text
+suswa.knowledge.tools.runRead input =
+  use List :+
+  use Nat + -
+  use Text ++
+  id = trim (textArg "id" input)
+  first = natArg "page" 1 1000000 input
+  count = natArg "pages" 1 30 input
+  finish : Nat -> Nat -> [Text] -> Text -> Text
+  finish last total got why =
+    use Nat toText
+    range =
+      if first === last then "page " ++ toText first
+      else "pages " ++ toText first ++ " to " ++ toText last
+    "["
+      ++ id
+      ++ ", "
+      ++ range
+      ++ " of "
+      ++ toText total
+      ++ why
+      ++ "]\n\n"
+      ++ Text.join "\n" got
+  go : Nat -> Nat -> [Text] -> Nat ->{Exception, Knowledge} Text
+  go n left got total =
+    match Knowledge.read (DocId id) n with
+      Left e ->
+        if List.isEmpty got then internal.failWith e
+        else finish (n - 1) total got ("; not more: " ++ e)
+      Right p ->
+        all = got :+ Page.text p
+        end = Page.pages p
+        if left === 1 || n === end then finish n end all ""
+        else go (n + 1) (left - 1) all end
+  go first count [] 0
+
+{{
+Runs the `search` tool and writes the results as text.
+}}
+suswa.knowledge.tools.runSearch : Json ->{Exception, Knowledge} Text
+suswa.knowledge.tools.runSearch input =
+  use Hit heading
+  use Text ++
+  use internal failWith
+  source = match optionalArg "source" input with
+    None               -> None
+    Some (Json.Text s) -> Some (trim s)
+    Some _             -> failWith "the argument \"source\" must be a string"
+  query = textArg "query" input
+  limit = natArg "limit" 8 30 input
+  one h =
+    (DocId id) = Hit.id h
+    section =
+      if Text.isEmpty (heading h) then ""
+      else ", section \"" ++ heading h ++ "\""
+    id ++ " (page " ++ Nat.toText (Hit.page h) ++ section ++ ")\n" ++ snippet h
+  match Knowledge.search source query limit with
+    Left e -> failWith e
+    Right [] ->
+      "Nothing found. Try fewer or other keywords, or another language."
+    Right hits -> Text.join "\n\n" (List.map one hits)
+
+{{
+The `search` tool, over the given sources, the default one first.
+}}
+suswa.knowledge.tools.searchSpec : [Source] -> ToolSpec
+suswa.knowledge.tools.searchSpec sources =
+  use Source name
+  use Text ++
+  one s =
+    name s ++ (if Text.isEmpty (about s) then "" else " (" ++ about s ++ ")")
+  dflt = match sources with
+    s +: _ -> name s
+    []     -> ""
+  ToolSpec
+    "search"
+    ("Search the person's own notes by keyword. Sources: "
+      ++ Text.join ", " (List.map one sources)
+      ++ ". Returns the best notes, each with its ID, the page and section of the best passage, and an excerpt.")
+    (schemaOf
+      [ ( "query"
+        , "string"
+        , "Keywords, not a question. Each is matched as part of a word, in the language of the notes"
+        , true
+        )
+      , ("source", "string", "The source to search. Default: " ++ dflt, false)
+      , ("limit", "integer", "Most results, 1 to 30. Default: 8", false)
+      ])
+
+suswa.turn.testing.count : Text -> Text -> Nat
+suswa.turn.testing.count needle t =
+  use Nat -
+  List.size (splitOnText needle t) - 1
+
+---- Anything below this line is ignored by Unison.
+

@@ -1,0 +1,488 @@
+{{
+A stdio MCP server: its name and version (for `serverInfo`) and its tools.
+}}
+type suswa.mcp.Server
+  = { name : Text, version : Text, tools : [mcp.Tool] }
+
+{{
+A tool the server offers. `handler` receives the `arguments` object of the
+`tools/call` request (an empty JSON object when the client sent none) and
+returns the text of the result. An exception raised by the handler becomes a
+tool result with `isError: true`, not a protocol error.
+}}
+type suswa.mcp.Tool
+  = { name : Text,
+      description : Text,
+      inputSchema : Json,
+      handler : Json ->{IO, Exception} Text }
+
+{{
+The version to answer `initialize` with: the client's if supported, else the
+newest.
+}}
+suswa.mcp.chooseVersion : Optional Text -> Text
+suswa.mcp.chooseVersion = cases
+  Some v | List.contains v supportedVersions -> v
+  _      -> "2025-06-18"
+
+suswa.mcp.demo.echoHandler : Json ->{IO, Exception} Text
+suswa.mcp.demo.echoHandler = cases
+  Object fields ->
+    match mcp.internal.field "text" fields with
+      Some (Json.Text t) -> t
+      _ ->
+        Exception.raise
+          (Failure
+            (typeLink Generic) "echo needs a string argument `text`" (Any ()))
+  _ ->
+    Exception.raise
+      (Failure (typeLink Generic) "echo needs an object of arguments" (Any ()))
+
+suswa.mcp.demo.echoTool : mcp.Tool
+suswa.mcp.demo.echoTool =
+  use Json object text
+  schema =
+    object
+      [ ("type", text "object")
+      , ( "properties"
+        , object
+            [ ( "text"
+              , object
+                  [ ("type", text "string")
+                  , ("description", text "Text to echo back")
+                  ]
+              )
+            ]
+        )
+      , ("required", Json.array [text "text"])
+      ]
+  mcp.Tool.Tool "echo" "Echo the given text back." schema echoHandler
+
+{{
+Entry point of the demo server: `compile suswa.mcp.demo.main demo.uc`.
+}}
+suswa.mcp.demo.main : '{IO, Exception} ()
+suswa.mcp.demo.main = do mcp.serve demo.server
+
+suswa.mcp.demo.server : Server
+suswa.mcp.demo.server = Server.Server "suswa-demo" "0.1.0" [echoTool]
+
+{{
+Handle one input line. Returns the reply line (without newline), or `None` for
+a notification, a client response, or a blank line. Never raises for bad input;
+a tool's exception becomes an `isError` result.
+}}
+suswa.mcp.handleLine : Server -> Text ->{IO, Exception} Optional Text
+suswa.mcp.handleLine server line =
+  use Json null
+  t = trim line
+  if Text.isEmpty t then None
+  else
+    match catchAll do Json.fromText t with
+      Left _ -> Some (err null -32700 "Parse error")
+      Right (Object fields) -> handleObject server fields
+      Right (Array _) ->
+        Some (err null -32600 "Invalid Request: batches are not supported")
+      Right _ -> Some (err null -32600 "Invalid Request")
+
+suswa.mcp.internal.call : Server -> Json -> [(Text, Json)] ->{IO} Text
+suswa.mcp.internal.call server id params =
+  match mcp.internal.field "name" params with
+    Some (Json.Text n) ->
+      match List.find (t -> mcp.Tool.name t Text.== n) (Server.tools server) with
+        Some tool -> mcp.internal.callTool server id params tool
+        None      -> err id -32602 ("Unknown tool: " Text.++ n)
+    _ -> err id -32602 "Invalid params: missing tool name"
+
+suswa.mcp.internal.callResult : Text -> Boolean -> Json
+suswa.mcp.internal.callResult text isError =
+  use Json object
+  object
+    [ ( "content"
+      , Json.array
+          [object [("type", Json.text "text"), ("text", Json.text text)]]
+      )
+    , ("isError", Json.boolean isError)
+    ]
+
+suswa.mcp.internal.callTool :
+  Server -> Json -> [(Text, Json)] -> mcp.Tool ->{IO} Text
+suswa.mcp.internal.callTool server id params tool =
+  use internal ok
+  args =
+    Optional.getOrElse (Json.object []) (mcp.internal.field "arguments" params)
+  match catchAll do Tool.handler tool args with
+    Right text -> ok id (callResult text false)
+    Left f     -> ok id (callResult (Failure.message f) true)
+
+suswa.mcp.internal.dispatch :
+  Server -> Json -> Text -> [(Text, Json)] ->{IO} Text
+suswa.mcp.internal.dispatch server id method params =
+  use Json object
+  use Text ++ ==
+  use internal ok
+  if method == "initialize" then ok id (internal.initialize server params)
+  else
+    if method == "ping" then ok id (object [])
+    else
+      if method == "tools/list" then
+        ok
+          id
+          (object
+            [("tools", Json.array (List.map toolJson (Server.tools server)))])
+      else
+        if method == "tools/call" then mcp.internal.call server id params
+        else err id -32601 ("Method not found: " ++ method)
+
+suswa.mcp.internal.err : Json -> Int -> Text -> Text
+suswa.mcp.internal.err id code msg =
+  e = Json.object [("code", Json.int code), ("message", Json.text msg)]
+  internal.reply id [("error", e)]
+
+suswa.mcp.internal.field : Text -> [(Text, Json)] -> Optional Json
+suswa.mcp.internal.field k = cases
+  [] -> None
+  (k2, v) +: rest ->
+    if k2 Text.== k then Some v else suswa.mcp.internal.field k rest
+
+suswa.mcp.internal.handleObject : Server -> [(Text, Json)] ->{IO} Optional Text
+suswa.mcp.internal.handleObject server fields =
+  use Json Text null
+  use internal isId
+  use mcp.internal field
+  idField = field "id" fields
+  params = match field "params" fields with
+    Some (Object ps) -> ps
+    _                -> []
+  match (field "method" fields, idField) with
+    (Some (Text _), None) -> None
+    (Some (Text m), Some id) ->
+      if isId id then Some (internal.dispatch server id m params)
+      else Some (err null -32600 "Invalid Request: bad id")
+    (_, Some id) ->
+      if isSome (field "result" fields) || isSome (field "error" fields) then
+        None
+      else Some (err (if isId id then id else null) -32600 "Invalid Request")
+    _ -> Some (err null -32600 "Invalid Request")
+
+suswa.mcp.internal.initialize : Server -> [(Text, Json)] -> Json
+suswa.mcp.internal.initialize server params =
+  use Json object text
+  asked = match mcp.internal.field "protocolVersion" params with
+    Some (Json.Text v) -> Some v
+    _                  -> None
+  object
+    [ ("protocolVersion", text (chooseVersion asked))
+    , ( "capabilities"
+      , object [("tools", object [("listChanged", Json.boolean false)])]
+      )
+    , ( "serverInfo"
+      , object
+          [ ("name", text (Server.name server))
+          , ("version", text (Server.version server))
+          ]
+      )
+    ]
+
+suswa.mcp.internal.isId : Json -> Boolean
+suswa.mcp.internal.isId = cases
+  Json.Text _ -> true
+  Number _    -> true
+  _           -> false
+
+suswa.mcp.internal.log : Text ->{IO, Exception} ()
+suswa.mcp.internal.log msg =
+  use Text ++
+  putText stdErr (msg ++ "\n")
+
+suswa.mcp.internal.ok : Json -> Json -> Text
+suswa.mcp.internal.ok id result = internal.reply id [("result", result)]
+
+suswa.mcp.internal.reply : Json -> [(Text, Json)] -> Text
+suswa.mcp.internal.reply id body =
+  use List ++
+  Json.toText
+    (Json.object ([("jsonrpc", Json.text "2.0"), ("id", id)] ++ body))
+
+suswa.mcp.internal.toolJson : mcp.Tool -> Json
+suswa.mcp.internal.toolJson t =
+  use Json text
+  Json.object
+    [ ("name", text (mcp.Tool.name t))
+    , ("description", text (Tool.description t))
+    , ("inputSchema", Tool.inputSchema t)
+    ]
+
+{{
+Run the server on stdin and stdout until EOF: one JSON message per line, each
+reply written as one line with no buffering. Logs go to stderr. An unexpected
+failure while handling a line is logged and the loop goes on.
+}}
+suswa.mcp.serve : Server ->{IO, Exception} ()
+suswa.mcp.serve server =
+  use Text ++
+  use internal log
+  setBuffering stdOut NoBuffering
+  log ("suswa.mcp: " ++ Server.name server ++ " started")
+  loop = do
+    if isEOF stdIn then ()
+    else
+      line = getLine stdIn
+      match catchAll do handleLine server line with
+        Right (Some out) -> putText stdOut (out ++ "\n")
+        Right None       -> ()
+        Left f           -> log ("suswa.mcp: error: " ++ Failure.message f)
+      loop()
+  loop()
+  log "suswa.mcp: stdin closed, exiting"
+
+{{
+Protocol versions the server accepts from a client, newest first.
+}}
+suswa.mcp.supportedVersions : [Text]
+suswa.mcp.supportedVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
+
+suswa.mcp.tests.errors : '{IO} [Result]
+suswa.mcp.tests.errors =
+  do
+    test.verify do
+      use test ensureEqual
+      use tests run
+      labeled "unknown method" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"resources/list\"}")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32601,\"message\":\"Method not found: resources/list\"}}")
+      labeled "parse error" do
+        ensureEqual
+          (run "{\"jsonrpc\":")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}")
+      labeled "garbage" do
+        ensureEqual
+          (run "hello")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}")
+      labeled "not a request: number" do
+        ensureEqual
+          (run "42")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}")
+      labeled "not a request: object without method" do
+        ensureEqual
+          (run "{\"foo\":1}")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}")
+      labeled "method not a string keeps id" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":5}")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}")
+      labeled "bad id" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"id\":[1],\"method\":\"ping\"}")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request: bad id\"}}")
+      labeled "batch" do
+        ensureEqual
+          (run "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request: batches are not supported\"}}")
+      labeled "empty batch" do
+        ensureEqual
+          (run "[]")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request: batches are not supported\"}}")
+      labeled "string literal" do
+        ensureEqual
+          (run "\"ping\"")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}")
+
+suswa.mcp.tests.initialize : '{IO} [Result]
+suswa.mcp.tests.initialize =
+  do
+    test.verify do
+      use Text ++
+      use test ensureEqual
+      use tests run
+      caps =
+        "\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"t\",\"version\":\"9\"}}}"
+      pre v i =
+        "{\"jsonrpc\":\"2.0\",\"id\":"
+          ++ i
+          ++ ",\"result\":{\"protocolVersion\":\""
+          ++ v
+          ++ "\","
+      labeled "echo 2025-06-18" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}")
+          (Some (pre "2025-06-18" "1" ++ caps))
+      labeled "echo 2025-03-26" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}")
+          (Some (pre "2025-03-26" "1" ++ caps))
+      labeled "echo 2024-11-05, string id" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":\"a-1\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}")
+          (Some (pre "2024-11-05" "\"a-1\"" ++ caps))
+      labeled "unsupported version gets newest" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\"}}")
+          (Some (pre "2025-06-18" "2" ++ caps))
+      labeled "no params gets newest" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"initialize\"}")
+          (Some (pre "2025-06-18" "3" ++ caps))
+      labeled "non-string version gets newest" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"initialize\",\"params\":{\"protocolVersion\":5}}")
+          (Some (pre "2025-06-18" "4" ++ caps))
+
+suswa.mcp.tests.notifications : '{IO} [Result]
+suswa.mcp.tests.notifications =
+  do
+    test.verify do
+      use test ensureEqual
+      use tests run
+      labeled "initialized" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+          None
+      labeled "other notification with params" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}")
+          None
+      labeled "unknown-method notification" do
+        ensureEqual (run "{\"jsonrpc\":\"2.0\",\"method\":\"nope\"}") None
+      labeled "blank line" do ensureEqual (run "   ") None
+      labeled "client response is ignored" do
+        ensureEqual (run "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}") None
+
+suswa.mcp.tests.ping : '{IO} [Result]
+suswa.mcp.tests.ping =
+  do
+    test.verify do
+      use test ensureEqual
+      use tests run
+      labeled "numeric id" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"ping\"}")
+          (Some "{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{}}")
+      labeled "string id" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"id\":\"x y\",\"method\":\"ping\"}")
+          (Some "{\"jsonrpc\":\"2.0\",\"id\":\"x y\",\"result\":{}}")
+      labeled "negative and zero ids" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}")
+          (Some "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}")
+      labeled "trailing CR" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\r")
+          (Some "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}")
+
+suswa.mcp.tests.run : Text ->{IO, Exception} Optional Text
+suswa.mcp.tests.run line = handleLine tests.server line
+
+suswa.mcp.tests.server : Server
+suswa.mcp.tests.server =
+  boom =
+    Tool.simple
+      "boom"
+      "Always fails."
+      (_ -> Exception.raise (Failure (typeLink Generic) "kaboom" (Any ())))
+  Server.Server "t" "9" [echoTool, boom]
+
+suswa.mcp.tests.toolsCall : '{IO} [Result]
+suswa.mcp.tests.toolsCall =
+  do
+    test.verify do
+      use Text ++
+      use test ensureEqual
+      use tests run
+      res t e =
+        "\"result\":{\"content\":[{\"type\":\"text\",\"text\":"
+          ++ t
+          ++ "}],\"isError\":"
+          ++ e
+          ++ "}}"
+      labeled "echo" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hi \\\"there\\\"\"}}}")
+          (Some
+            ("{\"jsonrpc\":\"2.0\",\"id\":1,"
+              ++ res "\"hi \\\"there\\\"\"" "false"))
+      labeled "echo with newline stays one line" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":\"s\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"a\\nb\"}}}")
+          (Some
+            ("{\"jsonrpc\":\"2.0\",\"id\":\"s\"," ++ res "\"a\\nb\"" "false"))
+      labeled "tool exception is isError" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"boom\"}}")
+          (Some ("{\"jsonrpc\":\"2.0\",\"id\":2," ++ res "\"kaboom\"" "true"))
+      labeled "bad arguments is isError" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}")
+          (Some
+            ("{\"jsonrpc\":\"2.0\",\"id\":3,"
+              ++ res "\"echo needs a string argument `text`\"" "true"))
+      labeled "unknown tool" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\"}}")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"Unknown tool: nope\"}}")
+      labeled "missing name" do
+        ensureEqual
+          (run
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{}}")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32602,\"message\":\"Invalid params: missing tool name\"}}")
+      labeled "no params at all" do
+        ensureEqual
+          (run "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\"}")
+          (Some
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32602,\"message\":\"Invalid params: missing tool name\"}}")
+
+suswa.mcp.tests.toolsList : '{IO} [Result]
+suswa.mcp.tests.toolsList =
+  do
+    test.verify do
+      use Text ++
+      schema =
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"Text to echo back\"}},\"required\":[\"text\"]}"
+      empty = "{\"type\":\"object\",\"properties\":{}}"
+      expected =
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo the given text back.\",\"inputSchema\":"
+          ++ schema
+          ++ "},{\"name\":\"boom\",\"description\":\"Always fails.\",\"inputSchema\":"
+          ++ empty
+          ++ "}]}}"
+      test.ensureEqual
+        (tests.run "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}")
+        (Some expected)
+
+{{
+Build a tool whose input schema is an object with no properties.
+}}
+suswa.mcp.Tool.simple :
+  Text -> Text -> (Json ->{IO, Exception} Text) -> mcp.Tool
+suswa.mcp.Tool.simple name description handler =
+  use Json object
+  schema = object [("type", Json.text "object"), ("properties", object [])]
+  mcp.Tool.Tool name description schema handler
+
+---- Anything below this line is ignored by Unison.
+

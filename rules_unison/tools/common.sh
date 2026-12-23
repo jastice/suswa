@@ -14,6 +14,15 @@ abs_path() {
   esac
 }
 
+# Remove terminal escapes and control characters from UCM output.
+strip_output() {
+  if command -v perl > /dev/null 2>&1; then
+    perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/[\x00-\x08\x0B\x0C\x0E-\x1F]//g'
+  else
+    sed -E 's/\x1B\[[0-9;?]*[[:alpha:]]//g'
+  fi
+}
+
 # make_work NAME: create a temp dir in $WORK (removed on exit) with an isolated
 # HOME and XDG config dir for UCM.
 make_work() {

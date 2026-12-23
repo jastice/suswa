@@ -1,0 +1,4329 @@
+{{
+One commit on `refs/agents/<id>`: the state, the parents, the person and the
+message. Author and committer are the same person. Parents: none for an agent's
+very first turn; the previous turn for a normal turn; for a sub-agent's first
+commit the parent agent's commit (see {AgentCommit.fork}); for a graft turn the
+previous turn and then the sub-agent's head (see {graft}).
+}}
+type suswa.mem.AgentCommit
+  = { state : AgentState, parents : [ObjectId], who : Person, message : Text }
+
+{{
+The `meta` blob of an agent commit: the agent's configuration text, its active
+compactor, its frame text, and, for a sub-agent, the commit it forked from.
+Encoding: lines `compactor:`, `base:` (only when present), `config:` and
+`frame:`, the two texts escaped onto one line each.
+}}
+type suswa.mem.AgentMeta
+  = { config : Text,
+      compactor : CompactorId,
+      frame : Text,
+      base : Optional ObjectId }
+
+{{
+The tree of an agent commit: `frames/`, `meta`, `spine/` and `view`, and
+nothing else.
+}}
+type suswa.mem.AgentState
+  = { spine : Spine, frames : Frames, view : ViewManifest, meta : AgentMeta }
+
+{{
+A compactor's identity: SHA-1 (as an object ID) of its prompt builder, model
+and parameters.
+}}
+type suswa.mem.CompactorId
+  = CompactorId ObjectId
+
+{{
+A decoded tree of the node schema: a leaf or a structural node.
+}}
+type suswa.mem.Elem
+  = ElemLeaf Leaf
+  | ElemNode mem.Node
+
+{{
+A pure encoding result: the `root` object plus every object it references that
+the encoding made (`parts`), so the caller can write them all. Parts that
+already exist elsewhere (such as the children of a structural node, or a
+sub-agent's sealed root) are not repeated here.
+}}
+type suswa.mem.Encoded
+  = { root : Object, parts : [Object] }
+
+{{
+An encrypted blob: the ID of the key and the ciphertext. Schema only; there is
+no cryptography in this library. Encoding: the line `suswa-envelope v1`, a line
+`key: <escaped key ID>`, then the ciphertext bytes verbatim. The first line is
+an integrity check on a blob already known to be an envelope (a leaf's
+`body.enc` entry, or an entry in the sealed-summaries notes). It is never used
+to decide whether a blob is an envelope: that is decided by where the blob is
+stored.
+}}
+type suswa.mem.Envelope
+  = { keyId : KeyId, ciphertext : Bytes }
+
+{{
+The identity of an agent's frame: SHA-1 over the frame text and the compactor
+ID.
+}}
+type suswa.mem.FrameHash
+  = FrameHash ObjectId
+
+{{
+Key of a framed summary: the structural node and the frame it was made under.
+Entry name `<nodeHash>-<frameHash>`.
+}}
+type suswa.mem.FrameKey
+  = { node : ObjectId, frame : FrameHash }
+
+{{
+The `frames/` directory: framed summaries, as `<nodeHash>-<frameHash>` entries
+pointing at summary blobs.
+}}
+type suswa.mem.Frames
+  = Frames (Map FrameKey ObjectId)
+
+{{
+The ID of an encryption key (the key itself lives outside the repo). Any text.
+}}
+type suswa.mem.KeyId
+  = KeyId Text
+
+{{
+What a leaf holds: an ordinary message, or a sub-agent's report.
+}}
+type suswa.mem.Kind
+  = Message
+  | Report
+
+{{
+A leaf: one message, or a sub-agent's report. A report carries `sub`, the
+sealed root tree of the sub-agent; a message has `sub = None`. {Leaf.decode}
+rejects a leaf whose `kind` and `sub` disagree.
+}}
+type suswa.mem.Leaf
+  = { meta : Meta, body : LeafBody, sub : Optional ObjectId }
+
+{{
+A leaf body: plaintext bytes (tree entry `body`), or a sealed {type Envelope}
+(tree entry `body.enc`). Which one it is comes from the entry name and nothing
+else; the bytes are never inspected to decide. Plaintext bodies are identical
+blobs and deduplicate across agents.
+}}
+type suswa.mem.LeafBody
+  = Plain Bytes
+  | Sealed Envelope
+
+{{
+Storage for git objects and refs. Everything above it (nodes, summaries, agent
+state) is a pure encoding on top; handlers only store bytes and refs.
+
+Operations:
+
+* `put o` stores `o` and returns its ID, which is always {Object.id} `o`.
+* `get id` returns the stored object in canonical form
+  ({suswa.git.Object.canonical}: tree entries in git order), or `None` if it is
+  absent.
+* `ref name` returns the current value of a ref, or `None` if the ref does not
+  exist.
+* `casRef name expected new` is a compare-and-swap: `expected` is the old value
+  (`None` means the ref must not exist yet), `new` the value to set. It returns
+  `true` when the ref was updated.
+
+Handler laws, tested for every handler:
+
+1. `put o == Object.id o`.
+2. `get (put o) == Some (Object.canonical o)`.
+3. `casRef` succeeds exactly when the expected old value matches the ref's
+   current value, and then `ref name == Some new`. A mismatch returns `false`
+   and leaves the ref unchanged. A ref only ever points at a stored object:
+   `new` must be the ID of an object that was `put` first. The laws only
+   compare-and-set to such IDs. The HTTP handler (`suswa.remote.runHttp`)
+   refuses any other target, since the Worker answers 422, and raises an
+   `Exception`; other handlers may accept it.
+4. A held lock (a concurrent writer of the same ref) is retried inside the
+   handler. Only a value mismatch returns `false`.
+}}
+ability suswa.mem.MemStore where
+  casRef : RefName -> Optional ObjectId -> ObjectId ->{MemStore} Boolean
+  get : ObjectId ->{MemStore} Optional Object
+  put : Object ->{MemStore} ObjectId
+  ref : RefName ->{MemStore} Optional ObjectId
+
+{{
+In-memory contents of a store: every object by ID, and the refs.
+}}
+type suswa.mem.MemStore.Mem
+  = { objects : Map ObjectId Object, refs : Map RefName ObjectId }
+
+{{
+The `meta` blob of a leaf. `time` is Unix milliseconds. It is the only thing
+besides `role`, `kind` and `tool` that the leaf records, so two messages with
+the same body but different `meta` are different leaves.
+}}
+type suswa.mem.Meta
+  = { role : mem.Role, kind : Kind, time : Int, tool : Optional ToolRef }
+
+{{
+A structural node: the IDs of its child trees (leaves or nodes), in order. Its
+tree has entries `c00`, `c01`, ... and nothing else, so its hash covers the
+children and nothing else (no summary, no timestamp).
+
+Entry names are `c` plus two decimal digits. Within one tree git sorts entries
+by name bytes, and two zero-padded digits sort numerically, so the child order
+is also the tree's git order for up to {maxChildren} (100) children. Phase 3's
+maximum fanout is 16 (4 x 2^2) and stays far below that, and hex digits would
+sort correctly too but give no extra room that is needed. Build a node with
+{Node.make}, which enforces the limit.
+}}
+type suswa.mem.Node
+  = Node [ObjectId]
+
+{{
+Result of inserting into a notes tree.
+}}
+type suswa.mem.NotesInsert
+  = Inserted ObjectId
+  | Present ObjectId
+
+{{
+Result of a notes commit: our commit moved the ref, or the annotation was left
+as it was.
+}}
+type suswa.mem.NotesResult
+  = Written ObjectId
+  | Existing ObjectId
+
+{{
+How the view showed a tree: a leaf in full (`Raw`), a leaf short enough to be
+its own line (`Line`), a summary blob, a tombstone (unreadable or retracted),
+or a stub (a fixed-size pointer to zoom into, shown when the tree has no usable
+summary or does not fit the budget).
+}}
+type suswa.mem.Rendering
+  = Raw
+  | Line
+  | Tombstone
+  | Stub
+  | Summarised ObjectId
+
+{{
+A retraction record: why a leaf was retracted, by whom, when (Unix
+milliseconds), and the structural nodes above the leaf when it was recorded. It
+is stored on `refs/notes/retractions`, keyed by the leaf's ID. Encoding: header
+lines `author:` (escaped), `time:`, one `node:` per node (hex, sorted and
+without repeats), a blank line, then the reason verbatim. {Retraction.toText}
+sorts and dedupes; {Retraction.parse} rejects anything else.
+}}
+type suswa.mem.Retraction
+  = { reason : Text, author : Text, time : Int, nodes : [ObjectId] }
+
+{{
+Who produced a message.
+}}
+type suswa.mem.Role
+  = User
+  | Assistant
+  | System
+  | Tool
+
+{{
+The open right edge of the summary tree: for each level (index 0 is the leaves'
+parents' children, that is, the open chunk of leaves), the list of child IDs of
+the chunk still open at that level. Written as a tree `lNN` (two decimal
+digits, so at most 100 levels) of subtrees with `cNN` entries (the same layout
+as a {type mem.Node}); levels with an empty chunk have no entry. Trailing empty
+levels cannot be represented: {Spine.normalize} drops them.
+}}
+type suswa.mem.Spine
+  = Spine [[ObjectId]]
+
+{{
+A summary blob: the text plus a provenance header.
+
+* `compactor`: which compactor made it.
+* `frame`: the frame hash, for a framed summary.
+* `retractionsSeen`: the `refs/notes/retractions` commit the compactor had read
+  when it built the summary (`None`: that ref did not exist yet). See
+  `Summary.isStale`.
+* `encryptedInputs`: key IDs of encrypted inputs it was built from. A summary
+  with any encrypted input must itself be sealed ({type Envelope}) and is
+  stored under the sealed notes ref, so a plain summary has none;
+  `Summary.record` refuses otherwise.
+
+Encoding: header lines `compactor:`, optional `frame:`, optional `retractions:`
+(a commit ID in hex), one `key:` per key ID (escaped), then a blank line, then
+the text verbatim. The key lines are sorted and without repeats;
+{Summary.toText} sorts and dedupes, {Summary.parse} rejects anything else, so a
+decoded summary re-encodes to the same bytes.
+}}
+type suswa.mem.Summary
+  = { compactor : CompactorId,
+      frame : Optional FrameHash,
+      retractionsSeen : Optional ObjectId,
+      encryptedInputs : [KeyId],
+      text : Text }
+
+{{
+What the summary notes hold for a node: a readable summary, or a sealed one.
+}}
+type suswa.mem.SummaryEntry
+  = Locked Envelope
+  | Open Summary
+
+{{
+The IDs named by the history scenario.
+}}
+type suswa.mem.tests.History
+  = { c1 : ObjectId,
+      f1 : ObjectId,
+      f2 : ObjectId,
+      p2 : ObjectId,
+      report : ObjectId,
+      l2 : ObjectId,
+      l3 : ObjectId,
+      n1 : ObjectId,
+      sealed : ObjectId }
+
+{{
+Tool-call information on a message. `ToolCall id name` is a model's request to
+call tool `name`; `ToolResult id` is the answer to the call with that `id`.
+}}
+type suswa.mem.ToolRef
+  = ToolCall Text Text
+  | ToolResult Text
+
+{{
+One rendered node of the view.
+}}
+type suswa.mem.ViewEntry
+  = { node : ObjectId, rendering : Rendering }
+
+{{
+The `view` blob: what the model saw. `summaryCommits` are the summary-index
+commits used (per compactor, sorted by compactor ID with no repeats),
+`retractionsCommit` the retraction notes commit used, then each rendered node
+in order (`entries` is ordered and is not sorted). Encoding: header `view: v1`,
+`summaries: <compactor hex> <commit hex>` lines, an optional
+`retractions: <commit hex>` line, a blank line, then one line per node:
+`<hex> raw`, `<hex> line`, `<hex> tombstone`, `<hex> stub` or
+`<hex> summary <blob hex>`.
+}}
+type suswa.mem.ViewManifest
+  = { summaryCommits : [(CompactorId, ObjectId)],
+      retractionsCommit : Optional ObjectId,
+      entries : [ViewEntry] }
+
+suswa.git.tests.gen.id : '{Random} ObjectId
+suswa.git.tests.gen.id _ = ObjectId (Random.bytes 20)
+
+suswa.git.tests.gen.mode : '{Random} Mode
+suswa.git.tests.gen.mode _ =
+  Random.oneOf [File, Executable, Symlink, Directory, Gitlink]
+
+{{
+The checks on a commit that need no other object: at most two parents (a turn,
+or a graft); a commit with a `base` has a parent; and if its first parent is
+the `base` it is a fork, so it has that one parent and an empty spine and
+frames. What needs the parent commits is in {AgentCommit.validate}.
+}}
+suswa.mem.AgentCommit.checkShape : AgentCommit -> Either Text ()
+suswa.mem.AgentCommit.checkShape c =
+  use Nat >
+  st = AgentCommit.state c
+  base = AgentMeta.base (AgentState.meta st)
+  parents = AgentCommit.parents c
+  frameCount =
+    (Frames m) = AgentState.frames st
+    Map.size m
+  if List.size parents > 2 then Left "agent commit: more than two parents"
+  else
+    match (base, parents) with
+      (Some _, []) -> Left "agent commit: a sub-agent commit has a parent"
+      (Some b, p +: rest) ->
+        if p === b then
+          if Boolean.not (List.isEmpty rest) then
+            Left "agent commit: a fork has only its base as parent"
+          else
+            if Spine.normalize (AgentState.spine st) !== Spine.empty then
+              Left "agent commit: a fork has an empty spine"
+            else
+              if frameCount !== 0 then
+                Left "agent commit: a fork has no frames"
+              else Right()
+        else Right()
+      _ -> Right()
+
+{{
+Decode an agent commit through `lookup`. Rejects a different committer, extra
+headers, a malformed state, or a commit that fails {checkShape}.
+}}
+suswa.mem.AgentCommit.decode :
+  (ObjectId ->{g} Optional Object) -> Object ->{g} Either Text AgentCommit
+suswa.mem.AgentCommit.decode lookup = cases
+  Commit cd ->
+    if CommitData.author cd !== committer cd then
+      Left "agent commit: author and committer differ"
+    else
+      if Boolean.not (List.isEmpty (extraHeaders cd)) then
+        Left "agent commit: unexpected headers"
+      else
+        match lookup (CommitData.tree cd) with
+          None -> Left "agent commit: missing tree"
+          Some t ->
+            match AgentState.decode lookup t with
+              Left e -> Left e
+              Right st ->
+                c =
+                  AgentCommit
+                    st
+                    (CommitData.parents cd)
+                    (CommitData.author cd)
+                    (CommitData.message cd)
+                Either.mapRight (_ -> c) (checkShape c)
+  _ -> Left "agent commit: not a commit"
+
+{{
+Encode as a git commit. `parts` are the state's objects, including its tree.
+}}
+suswa.mem.AgentCommit.encode : AgentCommit -> Encoded
+suswa.mem.AgentCommit.encode c =
+  use AgentCommit who
+  use List ++
+  stateE = AgentState.encode (AgentCommit.state c)
+  commit =
+    Commit
+      (CommitData
+        (Encoded.id stateE)
+        (AgentCommit.parents c)
+        (who c)
+        (who c)
+        []
+        (AgentCommit.message c))
+  Encoded commit (Encoded.parts stateE ++ [Encoded.root stateE])
+
+{{
+A sub-agent's first commit: the parent agent's commit `parent` is its only
+parent, the spine and frames are empty, the view shows nothing, and `meta` is
+the given meta with `base` set to `parent`.
+}}
+suswa.mem.AgentCommit.fork :
+  ObjectId -> AgentMeta -> Person -> Text -> AgentCommit
+suswa.mem.AgentCommit.fork parent meta who message =
+  AgentCommit
+    (AgentState
+      Spine.empty
+      Frames.empty
+      ViewManifest.empty
+      (AgentMeta.base.set (Some parent) meta))
+    [parent]
+    who
+    message
+
+{{
+The graft commit shape: the parent's next turn (`turn`, with exactly one
+parent, its previous head, and the new report leaf already in its spine)
+becomes a merge whose second parent is the finished sub-agent's head `subHead`.
+Fails if `turn` is not a plain one-parent turn or `subHead` is already a
+parent.
+}}
+suswa.mem.AgentCommit.graft :
+  ObjectId -> AgentCommit -> Either Text AgentCommit
+suswa.mem.AgentCommit.graft subHead turn =
+  match AgentCommit.parents turn with
+    [prev] ->
+      if prev === subHead then
+        Left "graft: the sub-agent head is the previous head"
+      else Right (AgentCommit.parents.set [prev, subHead] turn)
+    _ -> Left "graft: the turn must have exactly one parent"
+
+{{
+Whether the commit merges a sub-agent's head (two or more parents).
+}}
+suswa.mem.AgentCommit.isGraft : AgentCommit -> Boolean
+suswa.mem.AgentCommit.isGraft c =
+  use Nat >
+  List.size (AgentCommit.parents c) > 1
+
+{{
+Read an agent commit through {type MemStore}.
+}}
+suswa.mem.AgentCommit.read : ObjectId ->{MemStore} Either Text AgentCommit
+suswa.mem.AgentCommit.read id = match MemStore.get id with
+  Some o -> AgentCommit.decode MemStore.get o
+  None   -> Left "no such object"
+
+{{
+Check a commit against the commits it names, which {AgentCommit.decode} cannot
+see.
+
+* The first parent's own `base` must match: a commit with `base = b` either
+  forks from `b` (its first parent is `b`, see {checkShape}) or continues a
+  sub-agent whose previous commit has the same `base`; a commit with no `base`
+  has a first parent with none.
+* A graft (two parents) names a sub-agent head as its second parent. That
+  head's spine must be sealed (one root), and the leaf the grafting turn
+  appended last must be a report whose `sub` is that root. Grafting several
+  sub-agents in one commit is not supported.
+}}
+suswa.mem.AgentCommit.validate : AgentCommit ->{MemStore} Either Text ()
+suswa.mem.AgentCommit.validate c = 
+  mem.codec.run do
+    use AgentCommit state
+    use AgentState spine
+    use Text ++
+    use codec fail
+    match checkShape c with
+      Left e  -> fail e
+      Right _ -> ()
+    base = AgentMeta.base (AgentState.meta (state c))
+    readC id = match AgentCommit.read id with
+      Right x -> x
+      Left e  -> fail ("parent " ++ ObjectId.toHex id ++ ": " ++ e)
+    match AgentCommit.parents c with
+      [] -> ()
+      p0 +: rest ->
+        p0c = readC p0
+        p0base = AgentMeta.base (AgentState.meta (state p0c))
+        match base with
+          Some b ->
+            if p0 === b then ()
+            else
+              if p0base === Some b then ()
+              else
+                fail
+                  "the first parent belongs to another sub-agent (base differs)"
+          None ->
+            if p0base === None then ()
+            else fail "the first parent belongs to a sub-agent"
+        match rest with
+          [] -> ()
+          [q] ->
+            qc = readC q
+            root = match sealedRoot (spine (state qc)) with
+              Some r -> r
+              None   -> fail "graft: the sub-agent head's spine is not sealed"
+            leafId = match Spine.lastLeaf (spine (state c)) with
+              Right (Some l) -> l
+              Right None     -> fail "graft: the turn appended no leaf"
+              Left e         -> fail e
+            match Leaf.read leafId with
+              Left e -> fail e
+              Right leaf ->
+                if Meta.kind (Leaf.meta leaf) !== Kind.Report then
+                  fail "graft: the last leaf is not a report"
+                else
+                  if sub leaf !== Some root then
+                    fail
+                      "graft: the report's sub is not the sub-agent's sealed root"
+                  else ()
+          _ -> fail "more than two parents"
+
+{{
+Write an agent commit and its state through {type MemStore}; returns the commit
+ID. Does not move any ref.
+}}
+suswa.mem.AgentCommit.write : AgentCommit ->{MemStore} ObjectId
+suswa.mem.AgentCommit.write c = Encoded.write (AgentCommit.encode c)
+
+{{
+Decode a meta blob object.
+}}
+suswa.mem.AgentMeta.fromBlob : Object -> Either Text AgentMeta
+suswa.mem.AgentMeta.fromBlob o = 
+  mem.codec.run do AgentMeta.parse (textOfBytes (bytesOf o))
+
+{{
+Decode the text of a meta blob.
+}}
+suswa.mem.AgentMeta.parse : Text ->{Throw Text} AgentMeta
+suswa.mem.AgentMeta.parse t =
+  use codec idOf
+  fields = List.map codec.field (codec.lines t)
+  compactor c = CompactorId (idOf c)
+  match fields with
+    [("compactor", c), ("config", cfg), ("frame", f)] ->
+      AgentMeta (unescape cfg) (compactor c) (unescape f) None
+    [("compactor", c), ("base", b), ("config", cfg), ("frame", f)] ->
+      AgentMeta (unescape cfg) (compactor c) (unescape f) (Some (idOf b))
+    _ ->
+      codec.fail
+        "meta: expected compactor, optionally base, config and frame, in that order"
+
+{{
+The meta blob object.
+}}
+suswa.mem.AgentMeta.toBlob : AgentMeta -> Object
+suswa.mem.AgentMeta.toBlob m = codec.blob (AgentMeta.toText m)
+
+{{
+The text of a meta blob.
+}}
+suswa.mem.AgentMeta.toText : AgentMeta -> Text
+suswa.mem.AgentMeta.toText m =
+  use codec escape line
+  base = match AgentMeta.base m with
+    Some id -> line "base" (ObjectId.toHex id)
+    None    -> ""
+  Text.join
+    ""
+    [ line "compactor" (CompactorId.toHex (AgentMeta.compactor m))
+    , base
+    , line "config" (escape (AgentMeta.config m))
+    , line "frame" (escape (AgentMeta.frame m))
+    ]
+
+{{
+Decode a state tree through `lookup`. The spine is returned normalized.
+}}
+suswa.mem.AgentState.decode :
+  (ObjectId ->{g} Optional Object) -> Object ->{g} Either Text AgentState
+suswa.mem.AgentState.decode lookup o =
+  match 
+    toEither do
+      use Text ++
+      m = entryMap (entriesOf o)
+      checkNames ["frames", "meta", "spine", "view"] [] m
+      get n =
+        match lookup
+          (entryId
+            (if n === "frames" || n === "spine" then Directory else File)
+            (Map.getOrBug n n m)) with
+          Some x -> x
+          None   -> codec.fail ("missing object for entry " ++ n)
+      (get "spine", get "frames", get "view", get "meta")
+   with
+    Left e -> Left e
+    Right (sp, fr, vw, mt) ->
+      match ( Spine.decode lookup sp
+      , Frames.decode fr
+      , ViewManifest.fromBlob vw
+      , AgentMeta.fromBlob mt
+      ) with
+        (Right a, Right b, Right c, Right d) -> Right (AgentState a b c d)
+        (Left e, _, _, _)                    -> Left ("spine: " Text.++ e)
+        (_, Left e, _, _)                    -> Left ("frames: " Text.++ e)
+        (_, _, Left e, _)                    -> Left ("view: " Text.++ e)
+        (_, _, _, Left e)                    -> Left ("meta: " Text.++ e)
+
+{{
+Encode the state as a tree. `parts` are everything it references that it made:
+the four subobjects and the spine's level subtrees.
+}}
+suswa.mem.AgentState.encode : AgentState -> Encoded
+suswa.mem.AgentState.encode s =
+  use Encoded id root
+  use List ++
+  spineE = Spine.encode (AgentState.spine s)
+  framesE = Frames.encode (AgentState.frames s)
+  viewB = ViewManifest.toBlob (AgentState.view s)
+  metaB = AgentMeta.toBlob (AgentState.meta s)
+  Encoded
+    (codec.tree
+      [ dirEntry "frames" (id framesE)
+      , fileEntry "meta" metaB
+      , dirEntry "spine" (id spineE)
+      , fileEntry "view" viewB
+      ])
+    (Encoded.parts spineE ++ [root spineE, root framesE, viewB, metaB])
+
+{{
+Whether the keys strictly ascend (so sorted, no repeats).
+}}
+suswa.mem.codec.ascendingBy : (a ->{g} Text) -> [a] ->{g} Boolean
+suswa.mem.codec.ascendingBy key xs =
+  keys = List.map key xs
+  List.all
+    (cases (a, b) -> Universal.compare a b === -1)
+    (List.zip keys (List.drop 1 keys))
+
+{{
+Shared low-level helpers for the node schema: blobs, tree entries, escaping,
+header lines.
+}}
+suswa.mem.codec.blob : Text -> Object
+suswa.mem.codec.blob t = Object.Blob (Text.toUtf8 t)
+
+{{
+The blob an entry points at, through a lookup function.
+}}
+suswa.mem.codec.blobAt :
+  (ObjectId ->{g} Optional Object) -> TreeEntry ->{g, Throw Text} Bytes
+suswa.mem.codec.blobAt lookup e =
+  use Text ++
+  id = entryId File e
+  match lookup id with
+    Some o -> bytesOf o
+    None   -> codec.fail ("missing object for entry " ++ TreeEntry.name e)
+
+{{
+The bytes of a blob object.
+}}
+suswa.mem.codec.bytesOf : Object ->{Throw Text} Bytes
+suswa.mem.codec.bytesOf = cases
+  Object.Blob bs -> bs
+  Tree _         -> codec.fail "expected a blob, found a tree"
+  Commit _       -> codec.fail "expected a blob, found a commit"
+
+{{
+Check that a tree has every `required` name and no name outside `required` and
+`optional`.
+}}
+suswa.mem.codec.checkNames :
+  [Text] -> [Text] -> Map Text TreeEntry ->{Throw Text} ()
+suswa.mem.codec.checkNames required optional m =
+  use List foreach
+  use Text ++
+  use codec fail
+  need n = if Map.contains n m then () else fail ("missing entry " ++ n)
+  allowed n =
+    if List.contains n required || List.contains n optional then ()
+    else fail ("unexpected entry " ++ n)
+  foreach need required
+  foreach allowed (Map.keys m)
+
+{{
+A subtree entry (mode 40000).
+}}
+suswa.mem.codec.dirEntry : Text -> ObjectId -> TreeEntry
+suswa.mem.codec.dirEntry name id = TreeEntry Directory name id
+
+{{
+The entries of a tree object. Fails unless they are in git's order without
+repeats: a decoder never accepts a tree that git would not have written, so
+every decoded value re-encodes to the same ID. (In-memory `Object.Tree` values
+are not forced into order by `put`; `Object.body` sorts when it hashes.)
+}}
+suswa.mem.codec.entriesOf : Object ->{Throw Text} [TreeEntry]
+suswa.mem.codec.entriesOf = cases
+  Tree es ->
+    if gitSorted es then es
+    else codec.fail "tree entries are not in git order, or repeat"
+  Object.Blob _ -> codec.fail "expected a tree, found a blob"
+  Commit _ -> codec.fail "expected a tree, found a commit"
+
+{{
+An entry's ID, failing unless its mode is `mode`.
+}}
+suswa.mem.codec.entryId : Mode -> TreeEntry ->{Throw Text} ObjectId
+suswa.mem.codec.entryId mode e =
+  use Text ++
+  if TreeEntry.mode e === mode then TreeEntry.id e
+  else codec.fail ("entry " ++ TreeEntry.name e ++ " has the wrong mode")
+
+{{
+Entries by name; fails on a duplicate name.
+}}
+suswa.mem.codec.entryMap : [TreeEntry] ->{Throw Text} Map Text TreeEntry
+suswa.mem.codec.entryMap es =
+  use Text ++
+  use TreeEntry name
+  add m e =
+    if Map.contains (name e) m then codec.fail ("duplicate entry " ++ name e)
+    else Map.insert (name e) e m
+  List.foldLeft add Map.empty es
+
+{{
+Escape a value so it fits on one line and contains no spaces: `%`, newline,
+carriage return and space become `%25`, `%0A`, `%0D` and `%20`.
+}}
+suswa.mem.codec.escape : Text -> Text
+suswa.mem.codec.escape t =
+  t
+    |> replaceAll "%" "%25"
+    |> replaceAll "\n" "%0A"
+    |> replaceAll "\r" "%0D"
+    |> replaceAll " " "%20"
+
+{{
+Fail with a message.
+}}
+suswa.mem.codec.fail : Text ->{Throw Text} a
+suswa.mem.codec.fail msg = throw msg
+
+{{
+Split `key: value` at the first `: `.
+}}
+suswa.mem.codec.field : Text ->{Throw Text} (Text, Text)
+suswa.mem.codec.field line = match Text.indexOf ": " line with
+  Some i -> (Text.take i line, Text.drop (i Nat.+ 2) line)
+  None   -> codec.fail ("not a `key: value` line: " Text.++ line)
+
+{{
+A blob entry (mode 100644) for the object `o`.
+}}
+suswa.mem.codec.fileEntry : Text -> Object -> TreeEntry
+suswa.mem.codec.fileEntry name o = TreeEntry File name (Object.id o)
+
+{{
+Git's tree sort key for an entry: its name, with `/` appended for a directory.
+Compared as bytes.
+}}
+suswa.mem.codec.gitKey : TreeEntry -> Bytes
+suswa.mem.codec.gitKey = sortKey
+
+{{
+Whether the entries are in git's order with no two equal keys (so no duplicate
+names of one kind).
+}}
+suswa.mem.codec.gitSorted : [TreeEntry] -> Boolean
+suswa.mem.codec.gitSorted es =
+  keys = List.map gitKey es
+  List.all
+    (cases (a, b) -> Universal.compare a b === -1)
+    (List.zip keys (List.drop 1 keys))
+
+{{
+Split text of the form `<header lines>\n\n<body>` at the first blank line. The
+header is returned as `key: value` pairs, the body verbatim.
+}}
+suswa.mem.codec.headerAndBody : Text ->{Throw Text} ([(Text, Text)], Text)
+suswa.mem.codec.headerAndBody t =
+  match Text.indexOf "\n\n" t with
+    Some i ->
+      ( List.map codec.field (Text.split ?\n (Text.take i t))
+      , Text.drop (i Nat.+ 2) t
+      )
+    None -> codec.fail "missing blank line after header"
+
+{{
+An object ID in lowercase hex. Fails on anything else.
+}}
+suswa.mem.codec.idOf : Text ->{Throw Text} ObjectId
+suswa.mem.codec.idOf s =
+  match ObjectId.fromHex s with
+    Some id ->
+      if ObjectId.toHex id === s then id
+      else codec.fail ("non-canonical object ID " Text.++ s)
+    None -> codec.fail ("bad object ID " Text.++ s)
+
+{{
+A canonical `Int`: no `+` sign for non-negatives, no padding.
+}}
+suswa.mem.codec.intOf : Text ->{Throw Text} Int
+suswa.mem.codec.intOf s =
+  match Int.fromText s with
+    Some n ->
+      if Int.toText n === s then n
+      else codec.fail ("non-canonical number " Text.++ s)
+    None -> codec.fail ("bad number " Text.++ s)
+
+{{
+A `key: value` line.
+}}
+suswa.mem.codec.line : Text -> Text -> Text
+suswa.mem.codec.line k v =
+  use Text ++
+  k ++ ": " ++ v ++ "\n"
+
+{{
+Lines of a text that ends with a newline (no trailing empty line).
+}}
+suswa.mem.codec.lines : Text ->{Throw Text} [Text]
+suswa.mem.codec.lines t =
+  match List.unsnoc (Text.split ?\n t) with
+    Some (ls, last) ->
+      if Text.isEmpty last then ls else codec.fail "missing final newline"
+    None -> codec.fail "empty text"
+
+{{
+Sort by a text key and drop later items with the same key.
+}}
+suswa.mem.codec.normalizeBy : (a ->{g} Text) -> [a] ->{g} [a]
+suswa.mem.codec.normalizeBy key xs =
+  use List ++
+  sorted = sortBy key xs
+  step acc x = match List.last acc with
+    Some y -> if key y === key x then acc else acc ++ [x]
+    None   -> [x]
+  List.foldLeft step [] sorted
+
+{{
+Fail unless the items strictly ascend by key: canonical set-like lists are
+sorted and without repeats.
+}}
+suswa.mem.codec.requireAscending : Text -> (a -> Text) -> [a] ->{Throw Text} ()
+suswa.mem.codec.requireAscending what key xs =
+  use Text ++
+  if ascendingBy key xs then ()
+  else codec.fail (what ++ " must be sorted and without repeats")
+
+{{
+Run a decoder that may throw, returning the message on failure.
+}}
+suswa.mem.codec.run : '{g, Throw Text} a ->{g} Either Text a
+suswa.mem.codec.run thunk = toEither thunk
+
+{{
+UTF-8 text of a blob.
+}}
+suswa.mem.codec.textOfBytes : Bytes ->{Throw Text} Text
+suswa.mem.codec.textOfBytes bs = match fromUtf8.impl bs with
+  Right t -> t
+  Left _  -> codec.fail "blob is not valid UTF-8"
+
+{{
+A tree from entries, in git's order.
+}}
+suswa.mem.codec.tree : [TreeEntry] -> Object
+suswa.mem.codec.tree es = Tree (sortBy gitKey es)
+
+{{
+The tree an entry points at, through a lookup function.
+}}
+suswa.mem.codec.treeAt :
+  (ObjectId ->{g} Optional Object) -> TreeEntry ->{g, Throw Text} [TreeEntry]
+suswa.mem.codec.treeAt lookup e =
+  use Text ++
+  id = entryId Directory e
+  match lookup id with
+    Some o -> entriesOf o
+    None   -> codec.fail ("missing object for entry " ++ TreeEntry.name e)
+
+{{
+Inverse of {codec.escape}. Fails on text that {codec.escape} would not produce,
+so every encoding has exactly one spelling.
+}}
+suswa.mem.codec.unescape : Text ->{Throw Text} Text
+suswa.mem.codec.unescape s =
+  t =
+    s
+      |> replaceAll "%20" " "
+      |> replaceAll "%0D" "\r"
+      |> replaceAll "%0A" "\n"
+      |> replaceAll "%25" "%"
+  if codec.escape t === s then t else codec.fail "non-canonical escaping"
+
+{{
+Hex of a compactor ID.
+}}
+suswa.mem.CompactorId.toHex : CompactorId -> Text
+suswa.mem.CompactorId.toHex = cases CompactorId id -> ObjectId.toHex id
+
+{{
+Decode either kind of tree: a tree with `body` or `meta` entries is a leaf,
+anything else a node.
+}}
+suswa.mem.Elem.decode :
+  (ObjectId ->{g} Optional Object) -> Object ->{g} Either Text Elem
+suswa.mem.Elem.decode lookup o =
+  match toEither do entriesOf o with
+    Left e -> Left e
+    Right es ->
+      use Either mapRight
+      use TreeEntry name
+      isLeaf = List.any (e -> name e === "body" || name e === "meta") es
+      if isLeaf then mapRight ElemLeaf (Leaf.decode lookup o)
+      else mapRight ElemNode (Node.decode o)
+
+{{
+Encode either kind of tree.
+}}
+suswa.mem.Elem.encode : Elem -> Encoded
+suswa.mem.Elem.encode = cases
+  ElemLeaf l -> Leaf.encode l
+  ElemNode n -> Node.encode n
+
+{{
+The object ID of the encoded root.
+}}
+suswa.mem.Encoded.id : Encoded -> ObjectId
+suswa.mem.Encoded.id e = Object.id (Encoded.root e)
+
+{{
+Write the parts, then the root, through {type MemStore}; returns the root's ID.
+}}
+suswa.mem.Encoded.write : Encoded ->{MemStore} ObjectId
+suswa.mem.Encoded.write e =
+  use MemStore put
+  put1 u o =
+    _ = put o
+    u
+  List.foldLeft put1 () (Encoded.parts e)
+  put (Encoded.root e)
+
+{{
+Decode an envelope blob object.
+}}
+suswa.mem.Envelope.fromBlob : Object -> Either Text Envelope
+suswa.mem.Envelope.fromBlob o = match toEither do bytesOf o with
+  Right bs -> Envelope.fromBytes bs
+  Left e   -> Left e
+
+{{
+Decode envelope bytes; rejects a missing magic line, a malformed key line, or a
+non-canonical key ID.
+}}
+suswa.mem.Envelope.fromBytes : Bytes -> Either Text Envelope
+suswa.mem.Envelope.fromBytes bs = mem.codec.run do
+  use Bytes drop
+  use Nat +
+  use codec fail
+  if Boolean.not (isEnvelope bs) then fail "not an envelope" else ()
+  rest = drop (Text.size magic) bs
+  match Bytes.indexOf (Text.toUtf8 "\n") rest with
+    None   -> fail "envelope: missing key line"
+    Some i ->
+      line = textOfBytes (Bytes.take i rest)
+      (k, v) = codec.field line
+      if k !== "key" then fail "envelope: expected a key line" else ()
+      Envelope (KeyId (unescape v)) (drop (i + 1) rest)
+
+{{
+Whether the bytes start with the envelope's first line. An integrity check
+only; never use it to decide how to read a blob.
+}}
+suswa.mem.Envelope.isEnvelope : Bytes -> Boolean
+suswa.mem.Envelope.isEnvelope bs =
+  m = Text.toUtf8 magic
+  Bytes.take (Bytes.size m) bs === m
+
+{{
+The first line of every envelope.
+}}
+suswa.mem.Envelope.magic : Text
+suswa.mem.Envelope.magic =
+  """
+  suswa-envelope v1
+  
+  """
+
+{{
+The envelope blob object.
+}}
+suswa.mem.Envelope.toBlob : Envelope -> Object
+suswa.mem.Envelope.toBlob e = Object.Blob (Envelope.toBytes e)
+
+{{
+The bytes of an envelope blob.
+}}
+suswa.mem.Envelope.toBytes : Envelope -> Bytes
+suswa.mem.Envelope.toBytes e =
+  (KeyId k) = Envelope.keyId e
+  Text.toUtf8 (magic Text.++ codec.line "key" (codec.escape k))
+    Bytes.++ ciphertext e
+
+{{
+Hex of a frame hash.
+}}
+suswa.mem.FrameHash.toHex : FrameHash -> Text
+suswa.mem.FrameHash.toHex = cases FrameHash id -> ObjectId.toHex id
+
+{{
+Parse an entry name; fails on anything {FrameKey.toText} would not write.
+}}
+suswa.mem.FrameKey.parse : Text ->{Throw Text} FrameKey
+suswa.mem.FrameKey.parse t = match Text.split ?- t with
+  [n, f] -> FrameKey (codec.idOf n) (FrameHash (codec.idOf f))
+  _      -> codec.fail ("bad frame entry name " Text.++ t)
+
+{{
+Entry name of a key.
+}}
+suswa.mem.FrameKey.toText : FrameKey -> Text
+suswa.mem.FrameKey.toText k =
+  use Text ++
+  ObjectId.toHex (FrameKey.node k) ++ "-" ++ FrameHash.toHex (FrameKey.frame k)
+
+{{
+Decode a `frames/` tree.
+}}
+suswa.mem.Frames.decode : Object -> Either Text Frames
+suswa.mem.Frames.decode o = mem.codec.run do
+  es = entriesOf o
+  _ = entryMap es
+  pair e = (FrameKey.parse (TreeEntry.name e), entryId File e)
+  Frames (Map.fromList (List.map pair es))
+
+{{
+No framed summaries.
+}}
+suswa.mem.Frames.empty : Frames
+suswa.mem.Frames.empty = Frames Map.empty
+
+{{
+Encode as a tree of blob entries. The summary blobs are referenced, not
+repeated.
+}}
+suswa.mem.Frames.encode : Frames -> Encoded
+suswa.mem.Frames.encode = cases
+  Frames m ->
+    es =
+      List.map
+        (cases (k, id) -> TreeEntry File (FrameKey.toText k) id) (Map.toList m)
+    Encoded (codec.tree es) []
+
+{{
+The entries of the frames directory, in key order. (Compare frames through
+this: two equal maps built differently are not `===`.)
+}}
+suswa.mem.Frames.toList : Frames -> [(FrameKey, ObjectId)]
+suswa.mem.Frames.toList = cases Frames m -> Map.toList m
+
+{{
+Inverse of {Kind.toText}.
+}}
+suswa.mem.Kind.fromText : Text -> Optional Kind
+suswa.mem.Kind.fromText = cases
+  "message" -> Some Kind.Message
+  "report"  -> Some Kind.Report
+  _         -> None
+
+{{
+Canonical name of a kind.
+}}
+suswa.mem.Kind.toText : Kind -> Text
+suswa.mem.Kind.toText = cases
+  Kind.Message -> "message"
+  Kind.Report  -> "report"
+
+{{
+Decode a leaf tree, following its entries through `lookup`. Rejects a tree
+whose entries are out of git order, that has an entry other than `body`,
+`body.enc`, `meta` and `sub`, lacks `meta`, has both or neither of `body` and
+`body.enc`, has an entry with the wrong mode or a missing or unreadable object,
+or whose `kind` disagrees with the presence of `sub`.
+}}
+suswa.mem.Leaf.decode :
+  (ObjectId ->{g} Optional Object) -> Object ->{g} Either Text Leaf
+suswa.mem.Leaf.decode lookup o = 
+  mem.codec.run do
+    use Kind Message Report
+    use Map get
+    use Text ++
+    use codec fail
+    m = entryMap (entriesOf o)
+    checkNames ["meta"] ["body", "body.enc", "sub"] m
+    body = match (get "body" m, get "body.enc" m) with
+      (Some e, None)   -> LeafBody.Plain (blobAt lookup e)
+      (None, Some e)   ->
+        match Envelope.fromBytes (blobAt lookup e) with
+          Right env -> Sealed env
+          Left err  -> fail ("body.enc: " ++ err)
+      (None, None)     -> fail "a leaf needs a body or a body.enc entry"
+      (Some _, Some _) -> fail "a leaf has both body and body.enc"
+    meta =
+      Meta.parse (textOfBytes (blobAt lookup (Map.getOrBug "meta" "meta" m)))
+    sub = Optional.map (entryId Directory) (get "sub" m)
+    match (Meta.kind meta, sub) with
+      (Message, None)   -> ()
+      (Report, Some _)  -> ()
+      (Message, Some _) -> fail "a message leaf must not have a sub entry"
+      (Report, None)    -> fail "a report leaf needs a sub entry"
+    Leaf meta body sub
+
+{{
+Encode a leaf as a tree with entries `meta` (a blob), exactly one of `body` (a
+blob) or `body.enc` (an envelope blob) and, for a report, `sub` (a tree).
+`parts` are the `meta` and body blobs.
+}}
+suswa.mem.Leaf.encode : Leaf -> Encoded
+suswa.mem.Leaf.encode l =
+  use List ++
+  metaB = Meta.toBlob (Leaf.meta l)
+  (bodyName, bodyB) =
+    match Leaf.body l with
+      LeafBody.Plain bs -> ("body", Object.Blob bs)
+      Sealed e          -> ("body.enc", Envelope.toBlob e)
+  sub = match Leaf.sub l with
+    Some id -> [dirEntry "sub" id]
+    None    -> []
+  Encoded
+    (codec.tree ([fileEntry bodyName bodyB, fileEntry "meta" metaB] ++ sub))
+    [bodyB, metaB]
+
+{{
+A message leaf. Sets `kind` to `Message`.
+}}
+suswa.mem.Leaf.message : Meta -> LeafBody -> Leaf
+suswa.mem.Leaf.message meta body =
+  Leaf (Meta.kind.set Kind.Message meta) body None
+
+{{
+Read a leaf tree through {type MemStore}.
+}}
+suswa.mem.Leaf.read : ObjectId ->{MemStore} Either Text Leaf
+suswa.mem.Leaf.read id = match MemStore.get id with
+  Some o -> Leaf.decode MemStore.get o
+  None   -> Left "no such object"
+
+{{
+A report leaf pointing at the sub-agent's sealed root. Sets `kind` to `Report`.
+}}
+suswa.mem.Leaf.report : Meta -> LeafBody -> ObjectId -> Leaf
+suswa.mem.Leaf.report meta body sub =
+  Leaf (Meta.kind.set Kind.Report meta) body (Some sub)
+
+{{
+Write a leaf through {type MemStore}. Returns its tree ID.
+}}
+suswa.mem.Leaf.write : Leaf ->{MemStore} ObjectId
+suswa.mem.Leaf.write l = Encoded.write (Leaf.encode l)
+
+{{
+The handler laws for {type MemStore}, as a computation to be run under a
+handler. See {{ docLink (docEmbedTermLink do laws.verify) }}. Every ID a law
+compare-and-sets a ref to belongs to an object it `put` first, so the laws hold
+for handlers that refuse dangling refs, like the HTTP one. The `expected`
+argument, which is only compared, may be a random ID.
+}}
+suswa.mem.MemStore.laws : '{MemStore, Exception, Random, Label} ()
+suswa.mem.MemStore.laws =
+  do
+    use Boolean not
+    use MemStore casRef get put ref
+    use Object canonical
+    use gen objectId refName
+    use mem.tests.gen object
+    use test ensureEqual
+    labeled "put returns Object.id" do
+      repeatN 30 do
+        o = object()
+        ensureEqual (put o) (Object.id o)
+    labeled "get (put o) == Some (Object.canonical o)" do
+      repeatN 30 do
+        o = object()
+        id = put o
+        ensureEqual (get id) (Some (canonical o))
+        ensureEqual (put o) id
+        ensureEqual (get id) (Some (canonical o))
+    labeled "get of an unknown id is None" do
+      repeatN 30 do
+        o = object()
+        _ = put o
+        ensureEqual (get objectId()) None
+    labeled "put does not disturb other objects" do
+      a = object()
+      b = object()
+      ia = put a
+      _ = put b
+      ensureEqual (get ia) (Some (canonical a))
+    labeled "ref of an unknown ref is None" do
+      repeatN 20 do ensureEqual (ref refName()) None
+    labeled "casRef None creates, then None fails" do
+      repeatN 20 do
+        name = refName()
+        a = put object()
+        b = put object()
+        ensure (casRef name None a)
+        ensureEqual (ref name) (Some a)
+        ensure (not (casRef name None b))
+        ensureEqual (ref name) (Some a)
+    labeled "casRef (Some x) on a missing ref fails" do
+      name = refName()
+      ensure (not (casRef name (Some objectId()) (put object())))
+      ensureEqual (ref name) None
+    labeled "casRef matches exactly on the current value" do
+      repeatN 20 do
+        name = refName()
+        a = put object()
+        b = put object()
+        c = put object()
+        ensure (casRef name None a)
+        ensure (not (casRef name (Some b) c))
+        ensureEqual (ref name) (Some a)
+        ensure (casRef name (Some a) b)
+        ensureEqual (ref name) (Some b)
+        ensure (not (casRef name (Some a) c))
+        ensureEqual (ref name) (Some b)
+    labeled "ref reflects the last successful casRef (random walk vs model)" do
+      repeatN 10 do
+        name = refName()
+        other = refName()
+        otherId = put object()
+        ensure (casRef other None otherId)
+        casWalk 40 name None ()
+        ensureEqual (ref other) (Some otherId)
+
+{{
+Random walk of `casRef`s on one ref against a model of its value. The expected
+value is, at random, the true current value (must succeed), `None`, an
+unrelated ID, or an older one (must fail unless it happens to match). The new
+value is always the ID of a freshly stored object.
+}}
+suswa.mem.MemStore.laws.casWalk :
+  Nat -> RefName -> Optional ObjectId -> '{MemStore, Exception, Random} ()
+suswa.mem.MemStore.laws.casWalk steps name model = do
+  if steps Nat.== 0 then ()
+  else
+    use MemStore ref
+    use Nat -
+    use gen objectId
+    use test ensureEqual
+    ensureEqual (ref name) model
+    expected = match natIn 0 3 with
+      0 -> model
+      1 -> None
+      2 -> Some objectId()
+      _ -> Optional.map (_ -> objectId()) model
+    new = MemStore.put mem.tests.gen.object()
+    ok = MemStore.casRef name expected new
+    ensureEqual ok (expected === model)
+    model2 = if ok then Some new else model
+    ensureEqual (ref name) model2
+    suswa.mem.MemStore.laws.casWalk (steps - 1) name model2 ()
+
+{{
+Run the {MemStore.laws} under a handler. The handler turns a {type MemStore}
+computation into one that needs only the test abilities (and possibly `g`, such
+as `IO`). To test a handler `h`:
+
+MemStore.laws.verify h
+}}
+suswa.mem.MemStore.laws.verify :
+  ('{MemStore, Exception, Random, Label} () ->{g, Exception, Random, Label} ())
+  ->{g} [Result]
+suswa.mem.MemStore.laws.verify handler = test.verify do handler MemStore.laws
+
+{{
+Compare-and-swap on a ref: succeeds exactly when `expected` equals the current
+value (`None` meaning the ref does not exist). On a mismatch the contents are
+unchanged.
+}}
+suswa.mem.MemStore.Mem.casRef :
+  RefName -> Optional ObjectId -> ObjectId -> Mem -> (Boolean, Mem)
+suswa.mem.MemStore.Mem.casRef name expected new mem =
+  if Mem.ref name mem === expected then
+    (true, Mem.refs.modify (Map.insert name new) mem)
+  else (false, mem)
+
+{{
+A store with no objects and no refs.
+}}
+suswa.mem.MemStore.Mem.empty : Mem
+suswa.mem.MemStore.Mem.empty =
+  use Map empty
+  Mem empty empty
+
+{{
+Look an object up.
+}}
+suswa.mem.MemStore.Mem.get : ObjectId -> Mem -> Optional Object
+suswa.mem.MemStore.Mem.get id mem = Map.get id (Mem.objects mem)
+
+{{
+Store an object, returning its ID (always {Object.id} `o`).
+}}
+suswa.mem.MemStore.Mem.put : Object -> Mem -> (ObjectId, Mem)
+suswa.mem.MemStore.Mem.put o mem =
+  id = Object.id o
+  (id, putAt id o mem)
+
+{{
+Store an object under a given ID (which must be {Object.id} of it). Lets
+callers hash outside a transaction. The object is stored as {{
+docLink (docEmbedTermLink do Object.canonical) }} `o`, which is what a
+git-backed store gives back too.
+}}
+suswa.mem.MemStore.Mem.putAt : ObjectId -> Object -> Mem -> Mem
+suswa.mem.MemStore.Mem.putAt id o mem =
+  Mem.objects.modify (Map.insert id (Object.canonical o)) mem
+
+{{
+Current value of a ref.
+}}
+suswa.mem.MemStore.Mem.ref : RefName -> Mem -> Optional ObjectId
+suswa.mem.MemStore.Mem.ref name mem = Map.get name (Mem.refs mem)
+
+{{
+A fresh shared in-memory store for {runWith}.
+}}
+suswa.mem.MemStore.newIO : '{IO} TVar Mem
+suswa.mem.MemStore.newIO = do TVar.newIO Mem.empty
+
+{{
+Run a {type MemStore} computation in IO against a fresh, private in-memory
+store.
+}}
+suswa.mem.MemStore.runIO : '{g, MemStore} a ->{g, IO} a
+suswa.mem.MemStore.runIO thunk =
+  tv = MemStore.newIO()
+  runWith tv thunk
+
+{{
+Run a {type MemStore} computation purely, starting from an empty store. Returns
+the result and the final contents.
+}}
+suswa.mem.MemStore.runPure : '{g, MemStore} a ->{g} (a, Mem)
+suswa.mem.MemStore.runPure thunk = runPureFrom Mem.empty thunk
+
+{{
+Handler step shared by {runPure}: carries the {type Mem} through the
+computation.
+}}
+suswa.mem.MemStore.runPure.handler :
+  Mem -> abilities.Request {MemStore} a -> (a, Mem)
+suswa.mem.MemStore.runPure.handler mem = cases
+  { a } -> (a, mem)
+  { MemStore.put o -> resume } ->
+    (id, mem2) = Mem.put o mem
+    handle resume id with suswa.mem.MemStore.runPure.handler mem2
+  { MemStore.get id -> resume } ->
+    handle resume (Mem.get id mem) with suswa.mem.MemStore.runPure.handler mem
+  { MemStore.ref name -> resume } ->
+    handle resume (Mem.ref name mem)
+    with suswa.mem.MemStore.runPure.handler mem
+  { MemStore.casRef name expected new -> resume } ->
+    (ok, mem2) = Mem.casRef name expected new mem
+    handle resume ok with suswa.mem.MemStore.runPure.handler mem2
+
+{{
+Like {runPure} but returns only the result.
+}}
+suswa.mem.MemStore.runPure! : '{g, MemStore} a ->{g} a
+suswa.mem.MemStore.runPure! thunk =
+  (a, _) = runPure thunk
+  a
+
+{{
+Run a {type MemStore} computation purely, starting from the given contents.
+Returns the result and the final contents.
+}}
+suswa.mem.MemStore.runPureFrom : Mem -> '{g, MemStore} a ->{g} (a, Mem)
+suswa.mem.MemStore.runPureFrom mem thunk =
+  handle thunk() with runPure.handler mem
+
+{{
+Run a {type MemStore} computation in IO against a shared {type TVar}, so
+several threads (or several runs) can use one store.
+}}
+suswa.mem.MemStore.runWith : TVar Mem -> '{g, MemStore} a ->{g, IO} a
+suswa.mem.MemStore.runWith tv thunk = handle thunk() with runWith.handler tv
+
+{{
+Handler step for `MemStore.runWith`. Every operation is one STM transaction, so
+concurrent computations sharing the {type TVar} see each operation atomically
+(in particular `casRef`). The object ID is computed before the transaction
+starts: hashing can be long and a transaction may be retried.
+}}
+suswa.mem.MemStore.runWith.handler :
+  TVar Mem -> abilities.Request {MemStore} a ->{IO} a
+suswa.mem.MemStore.runWith.handler tv = cases
+  { a }                                           -> a
+  { MemStore.put o -> resume }                    ->
+    id = Object.id o
+    _ = STM.atomically do stm.update tv (m -> ((), putAt id o m))
+    handle resume id with suswa.mem.MemStore.runWith.handler tv
+  { MemStore.get id -> resume }                   ->
+    r = STM.atomically do Mem.get id (TVar.read tv)
+    handle resume r with suswa.mem.MemStore.runWith.handler tv
+  { MemStore.ref name -> resume }                 ->
+    r = STM.atomically do Mem.ref name (TVar.read tv)
+    handle resume r with suswa.mem.MemStore.runWith.handler tv
+  { MemStore.casRef name expected new -> resume } ->
+    ok = STM.atomically do stm.update tv (Mem.casRef name expected new)
+    handle resume ok with suswa.mem.MemStore.runWith.handler tv
+
+{{
+Apply a state function to a {type TVar} inside STM: writes the new state,
+returns the result. (Base's `TVar.state` was observed to leave the variable
+unchanged in UCM 2.0.1, so this does the read and write itself.)
+}}
+suswa.mem.MemStore.stm.update : TVar s -> (s ->{e} (a, s)) ->{e, STM} a
+suswa.mem.MemStore.stm.update tv f =
+  (r, s2) = f (TVar.read tv)
+  TVar.write tv s2
+  r
+
+{{
+Decode a `meta` blob object.
+}}
+suswa.mem.Meta.fromBlob : Object -> Either Text Meta
+suswa.mem.Meta.fromBlob o = 
+  mem.codec.run do Meta.parse (textOfBytes (bytesOf o))
+
+{{
+Decode the text of a `meta` blob; rejects anything {Meta.toText} would not
+write.
+}}
+suswa.mem.Meta.parse : Text ->{Throw Text} Meta
+suswa.mem.Meta.parse t =
+  use Text ++
+  use codec fail
+  fields = List.map codec.field (codec.lines t)
+  role r = match Role.fromText r with
+    Some x -> x
+    None   -> fail ("unknown role " ++ r)
+  kind k = match Kind.fromText k with
+    Some x -> x
+    None   -> fail ("unknown kind " ++ k)
+  match fields with
+    [("role", r), ("kind", k), ("time", n)] ->
+      Meta (role r) (kind k) (intOf n) None
+    [("role", r), ("kind", k), ("time", n), ("tool", x)] ->
+      Meta (role r) (kind k) (intOf n) (Some (ToolRef.parse x))
+    _ ->
+      fail "meta: expected role, kind, time and optionally tool, in that order"
+
+{{
+The `meta` blob object.
+}}
+suswa.mem.Meta.toBlob : Meta -> Object
+suswa.mem.Meta.toBlob m = codec.blob (Meta.toText m)
+
+{{
+The canonical text of a `meta` blob, one `key: value` per line, always in this
+order, with `tool` only when present:
+
+role: assistant kind: message time: 1700000000000 tool: call toolu_01 shell
+}}
+suswa.mem.Meta.toText : Meta -> Text
+suswa.mem.Meta.toText m =
+  use codec line
+  tool = match Meta.tool m with
+    Some t -> line "tool" (ToolRef.toText t)
+    None   -> ""
+  Text.join
+    ""
+    [ line "role" (Role.toText (Meta.role m))
+    , line "kind" (Kind.toText (Meta.kind m))
+    , line "time" (Int.toText (Meta.time m))
+    , tool
+    ]
+
+{{
+Entry name of child number `i` (from 0): `c` and two digits.
+}}
+suswa.mem.Node.childName : Nat -> Text
+suswa.mem.Node.childName i =
+  use Text ++
+  d = Nat.toText i
+  "c" ++ (if Text.size d === 1 then "0" ++ d else d)
+
+{{
+Decode a node tree. Rejects entries that are not exactly `c00`...`c(n-1)` for
+some n from 1 to {maxChildren}, and entries whose mode is not a directory.
+}}
+suswa.mem.Node.decode : Object -> Either Text mem.Node
+suswa.mem.Node.decode o = mem.codec.run do
+  use Nat >
+  use Text ++
+  use codec fail
+  m = entryMap (entriesOf o)
+  n = Map.size m
+  if n === 0 then fail "a node needs at least one child" else ()
+  if n > maxChildren then fail "too many children for a node" else ()
+  child i = match Map.get (childName i) m with
+    Some e -> entryId Directory e
+    None   -> fail ("missing entry " ++ childName i)
+  mem.Node.Node (List.map child (Nat.range 0 n))
+
+{{
+Encode a node as a tree of `cNN` entries (mode 40000). There are no `parts`:
+the children exist already.
+}}
+suswa.mem.Node.encode : mem.Node -> Encoded
+suswa.mem.Node.encode = cases
+  mem.Node.Node ids ->
+    entries = mapIndexed (i id -> dirEntry (childName i) id) ids
+    Encoded (codec.tree entries) []
+
+{{
+Height of a tree: 0 for a leaf, otherwise 1 plus the height of its first child.
+Structural nodes of one closed chunk have children of equal level, so the
+leftmost path measures the level.
+}}
+suswa.mem.Node.height : ObjectId ->{MemStore} Either Text Nat
+suswa.mem.Node.height id =
+  use MemStore get
+  use Nat +
+  use Text ++
+  go : ObjectId -> Nat ->{MemStore} Either Text Nat
+  go i acc = match get i with
+    None   -> Left ("no such object " ++ ObjectId.toHex i)
+    Some o ->
+      match Elem.decode get o with
+        Left e                                -> Left e
+        Right (ElemLeaf _)                    -> Right acc
+        Right (ElemNode (mem.Node.Node kids)) ->
+          match List.head kids with
+            Some k -> go k (acc + 1)
+            None   -> Left "empty node"
+  go id 0
+
+{{
+The rightmost leaf below a tree (the tree itself when it is a leaf): the last
+leaf appended.
+}}
+suswa.mem.Node.lastLeaf : ObjectId ->{MemStore} Either Text ObjectId
+suswa.mem.Node.lastLeaf id = match MemStore.get id with
+  None   -> Left ("no such object " Text.++ ObjectId.toHex id)
+  Some o ->
+    match Elem.decode MemStore.get o with
+      Left e                                -> Left e
+      Right (ElemLeaf _)                    -> Right id
+      Right (ElemNode (mem.Node.Node kids)) ->
+        match List.last kids with
+          Some k -> suswa.mem.Node.lastLeaf k
+          None   -> Left "empty node"
+
+{{
+A node from its children; fails when there are none or more than {maxChildren}.
+}}
+suswa.mem.Node.make : [ObjectId] -> Either Text mem.Node
+suswa.mem.Node.make ids =
+  use Nat >
+  n = List.size ids
+  if n === 0 then Left "a node needs at least one child"
+  else
+    if n > maxChildren then Left "too many children for a node"
+    else Right (mem.Node.Node ids)
+
+{{
+The most children a node can have (names `c00` to `c99`).
+}}
+suswa.mem.Node.maxChildren : Nat
+suswa.mem.Node.maxChildren = 100
+
+{{
+Read a node tree through {type MemStore}.
+}}
+suswa.mem.Node.read : ObjectId ->{MemStore} Either Text mem.Node
+suswa.mem.Node.read id = match MemStore.get id with
+  Some o -> Node.decode o
+  None   -> Left "no such object"
+
+{{
+Write a node through {type MemStore}. Returns its tree ID.
+}}
+suswa.mem.Node.write : mem.Node ->{MemStore} ObjectId
+suswa.mem.Node.write n = Encoded.write (Node.encode n)
+
+{{
+Annotate `target` with `value` unless it already has an annotation: the first
+writer wins and a later one gets `Existing`. See {Notes.update}.
+}}
+suswa.mem.Notes.annotate :
+  RefName
+  -> Person
+  -> Text
+  -> ObjectId
+  -> ObjectId
+  ->{MemStore} Either Text NotesResult
+suswa.mem.Notes.annotate ref who msg target value =
+  merge = cases
+    Some _ -> Right None
+    None   -> Right (Some value)
+  Notes.update ref who msg target merge
+
+{{
+The annotations added or changed between two notes trees: '''
+(annotated object, old annotation, new
+annotation)
+'''.
+}}
+suswa.mem.Notes.changes :
+  Optional ObjectId
+  -> ObjectId
+  ->{MemStore, Throw Text} [(ObjectId, Optional ObjectId, ObjectId)]
+suswa.mem.Notes.changes old new =
+  use Notes flatten
+  oldMap = match old with
+    Some t -> Map.fromList (flatten t)
+    None   -> Map.empty
+  changed = cases
+    (t, v) ->
+      match Map.get t oldMap with
+        Some o -> if o === v then [] else [(t, Some o, v)]
+        None   -> [(t, None, v)]
+  List.flatMap changed (flatten new)
+
+{{
+The tree and the parents of a commit.
+}}
+suswa.mem.Notes.commitInfo :
+  ObjectId ->{MemStore, Throw Text} (ObjectId, [ObjectId])
+suswa.mem.Notes.commitInfo c = match MemStore.get c with
+  Some (Commit cd) -> (CommitData.tree cd, CommitData.parents cd)
+  Some _           -> codec.fail ("not a commit: " Text.++ ObjectId.toHex c)
+  None             -> codec.fail ("missing commit " Text.++ ObjectId.toHex c)
+
+{{
+The commits of a notes ref's linear history after `seen` up to and including
+`head`, oldest first, as `(tree, parent's tree)`. Fails if the history branches
+or `seen` is not in it.
+}}
+suswa.mem.Notes.commitsSince :
+  ObjectId
+  -> Optional ObjectId
+  ->{MemStore, Throw Text} [(ObjectId, Optional ObjectId)]
+suswa.mem.Notes.commitsSince head seen =
+  use List +:
+  use codec fail
+  go :
+    ObjectId
+    -> [(ObjectId, Optional ObjectId)]
+    ->{MemStore, Throw Text} [(ObjectId, Optional ObjectId)]
+  go c acc =
+    if Some c === seen then acc
+    else
+      (tree, parents) = commitInfo c
+      match parents with
+        [] ->
+          if isSome seen then
+            fail "the retractions commit the summary saw is not in the history"
+          else (tree, None) +: acc
+        [p] -> go p ((tree, Some (commitTree p)) +: acc)
+        _ -> fail "notes history is not linear"
+  go head []
+
+{{
+The tree of a commit.
+}}
+suswa.mem.Notes.commitTree : ObjectId ->{MemStore, Throw Text} ObjectId
+suswa.mem.Notes.commitTree c = match MemStore.get c with
+  Some (Commit cd) -> CommitData.tree cd
+  Some _           -> codec.fail ("not a commit: " Text.++ ObjectId.toHex c)
+  None             -> codec.fail ("missing commit " Text.++ ObjectId.toHex c)
+
+{{
+Replace or add the entry with the given name.
+}}
+suswa.mem.Notes.entries.set : TreeEntry -> [TreeEntry] -> [TreeEntry]
+suswa.mem.Notes.entries.set e es =
+  use List +:
+  use TreeEntry name
+  e +: List.filter (x -> name x !== name e) es
+
+{{
+Every annotation in a notes tree as `(annotated object, annotation blob)`,
+whatever the fanout. Entries that are not notes (names that are not hex, or of
+the wrong depth) are skipped, as git does.
+}}
+suswa.mem.Notes.flatten :
+  ObjectId ->{MemStore, Throw Text} [(ObjectId, ObjectId)]
+suswa.mem.Notes.flatten root =
+  use tree get
+  isHex s = match fromBase16.impl (Text.toUtf8 s) with
+    Right bs -> Bytes.toHex bs === s
+    Left _   -> false
+  go : Text -> [TreeEntry] ->{MemStore, Throw Text} [(ObjectId, ObjectId)]
+  go prefix es =
+    one e =
+      use Nat <
+      use Text ++ size
+      use TreeEntry id
+      n = TreeEntry.name e
+      full = prefix ++ n
+      if Boolean.not (isHex n) then []
+      else
+        match TreeEntry.mode e with
+          File      ->
+            if size full === 40 then
+              match ObjectId.fromHex full with
+                Some t -> [(t, id e)]
+                None   -> []
+            else []
+          Directory -> if size full < 40 then go full (get (id e)) else []
+          _         -> []
+    List.flatMap one es
+  go "" (get root)
+
+{{
+The head commit and notes tree of a notes ref (`None` when the ref does not
+exist).
+}}
+suswa.mem.Notes.head :
+  RefName ->{MemStore} Either Text (Optional (ObjectId, ObjectId))
+suswa.mem.Notes.head ref = mem.codec.run do match MemStore.ref ref with
+  None   -> None
+  Some c -> Some (c, commitTree c)
+
+{{
+Add `target -> value` to the notes tree `root` unless `target` is already
+annotated: then nothing is written and the existing annotation is returned
+(`Present`).
+}}
+suswa.mem.Notes.insert :
+  Optional ObjectId
+  -> ObjectId
+  -> ObjectId
+  ->{MemStore} Either Text NotesInsert
+suswa.mem.Notes.insert root target value =
+  present = match root with
+    Some r -> Notes.lookup r target
+    None   -> Right None
+  match present with
+    Left e         -> Left e
+    Right (Some x) -> Right (Present x)
+    Right None     -> Either.mapRight Inserted (Notes.put root target value)
+
+{{
+Where `target` is annotated in the notes tree `root`, if anywhere: the fanout
+depth (0 flat, 1 for `ab/cdef...`, 2 for `ab/cd/ef...`) and the annotation blob
+ID.
+}}
+suswa.mem.Notes.locate :
+  ObjectId -> ObjectId ->{MemStore, Throw Text} Optional (Nat, ObjectId)
+suswa.mem.Notes.locate root target =
+  use List find
+  use Nat + >
+  use TreeEntry name
+  use tree get
+  go :
+    [TreeEntry]
+    -> Text
+    -> Nat
+    ->{MemStore, Throw Text} Optional (Nat, ObjectId)
+  go es rest depth =
+    match find (e -> name e === rest) es with
+      Some e -> Some (depth, entryId File e)
+      None ->
+        if Text.size rest > 2 then
+          match find (e -> name e === Text.take 2 rest) es with
+            Some d ->
+              go (get (entryId Directory d)) (Text.drop 2 rest) (depth + 1)
+            None -> None
+        else None
+  go (get root) (ObjectId.toHex target) 0
+
+{{
+The annotation of `target` in the notes tree `root`, if any. Fails when the
+tree is malformed.
+}}
+suswa.mem.Notes.lookup :
+  ObjectId -> ObjectId ->{MemStore} Either Text (Optional ObjectId)
+suswa.mem.Notes.lookup root target = 
+  mem.codec.run do match locate root target with
+    Some (_, id) -> Some id
+    None         -> None
+
+{{
+The annotation of `target` at the head of a notes ref.
+}}
+suswa.mem.Notes.lookupRef :
+  RefName -> ObjectId ->{MemStore} Either Text (Optional ObjectId)
+suswa.mem.Notes.lookupRef ref target = match Notes.head ref with
+  Left e                 -> Left e
+  Right None             -> Right None
+  Right (Some (_, tree)) -> Notes.lookup tree target
+
+{{
+How many times {Notes.update} re-reads the ref after losing a `casRef` race
+before giving up. A `casRef` returns `false` only when another writer changed
+the ref (the handler retries held locks itself), so each retry means someone
+else made progress and there is nothing to wait for: the {type MemStore}
+ability has no way to sleep, and the retry loop does not need one.
+}}
+suswa.mem.Notes.maxRetries : Nat
+suswa.mem.Notes.maxRetries = 64
+
+{{
+Directory and file name for an annotated object: the first two hex digits and
+the other 38.
+
+The Notes functions maintain a git-notes style index: a tree mapping an
+annotated object's ID to an annotation blob ID. We write a two-character
+fanout: the object `abcdef...` (40 hex digits) is annotated by the blob entry
+`ab/cdef...` (a directory `ab` holding a 38-character file name), so
+`git notes --ref=<ref> show <hash>` reads it. On read we also accept git's
+other fanouts (flat 40, `ab/cd/ef...`). Notes functions use {type MemStore} and
+write only objects reachable from the root they return.
+}}
+suswa.mem.Notes.path : ObjectId -> (Text, Text)
+suswa.mem.Notes.path id =
+  h = ObjectId.toHex id
+  (Text.take 2 h, Text.drop 2 h)
+
+{{
+Set `target -> value` in the notes tree `root` (`None` for an empty tree),
+replacing an existing annotation, and write the new subtree and root tree.
+Always writes the two-character fanout; fails if the existing annotation sits
+in another fanout (git rewrites those, we do not).
+}}
+suswa.mem.Notes.put :
+  Optional ObjectId -> ObjectId -> ObjectId ->{MemStore} Either Text ObjectId
+suswa.mem.Notes.put root target value = 
+  mem.codec.run do
+    use MemStore put
+    use Notes.entries set
+    use codec tree
+    use tree get
+    (dir, file) = Notes.path target
+    top = match root with
+      Some r -> get r
+      None   -> []
+    existing = match root with
+      Some r -> locate r target
+      None   -> None
+    otherFanout = match existing with
+      Some (depth, _) -> depth !== 1
+      None            -> false
+    if otherFanout then
+      codec.fail "the annotation is stored with another fanout"
+    else ()
+    sub = match List.find (e -> TreeEntry.name e === dir) top with
+      Some d -> get (entryId Directory d)
+      None   -> []
+    sub2 = tree (set (TreeEntry File file value) sub)
+    subId = put sub2
+    put (tree (set (dirEntry dir subId) top))
+
+suswa.mem.Notes.tree.get : ObjectId ->{MemStore, Throw Text} [TreeEntry]
+suswa.mem.Notes.tree.get id = match MemStore.get id with
+  Some o -> entriesOf o
+  None   -> codec.fail ("missing tree " Text.++ ObjectId.toHex id)
+
+{{
+Change the annotation of `target` on the notes ref `ref`. Reads the head, looks
+up the current annotation, and asks `merge` what the new one should be:
+`Right (Some v)` to write `v` (a commit by `who` with message `msg`, parent the
+head, moved with `casRef`), `Right None` to leave things alone (returns
+`Existing` with the current annotation; only allowed when there is one). When
+`casRef` fails because another writer moved the ref, the whole step is repeated
+from a fresh read, so `merge` sees the other writer's result (up to
+{maxRetries} times). Errors name the ref.
+}}
+suswa.mem.Notes.update :
+  RefName
+  -> Person
+  -> Text
+  -> ObjectId
+  -> (Optional ObjectId ->{MemStore} Either Text (Optional ObjectId))
+  ->{MemStore} Either Text NotesResult
+suswa.mem.Notes.update ref who msg target merge =
+  use Nat -
+  use Text ++
+  (RefName refName) = ref
+  failWith e = Left (refName ++ ": " ++ e)
+  go : Nat ->{MemStore} Either Text NotesResult
+  go tries =
+    if tries === 0 then failWith "too many casRef conflicts"
+    else
+      match Notes.head ref with
+        Left e -> failWith e
+        Right h ->
+          (headId, root) =
+            match h with
+              Some (c, t) -> (Some c, Some t)
+              None        -> (None, None)
+          current = match root with
+            Some r -> Notes.lookup r target
+            None   -> Right None
+          match current with
+            Left e -> failWith e
+            Right ex ->
+              match merge ex with
+                Left e -> failWith e
+                Right None ->
+                  match ex with
+                    Some x -> Right (Existing x)
+                    None ->
+                      failWith "merge produced no annotation and none exists"
+                Right (Some v) ->
+                  match Notes.put root target v with
+                    Left e -> failWith e
+                    Right newRoot ->
+                      commit =
+                        MemStore.put
+                          (Commit
+                            (CommitData
+                              newRoot (Optional.toList headId) who who [] msg))
+                      if MemStore.casRef ref headId commit then
+                        Right (Written commit)
+                      else go (tries - 1)
+  go maxRetries
+
+{{
+Decode a retraction blob object.
+}}
+suswa.mem.Retraction.fromBlob : Object -> Either Text Retraction
+suswa.mem.Retraction.fromBlob o = 
+  mem.codec.run do Retraction.parse (textOfBytes (bytesOf o))
+
+{{
+The retraction recorded for `leaf`, if any.
+}}
+suswa.mem.Retraction.lookup :
+  ObjectId ->{MemStore} Either Text (Optional Retraction)
+suswa.mem.Retraction.lookup leaf = match lookupRef Retraction.ref leaf with
+  Left e          -> Left e
+  Right None      -> Right None
+  Right (Some id) ->
+    match MemStore.get id with
+      None   -> Left "retraction blob missing"
+      Some o -> Either.mapRight Some (Retraction.fromBlob o)
+
+{{
+Sort and dedupe `nodes`: the form {Retraction.toText} writes.
+}}
+suswa.mem.Retraction.normalize : Retraction -> Retraction
+suswa.mem.Retraction.normalize r = nodes.modify (normalizeBy ObjectId.toHex) r
+
+{{
+Decode the text of a retraction blob.
+}}
+suswa.mem.Retraction.parse : Text ->{Throw Text} Retraction
+suswa.mem.Retraction.parse t =
+  use codec fail
+  (header, body) = headerAndBody t
+  match header with
+    ("author", a) +: (("time", n) +: rest) ->
+      isNode = cases (k, _) -> k === "node"
+      if List.all isNode rest then
+        nodes = List.map (cases (_, x) -> codec.idOf x) rest
+        requireAscending "retraction: node lines" ObjectId.toHex nodes
+        Retraction body (unescape a) (intOf n) nodes
+      else fail "retraction: unexpected header line"
+    _ -> fail "retraction: expected author and time first"
+
+{{
+Record the retraction of `leaf` on `refs/notes/retractions`. If the leaf
+already has a record, the `nodes` are unioned into it (the first record keeps
+its reason, author and time), through the {Notes.update} retry loop, so
+concurrent records of one leaf lose nothing. Nothing is written when the union
+adds no node.
+
+Staleness invariant ({Summary.isStale}): a retraction lists the structural
+nodes above the leaf when it is recorded. A summary that was built before it
+(it saw an older retractions commit) and whose node is listed is stale. A node
+that closes after the retraction is summarised after it, from inputs in which
+the leaf renders as a tombstone, and so records a newer `retractionsSeen`; it
+is not stale.
+}}
+suswa.mem.Retraction.record :
+  Person -> ObjectId -> Retraction ->{MemStore} Either Text NotesResult
+suswa.mem.Retraction.record who leaf r =
+  use List ++
+  use MemStore put
+  use Retraction toBlob
+  merge = cases
+    None -> Right (Some (put (toBlob r)))
+    Some id ->
+      match MemStore.get id with
+        None -> Left "retraction blob missing"
+        Some o ->
+          match Retraction.fromBlob o with
+            Left e -> Left e
+            Right old ->
+              union = normalizeBy ObjectId.toHex (nodes old ++ nodes r)
+              if union === nodes old then Right None
+              else Right (Some (put (toBlob (nodes.set union old))))
+  Notes.update Retraction.ref who "retract" leaf merge
+
+{{
+The retractions notes ref: `refs/notes/retractions`.
+}}
+suswa.mem.Retraction.ref : RefName
+suswa.mem.Retraction.ref = RefName "refs/notes/retractions"
+
+{{
+The retraction blob object.
+}}
+suswa.mem.Retraction.toBlob : Retraction -> Object
+suswa.mem.Retraction.toBlob r = codec.blob (Retraction.toText r)
+
+{{
+The text of a retraction blob.
+}}
+suswa.mem.Retraction.toText : Retraction -> Text
+suswa.mem.Retraction.toText r0 =
+  use List ++
+  use codec line
+  r = Retraction.normalize r0
+  Text.join
+    ""
+    ([ line "author" (codec.escape (Retraction.author r))
+    , line "time" (Int.toText (Retraction.time r))
+    ]
+      ++ List.map (id -> line "node" (ObjectId.toHex id)) (nodes r)
+      ++ ["\n", Retraction.reason r])
+
+{{
+Inverse of {Role.toText}.
+}}
+suswa.mem.Role.fromText : Text -> Optional mem.Role
+suswa.mem.Role.fromText = cases
+  "user"      -> Some mem.Role.User
+  "assistant" -> Some mem.Role.Assistant
+  "system"    -> Some System
+  "tool"      -> Some Role.Tool
+  _           -> None
+
+{{
+Canonical name of a role.
+}}
+suswa.mem.Role.toText : mem.Role -> Text
+suswa.mem.Role.toText = cases
+  mem.Role.User      -> "user"
+  mem.Role.Assistant -> "assistant"
+  System             -> "system"
+  Role.Tool          -> "tool"
+
+{{
+Decode a spine tree. Rejects entries other than `lNN` directories, a level
+number twice, a chunk that is not a valid `cNN` list, or an empty chunk.
+}}
+suswa.mem.Spine.decode :
+  (ObjectId ->{g} Optional Object) -> Object ->{g} Either Text Spine
+suswa.mem.Spine.decode lookup o = 
+  mem.codec.run do
+    use List map
+    use Nat +
+    use Text ++
+    use codec fail
+    m = entryMap (entriesOf o)
+    levelOf e =
+      n = TreeEntry.name e
+      if Text.size n === 3
+        && startsWith "l" n then
+        match Nat.fromText (Text.drop 1 n) with
+          Some i ->
+            if levelName i === n then i else fail ("bad level name " ++ n)
+          None -> fail ("bad level name " ++ n)
+      else fail ("unexpected entry " ++ n)
+    levels = map levelOf (Map.values m)
+    top = match List.maximum levels with
+      Some t -> t + 1
+      None   -> 0
+    chunkAt i = match Map.get (levelName i) m with
+      None   -> []
+      Some e ->
+        id = entryId Directory e
+        match lookup id with
+          None    -> fail ("missing chunk " ++ ObjectId.toHex id)
+          Some co ->
+            match Node.decode co with
+              Left err                  -> fail err
+              Right (mem.Node.Node ids) -> ids
+    Spine (map chunkAt (Nat.range 0 top))
+
+{{
+An empty spine.
+}}
+suswa.mem.Spine.empty : Spine
+suswa.mem.Spine.empty = Spine []
+
+{{
+Encode as a tree of level subtrees. `parts` are the level subtrees.
+}}
+suswa.mem.Spine.encode : Spine -> Encoded
+suswa.mem.Spine.encode s =
+  use List map
+  (Spine levels) = Spine.normalize s
+  chunk : Nat -> [ObjectId] -> Optional (TreeEntry, Object)
+  chunk i ids =
+    if List.isEmpty ids then None
+    else
+      o = Encoded.root (Node.encode (mem.Node.Node ids))
+      Some (dirEntry (levelName i) (Object.id o), o)
+  found = List.filterMap (x -> x) (mapIndexed chunk levels)
+  Encoded (codec.tree (map Tuple.at1 found)) (map Tuple.at2 found)
+
+{{
+The last appended leaf below a spine: the rightmost leaf under the last child
+of its lowest non-empty level.
+}}
+suswa.mem.Spine.lastLeaf : Spine ->{MemStore} Either Text (Optional ObjectId)
+suswa.mem.Spine.lastLeaf = cases
+  Spine levels ->
+    match Optional.flatMap
+      List.last (List.find (l -> Boolean.not (List.isEmpty l)) levels) with
+      Some child -> Either.mapRight Some (Node.lastLeaf child)
+      None       -> Right None
+
+{{
+Entry name of level `i`: `l` and two digits.
+}}
+suswa.mem.Spine.levelName : Nat -> Text
+suswa.mem.Spine.levelName i =
+  use Text ++
+  d = Nat.toText i
+  "l" ++ (if Text.size d === 1 then "0" ++ d else d)
+
+{{
+Drop trailing empty levels, the only difference between a spine and its
+decoding.
+}}
+suswa.mem.Spine.normalize : Spine -> Spine
+suswa.mem.Spine.normalize = cases
+  Spine levels -> Spine (List.dropEndWhile List.isEmpty levels)
+
+{{
+The only root of a sealed spine: exactly one level holds exactly one ID and
+every other level is empty.
+}}
+suswa.mem.Spine.sealedRoot : Spine -> Optional ObjectId
+suswa.mem.Spine.sealedRoot = cases
+  Spine levels ->
+    match List.filter (l -> Boolean.not (List.isEmpty l)) levels with
+      [[root]] -> Some root
+      _        -> None
+
+{{
+Decode a summary blob object.
+}}
+suswa.mem.Summary.fromBlob : Object -> Either Text Summary
+suswa.mem.Summary.fromBlob o = 
+  mem.codec.run do Summary.parse (textOfBytes (bytesOf o))
+
+{{
+{isStaleAt} against the current head of `refs/notes/retractions` in the store.
+}}
+suswa.mem.Summary.isStale :
+  Summary -> ObjectId ->{MemStore} Either Text Boolean
+suswa.mem.Summary.isStale s node =
+  isStaleAt (MemStore.ref Retraction.ref) s node
+
+{{
+Whether `s`, a summary of `node`, is stale given the current head `current` of
+`refs/notes/retractions` (`None` if the ref does not exist). It is stale iff a
+retraction added after `s.retractionsSeen`, in that ref's linear history, newly
+lists `node` in its `nodes`: for each commit after the one the summary saw, the
+annotations it added or changed are compared with their previous version, and
+only nodes the change adds count. A stale summary may contain retracted content
+and must not be shown.
+
+Fails (the caller should treat that as stale) if the history is not linear or
+`retractionsSeen` is not in it. Cost: one flattening of the notes tree per
+retraction commit since `retractionsSeen`.
+}}
+suswa.mem.Summary.isStaleAt :
+  Optional ObjectId -> Summary -> ObjectId ->{MemStore} Either Text Boolean
+suswa.mem.Summary.isStaleAt current s node = 
+  mem.codec.run do
+    use List contains
+    use codec fail
+    seen = retractionsSeen s
+    if current === seen then false
+    else
+      match current with
+        None ->
+          fail
+            "the summary saw retractions but the retractions ref does not exist"
+        Some head ->
+          nodesOf blobId = match MemStore.get blobId with
+            Some o ->
+              match Retraction.fromBlob o with
+                Right r -> nodes r
+                Left e  -> fail e
+            None   -> fail "retraction blob missing"
+          hit = cases
+            (_, oldB, newB) ->
+              oldNodes = match oldB with
+                Some b -> nodesOf b
+                None   -> []
+              contains node (nodesOf newB)
+                && Boolean.not (contains node oldNodes)
+          hitsIn = cases
+            (tree, parent) -> List.map hit (Notes.changes parent tree)
+          List.any (b -> b) (List.flatMap hitsIn (commitsSince head seen))
+
+{{
+What compactor `c` recorded for `node`: a plain summary from its plain ref,
+otherwise a sealed one from its sealed ref. (A node should not have both; the
+plain one wins.)
+}}
+suswa.mem.Summary.lookup :
+  CompactorId -> ObjectId ->{MemStore} Either Text (Optional SummaryEntry)
+suswa.mem.Summary.lookup c node =
+  use Either mapRight
+  blobAt id = match MemStore.get id with
+    Some o -> Right o
+    None   -> Left "annotation blob missing"
+  match lookupRef (Summary.ref c) node with
+    Left e -> Left e
+    Right (Some id) ->
+      match blobAt id with
+        Left e -> Left e
+        Right o ->
+          mapRight (s -> Some (SummaryEntry.Open s)) (Summary.fromBlob o)
+    Right None ->
+      match lookupRef (sealedRef c) node with
+        Left e -> Left e
+        Right None -> Right None
+        Right (Some id) ->
+          match blobAt id with
+            Left e -> Left e
+            Right o ->
+              mapRight (env -> Some (Locked env)) (Envelope.fromBlob o)
+
+{{
+The plain summary blob ID that compactor `c` recorded for `node`, if any.
+}}
+suswa.mem.Summary.lookupId :
+  CompactorId -> ObjectId ->{MemStore} Either Text (Optional ObjectId)
+suswa.mem.Summary.lookupId c node = lookupRef (Summary.ref c) node
+
+{{
+Sort and dedupe `encryptedInputs`: the form {Summary.toText} writes.
+}}
+suswa.mem.Summary.normalize : Summary -> Summary
+suswa.mem.Summary.normalize s =
+  encryptedInputs.modify (normalizeBy cases KeyId k -> k) s
+
+{{
+Decode the text of a summary blob; rejects anything {Summary.toText} would not
+write.
+}}
+suswa.mem.Summary.parse : Text ->{Throw Text} Summary
+suswa.mem.Summary.parse t =
+  use codec fail idOf
+  (header, body) = headerAndBody t
+  match header with
+    [] -> fail "empty summary header"
+    (k, v) +: rest ->
+      if k !== "compactor" then
+        fail "summary: first header line must be compactor"
+      else
+        compactor = CompactorId (idOf v)
+        (frame, rest2) =
+          match rest with
+            ("frame", f) +: more -> (Some (FrameHash (idOf f)), more)
+            _                    -> (None, rest)
+        (seen, rest3) =
+          match rest2 with
+            ("retractions", r) +: more -> (Some (idOf r), more)
+            _                          -> (None, rest2)
+        isKey = cases (k2, _) -> k2 === "key"
+        keys =
+          List.map
+            (cases (_, x) -> KeyId (unescape x)) (List.takeWhile isKey rest3)
+        if Boolean.not (List.isEmpty (List.dropWhile isKey rest3)) then
+          fail "summary: unexpected header line"
+        else ()
+        requireAscending "summary: key lines" (cases KeyId k2 -> k2) keys
+        Summary compactor frame seen keys body
+
+{{
+Store a plain summary of the structural node `node` in its compactor's notes
+ref. First writer wins per node. Refuses a summary with encrypted inputs: that
+one must be sealed and stored with {recordSealed}. Writes the summary blob then
+calls {annotate}.
+}}
+suswa.mem.Summary.record :
+  Person -> ObjectId -> Summary ->{MemStore} Either Text NotesResult
+suswa.mem.Summary.record who node s =
+  if Boolean.not (List.isEmpty (encryptedInputs s)) then
+    Left
+      "a summary with encrypted inputs must be sealed: use Summary.recordSealed"
+  else
+    blob = MemStore.put (Summary.toBlob s)
+    annotate (Summary.ref (Summary.compactor s)) who "summary" node blob
+
+{{
+Store a sealed summary (an {type Envelope} around {Summary.toBytes}) of `node`
+under the compactor's sealed notes ref. First writer wins per node.
+}}
+suswa.mem.Summary.recordSealed :
+  CompactorId
+  -> Person
+  -> ObjectId
+  -> Envelope
+  ->{MemStore} Either Text NotesResult
+suswa.mem.Summary.recordSealed c who node env =
+  blob = MemStore.put (Envelope.toBlob env)
+  annotate (sealedRef c) who "sealed summary" node blob
+
+{{
+The notes ref of a compactor's plain summaries:
+`refs/notes/summaries/<compactorId>`.
+}}
+suswa.mem.Summary.ref : CompactorId -> RefName
+suswa.mem.Summary.ref c =
+  use Text ++
+  RefName ("refs/notes/summaries/" ++ CompactorId.toHex c)
+
+{{
+The notes ref of a compactor's sealed (encrypted) summaries:
+`refs/notes/summaries.enc/<compactorId>`.
+}}
+suswa.mem.Summary.sealedRef : CompactorId -> RefName
+suswa.mem.Summary.sealedRef c =
+  use Text ++
+  RefName ("refs/notes/summaries.enc/" ++ CompactorId.toHex c)
+
+{{
+The summary blob object.
+}}
+suswa.mem.Summary.toBlob : Summary -> Object
+suswa.mem.Summary.toBlob s = Object.Blob (Summary.toBytes s)
+
+{{
+The bytes of a summary: what a sealed summary encrypts.
+}}
+suswa.mem.Summary.toBytes : Summary -> Bytes
+suswa.mem.Summary.toBytes s = Text.toUtf8 (Summary.toText s)
+
+{{
+The text of a summary blob.
+}}
+suswa.mem.Summary.toText : Summary -> Text
+suswa.mem.Summary.toText s0 =
+  use Text join
+  use codec line
+  s = Summary.normalize s0
+  frame = match Summary.frame s with
+    Some (FrameHash id) -> line "frame" (ObjectId.toHex id)
+    None                -> ""
+  retractions = match retractionsSeen s with
+    Some id -> line "retractions" (ObjectId.toHex id)
+    None    -> ""
+  keys =
+    join
+      ""
+      (List.map
+        (cases KeyId k -> line "key" (codec.escape k)) (encryptedInputs s))
+  join
+    ""
+    [ line "compactor" (CompactorId.toHex (Summary.compactor s))
+    , frame
+    , retractions
+    , keys
+    , "\n"
+    , Summary.text s
+    ]
+
+{{
+A handler that breaks one law, selected by `mode`, for checking that
+{MemStore.laws} catch it.
+}}
+suswa.mem.tests.broken.handler :
+  Nat -> Mem -> abilities.Request {MemStore} a -> (a, Mem)
+suswa.mem.tests.broken.handler mode mem = cases
+  { a } -> (a, mem)
+  { MemStore.put o -> resume } ->
+    (id, mem2) = Mem.put o mem
+    id2 = if mode === 0 then idN 0 else id
+    handle resume id2 with suswa.mem.tests.broken.handler mode mem2
+  { MemStore.get id -> resume } ->
+    r = if mode === 1 then None else Mem.get id mem
+    handle resume r with suswa.mem.tests.broken.handler mode mem
+  { MemStore.ref name -> resume } ->
+    handle resume (Mem.ref name mem)
+    with suswa.mem.tests.broken.handler mode mem
+  { MemStore.casRef name expected new -> resume } ->
+    (ok, mem2) =
+      if mode === 2 then Mem.casRef name (Mem.ref name mem) new mem
+      else
+        if mode === 3 then (true, mem)
+        else
+          if mode === 4 then
+            if expected === None then
+              Mem.casRef name (Mem.ref name mem) new mem
+            else Mem.casRef name expected new mem
+          else Mem.casRef name expected new mem
+    handle resume ok with suswa.mem.tests.broken.handler mode mem2
+
+test> suswa.mem.tests.fork.shape = test.verify do
+  use AgentCommit state
+  use Object id
+  use Spine empty
+  use test ensureEqual
+  Each.repeat 30
+  parent = gen.objectId()
+  meta = gen.agentMeta()
+  c = AgentCommit.fork parent meta tests.who "fork"
+  ensureEqual (AgentCommit.parents c) [parent]
+  ensureEqual (AgentMeta.base (AgentState.meta (state c))) (Some parent)
+  ensureEqual (AgentState.spine (state c)) empty
+  ensureEqual (Frames.toList (AgentState.frames (state c))) []
+  ensureEqual (id (Encoded.root (Spine.encode empty))) (id (Tree []))
+
+suswa.mem.tests.gen.agentCommit : '{Random} AgentCommit
+suswa.mem.tests.gen.agentCommit =
+  do
+    parents = listUpTo 2 gen.objectId
+    st = gen.agentState()
+    st2 =
+      if List.isEmpty parents then
+        AgentState.meta.modify (AgentMeta.base.set None) st
+      else st
+    AgentCommit st2 parents mem.tests.gen.person() mem.tests.gen.text()
+
+suswa.mem.tests.gen.agentMeta : '{Random} AgentMeta
+suswa.mem.tests.gen.agentMeta =
+  do
+    AgentMeta
+      mem.tests.gen.text()
+      gen.compactorId()
+      mem.tests.gen.text()
+      (Random.optional! gen.objectId)
+
+suswa.mem.tests.gen.agentState : '{Random} AgentState
+suswa.mem.tests.gen.agentState =
+  do AgentState gen.spine() gen.frames() gen.view() gen.agentMeta()
+
+{{
+Between 1 and `hi` random child IDs.
+}}
+suswa.mem.tests.gen.children : Nat -> '{Random} [ObjectId]
+suswa.mem.tests.gen.children hi = do List.replicate (natIn 1 hi) gen.objectId
+
+{{
+A random commit.
+}}
+suswa.mem.tests.gen.commitData : '{Random} CommitData
+suswa.mem.tests.gen.commitData =
+  do
+    use Text ++
+    use gen objectId
+    use mem.tests.gen person
+    nParents = natIn 0 3
+    CommitData
+      objectId()
+      (List.replicate nParents objectId)
+      person()
+      person()
+      []
+      (gen.word() ++ "\n")
+
+suswa.mem.tests.gen.compactorId : '{Random} CompactorId
+suswa.mem.tests.gen.compactorId = do CompactorId gen.objectId()
+
+suswa.mem.tests.gen.envelope : '{Random} Envelope
+suswa.mem.tests.gen.envelope =
+  do Envelope gen.keyId() (Random.bytes (natIn 0 50))
+
+suswa.mem.tests.gen.frameHash : '{Random} FrameHash
+suswa.mem.tests.gen.frameHash = do FrameHash gen.objectId()
+
+suswa.mem.tests.gen.frames : '{Random} Frames
+suswa.mem.tests.gen.frames = do
+  use gen objectId
+  key = do FrameKey objectId() gen.frameHash()
+  Frames (Map.fromList (listUpTo 4 do (key(), objectId())))
+
+suswa.mem.tests.gen.keyId : '{Random} KeyId
+suswa.mem.tests.gen.keyId = do KeyId mem.tests.gen.text()
+
+suswa.mem.tests.gen.kind : '{Random} Kind
+suswa.mem.tests.gen.kind = do Random.oneOf [Kind.Message, Kind.Report]
+
+{{
+A random leaf: a message or a report, with a plain or a sealed body.
+}}
+suswa.mem.tests.gen.leaf : '{Random} Leaf
+suswa.mem.tests.gen.leaf =
+  do
+    use Random boolean
+    meta = gen.meta()
+    body =
+      if boolean() then LeafBody.Plain (Random.bytes (natIn 0 40))
+      else Sealed gen.envelope()
+    if boolean() then Leaf.message meta body
+    else Leaf.report meta body gen.objectId()
+
+{{
+A list of `n` (0 to `hi`) random items.
+}}
+suswa.mem.tests.gen.listUpTo : Nat -> '{g, Random} a ->{g, Random} [a]
+suswa.mem.tests.gen.listUpTo hi item = List.replicate (natIn 0 hi) item
+
+suswa.mem.tests.gen.meta : '{Random} Meta
+suswa.mem.tests.gen.meta =
+  do
+    Meta
+      gen.role()
+      gen.kind()
+      (intIn -1000000 +2000000000000)
+      (Random.optional! toolRef)
+
+suswa.mem.tests.gen.mode.doc : Doc
+suswa.mem.tests.gen.mode.doc = {{ A random tree-entry mode. }}
+
+{{
+A random object: a blob, a tree or a commit.
+}}
+suswa.mem.tests.gen.object : '{Random} Object
+suswa.mem.tests.gen.object = do match natIn 0 2 with
+  0 -> Object.Blob (Random.bytes (natIn 0 64))
+  1 -> Tree (List.replicate (natIn 0 5) treeEntry)
+  _ -> Commit commitData()
+
+suswa.mem.tests.gen.objectId.doc : Doc
+suswa.mem.tests.gen.objectId.doc = {{ A random object ID. }}
+
+{{
+A random author or committer.
+}}
+suswa.mem.tests.gen.person : '{Random} Person
+suswa.mem.tests.gen.person =
+  do
+    Person
+      gen.word()
+      (gen.word() Text.++ "@example.com")
+      (intIn +1000000000 +2000000000)
+      (intIn -720 +840)
+
+{{
+A random ref name `refs/test/<word>-<word>`.
+}}
+suswa.mem.tests.gen.refName : '{Random} RefName
+suswa.mem.tests.gen.refName =
+  do RefName ("refs/test/" Text.++ gen.word() Text.++ "-" Text.++ gen.word())
+
+{{
+A random rendering of a view entry.
+}}
+suswa.mem.tests.gen.rendering : '{Random} Rendering
+suswa.mem.tests.gen.rendering = do match natIn 0 5 with
+  0 -> Rendering.Raw
+  1 -> Tombstone
+  2 -> Stub
+  3 -> Line
+  _ -> Summarised gen.objectId()
+
+suswa.mem.tests.gen.retraction : '{Random} Retraction
+suswa.mem.tests.gen.retraction =
+  do
+    Retraction.normalize
+      (Retraction
+        mem.tests.gen.text()
+        mem.tests.gen.text()
+        (intIn -5 +2000000000000)
+        (listUpTo 5 gen.objectId))
+
+suswa.mem.tests.gen.role : '{Random} mem.Role
+suswa.mem.tests.gen.role =
+  do Random.oneOf [mem.Role.User, mem.Role.Assistant, System, Role.Tool]
+
+{{
+A normalized spine of up to 5 levels, each chunk of 0 to 8 children.
+}}
+suswa.mem.tests.gen.spine : '{Random} Spine
+suswa.mem.tests.gen.spine =
+  do Spine.normalize (Spine (listUpTo 5 do listUpTo 8 gen.objectId))
+
+suswa.mem.tests.gen.summary : '{Random} Summary
+suswa.mem.tests.gen.summary =
+  do
+    Summary.normalize
+      (Summary
+        gen.compactorId()
+        (Random.optional! gen.frameHash)
+        (Random.optional! gen.objectId)
+        (listUpTo 3 gen.keyId)
+        mem.tests.gen.text())
+
+{{
+A short text with awkward characters (spaces, newlines, `%`, `:`, `-`,
+non-ASCII).
+}}
+suswa.mem.tests.gen.text : '{Random} Text
+suswa.mem.tests.gen.text =
+  do
+    n = natIn 0 12
+    fromCharList
+      (List.replicate n do
+        Random.oneOf [?a, ?b, ?\s, ?\n, ?%, ?\r, ?:, ?é, ?-, ?0])
+
+suswa.mem.tests.gen.toolRef : '{Random} ToolRef
+suswa.mem.tests.gen.toolRef =
+  do
+    if Random.boolean() then ToolCall mem.tests.gen.text() mem.tests.gen.text()
+    else ToolRef.ToolResult mem.tests.gen.text()
+
+{{
+A random tree entry.
+}}
+suswa.mem.tests.gen.treeEntry : '{Random} TreeEntry
+suswa.mem.tests.gen.treeEntry =
+  do TreeEntry mem.tests.gen.mode() gen.word() gen.objectId()
+
+suswa.mem.tests.gen.view : '{Random} ViewManifest
+suswa.mem.tests.gen.view =
+  do
+    use gen objectId
+    sum = do (gen.compactorId(), objectId())
+    entry = do ViewEntry objectId() gen.rendering()
+    ViewManifest.normalize
+      (ViewManifest
+        (listUpTo 3 sum) (Random.optional! objectId) (listUpTo 6 entry))
+
+{{
+A short lowercase word (1 to 8 letters).
+}}
+suswa.mem.tests.gen.word : '{Random} Text
+suswa.mem.tests.gen.word = do
+  n = natIn 1 8
+  fromCharList (List.replicate n do ascii.lower())
+
+test> suswa.mem.tests.graft.shape = test.verify do
+  use AgentCommit.parents set
+  use gen objectId
+  use tests isLeft
+  Each.repeat 30
+  prev = objectId()
+  sub = objectId()
+  turn = AgentCommit gen.agentState() [prev] tests.who "turn"
+  match graft sub turn with
+    Left e  -> test.raiseFailure e ()
+    Right g ->
+      test.ensureEqual (AgentCommit.parents g) [prev, sub]
+      ensure (isGraft g)
+      ensure (Boolean.not (isGraft turn))
+  ensure (isLeft (graft sub (set [] turn)))
+  ensure (isLeft (graft sub (set [prev, sub] turn)))
+  ensure (isLeft (graft prev turn))
+
+{{
+The compactor of the history scenario.
+}}
+suswa.mem.tests.history.compactor : CompactorId
+suswa.mem.tests.history.compactor = CompactorId (idN 100)
+
+test> suswa.mem.tests.history.reachability = 
+  test.verify do
+    use Mem refs
+    use test ensureEqual
+    (_, mem) = runPure scenario
+    roots = Map.values (refs mem)
+    (reachable, dangling) = tests.reachable roots mem
+    labeled "no dangling references" do ensureEqual dangling []
+    labeled "no unreachable objects" do
+      stored = Map.keys (Mem.objects mem)
+      unreachable =
+        List.filter (id -> Boolean.not (Map.contains id reachable)) stored
+      ensureEqual unreachable []
+    labeled "four refs" do ensureEqual (Map.size (refs mem)) 4
+
+test> suswa.mem.tests.history.readBack = 
+  test.verify do
+    use AgentCommit parents state
+    use AgentState spine
+    use History report
+    use List size
+    use test ensureEqual raiseFailure
+    (h, mem) = runPure scenario
+    compactor = history.compactor
+    (checks, _) =
+      runPureFrom mem do
+        ( AgentCommit.read (p2 h)
+        , AgentCommit.read (f1 h)
+        , AgentCommit.read (f2 h)
+        , AgentCommit.read (c1 h)
+        , Leaf.read (report h)
+        )
+    (p2c, f1c, f2c, c1c, rl) = checks
+    labeled
+      "graft turn is a merge of the previous turn and the sub-agent's head"
+      do match p2c with
+      Right c ->
+        ensureEqual (parents c) [c1 h, f2 h]
+        ensure (isGraft c)
+        ensureEqual (AgentCommit.message c) "turn 2"
+        ensureEqual (spine (state c)) (Spine [[l3 h, report h], [n1 h]])
+      Left e  -> raiseFailure e ()
+    labeled "fork: first sub-agent commit" do match f1c with
+      Right c ->
+        ensureEqual (parents c) [c1 h]
+        ensureEqual (AgentMeta.base (AgentState.meta (state c))) (Some (c1 h))
+        ensureEqual (spine (state c)) Spine.empty
+        ensure (Boolean.not (isGraft c))
+      Left e  -> raiseFailure e ()
+    labeled "sub-agent's sealed spine has one root" do match f2c with
+      Right c -> ensureEqual (spine (state c)) (Spine [[], [sealed h]])
+      Left e  -> raiseFailure e ()
+    labeled "first turn" do match c1c with
+      Right c ->
+        ensureEqual (parents c) []
+        ensureEqual (size (ViewManifest.entries (AgentState.view (state c)))) 3
+        ensureEqual (size (Frames.toList (AgentState.frames (state c)))) 1
+      Left e  -> raiseFailure e ()
+    labeled
+      "report leaf points at the sealed root, which decodes as a node of two leaves"
+      do match rl with
+      Right l ->
+        ensureEqual (Meta.kind (Leaf.meta l)) Kind.Report
+        ensureEqual (sub l) (Some (sealed h))
+        (n, _) = runPureFrom mem do Node.read (sealed h)
+        match n with
+          Right (mem.Node.Node kids) -> ensureEqual (size kids) 2
+          Left e                     -> raiseFailure e ()
+      Left e  -> raiseFailure e ()
+    labeled "summaries and retractions can be found again" do
+      (found, _) =
+        runPureFrom mem do
+          ( Summary.lookup compactor (n1 h)
+          , Retraction.lookup (l2 h)
+          , Retraction.lookup (l3 h)
+          )
+      (s, r, r3) = found
+      ensure match s with
+        Right (Some (SummaryEntry.Open x)) ->
+          Summary.text x === "the first two messages"
+        _ -> false
+      ensure match r with
+        Right (Some x) -> Retraction.reason x === "oops"
+        _              -> false
+      ensureEqual r3 (Right None)
+
+{{
+The store holds one small agent's history: summaries, a retraction, a
+sub-agent, a graft.
+}}
+suswa.mem.tests.history.scenario : '{MemStore, Exception} History
+suswa.mem.tests.history.scenario =
+  do
+    use MemStore casRef
+    use mem.Node Node
+    use test raiseFailure
+    use tests msg who
+    compactor = history.compactor
+    agentRef = RefName "refs/agents/a"
+    subRef = RefName "refs/agents/a.sub1"
+    meta0 = AgentMeta "model: test" compactor "be brief" None
+    l1 = Leaf.write (msg 1)
+    l2 = Leaf.write (msg 2)
+    l3 = Leaf.write (msg 3)
+    n1 = Node.write (Node [l1, l2])
+    _ = Retraction.record who l2 (Retraction "oops" "me" +7 [n1])
+    _ =
+      Summary.record
+        who
+        n1
+        (Summary
+          compactor
+          None
+          (MemStore.ref Retraction.ref)
+          []
+          "the first two messages")
+    sumBlob = match lookupId compactor n1 with
+      Right (Some b) -> b
+      _              -> raiseFailure "summary not recorded" ()
+    fh = FrameHash (idN 101)
+    framedBlob =
+      MemStore.put
+        (Summary.toBlob (Summary compactor (Some fh) None [] "framed"))
+    frames = Frames (Map.fromList [(FrameKey n1 fh, framedBlob)])
+    summaryCommit = match MemStore.ref (Summary.ref compactor) with
+      Some c -> c
+      None   -> raiseFailure "no summary ref" ()
+    entries =
+      [ ViewEntry n1 (Summarised sumBlob)
+      , ViewEntry l2 Tombstone
+      , ViewEntry l3 Rendering.Raw
+      ]
+    view =
+      ViewManifest
+        [(compactor, summaryCommit)] (MemStore.ref Retraction.ref) entries
+    turn1 =
+      AgentCommit
+        (AgentState (Spine [[l3], [n1]]) frames view meta0) [] who "turn 1"
+    c1 = AgentCommit.write turn1
+    ensure (casRef agentRef None c1)
+    fork =
+      AgentCommit.fork
+        c1 (AgentMeta "sub config" compactor "sub frame" None) who "fork"
+    f1 = AgentCommit.write fork
+    ensure (casRef subRef None f1)
+    s1 = Leaf.write (msg 10)
+    s2 = Leaf.write (msg 11)
+    sealed = Node.write (Node [s1, s2])
+    subTurn =
+      AgentCommit
+        (AgentState
+          (Spine [[], [sealed]])
+          Frames.empty
+          ViewManifest.empty
+          (AgentState.meta (AgentCommit.state fork)))
+        [f1]
+        who
+        "sealed"
+    f2 = AgentCommit.write subTurn
+    ensure (casRef subRef (Some f1) f2)
+    report =
+      Leaf.write
+        (Leaf.report
+          (Meta Role.Tool Kind.Report +20 None)
+          (LeafBody.Plain (Text.toUtf8 "done"))
+          sealed)
+    turn2 =
+      AgentCommit
+        (AgentState
+          (Spine [[l3, report], [n1]]) frames ViewManifest.empty meta0)
+        [c1]
+        who
+        "turn 2"
+    p2 = match graft f2 turn2 with
+      Right g -> AgentCommit.write g
+      Left e  -> raiseFailure e ()
+    ensure (casRef agentRef (Some c1) p2)
+    History c1 f1 f2 p2 report l2 l3 n1 sealed
+
+test> suswa.mem.tests.history.validate = 
+  test.verify do
+    use test ensureEqual
+    (h, mem) = runPure scenario
+    (rs, _) =
+      runPureFrom mem do
+        check id = match AgentCommit.read id with
+          Right c -> AgentCommit.validate c
+          Left e  -> Left e
+        List.map check [c1 h, f1 h, f2 h, p2 h]
+    labeled "every commit of the scenario validates" do
+      ensureEqual rs [Right(), Right(), Right(), Right()]
+    labeled "the summary is not stale: it was built after the retraction" do
+      (stale, _) =
+        runPureFrom mem do match Summary.lookup history.compactor (n1 h) with
+          Right (Some (SummaryEntry.Open s)) -> Summary.isStale s (n1 h)
+          _                                  -> Left "no summary"
+      ensureEqual stale (Right false)
+
+test> suswa.mem.tests.history.validateRejects = 
+  test.verify do
+    use AgentCommit parents.set read validate
+    use test raiseFailure
+    use tests isLeft
+    (h, mem) = runPure scenario
+    c1 = History.c1 h
+    f1 = History.f1 h
+    f2 = History.f2 h
+    p2 = History.p2 h
+    (out, _) =
+      runPureFrom mem do
+        p2c = match read p2 with
+          Right c -> c
+          Left e  -> raiseFailure e ()
+        f1c = match read f1 with
+          Right c -> c
+          Left e  -> raiseFailure e ()
+        unsealed = parents.set [c1, f1] p2c
+        st2 = AgentState.spine.set (Spine [[l3 h]]) (AgentCommit.state p2c)
+        notReport = AgentCommit.state.set st2 p2c
+        wrongBase = parents.set [p2] f1c
+        (validate unsealed, validate notReport, validate wrongBase)
+    (a, b, c) = out
+    labeled "graft of an unsealed sub-agent head" do ensure (isLeft a)
+    labeled "graft whose last leaf is not the sub-agent's report" do
+      ensure (isLeft b)
+    labeled "continuation with the wrong base" do ensure (isLeft c)
+
+{{
+An object ID from a number: SHA-1 of its decimal text. Fixed, so tests can name
+IDs.
+}}
+suswa.mem.tests.idN : Nat -> ObjectId
+suswa.mem.tests.idN n = ObjectId (hashBytes Sha1 (Text.toUtf8 (Nat.toText n)))
+
+{{
+Several threads race to create the same ref with `casRef None`: exactly one
+wins and the ref holds the winner's value. Run with `io.test`.
+}}
+suswa.mem.tests.io.concurrentCas : '{IO, Exception} [Result]
+suswa.mem.tests.io.concurrentCas =
+  do
+    use test ensureEqual
+    tv = MemStore.newIO()
+    name = RefName "refs/test/race"
+    idFor n = ObjectId (hashBytes Sha1 (Text.toUtf8 (Nat.toText n)))
+    ids = List.map idFor (Nat.range 0 16)
+    results = 
+      Threads.run do
+        parMap (id -> runWith tv do (id, MemStore.casRef name None id)) ids
+    winners =
+      List.filterMap (cases (id, ok) -> if ok then Some id else None) results
+    final = runWith tv do MemStore.ref name
+    test.verify do
+      ensureEqual (List.size winners) 1
+      ensureEqual final (List.head winners)
+
+{{
+Write every object of an in-memory store into a git repo with
+`git hash-object -w`, checking that git computes the same ID as {Object.id}.
+}}
+suswa.mem.tests.io.exportObjects : Text -> Mem ->{IO, Exception} ()
+suswa.mem.tests.io.exportObjects dir mem =
+  one o =
+    use Text ++
+    writeFile (FilePath (dir ++ "/in")) (Object.body o)
+    got =
+      sh
+        (Text.join
+          ""
+          [ "git -C '"
+          , dir
+          , "/repo' hash-object -w -t "
+          , Object.typeName o
+          , " --stdin < '"
+          , dir
+          , "/in'"
+          ])
+    if got === ObjectId.toHex (Object.id o) then ()
+    else raiseGeneric ("git computed another ID: " ++ got) ()
+  List.foreach one (Map.values (Mem.objects mem))
+
+{{
+A note written by our code is read by git: `git notes --ref=<ref> show <node>`
+prints the summary blob, for a plain summary and for a retraction, and
+`git fsck --strict` accepts the repo (all objects were written through
+`git hash-object`, the refs through `git update-ref`). Run with `io.test`.
+}}
+suswa.mem.tests.io.gitReadsNotes : '{IO, Exception} [Result]
+suswa.mem.tests.io.gitReadsNotes =
+  do
+    use MemStore put
+    use Object Blob
+    use Text toUtf8
+    use tests who
+    compactor = CompactorId (idN 1)
+    node = Blob (toUtf8 "a structural node stands in here")
+    leaf = Blob (toUtf8 "a leaf stands in here")
+    nodeId = Object.id node
+    leafId = Object.id leaf
+    summary = Summary compactor None None [] "the summary text"
+    retraction = Retraction "it was wrong" "me" +9 [nodeId]
+    (_, mem) =
+      runPure do
+        _ = put node
+        _ = put leaf
+        _ = Summary.record who nodeId summary
+        _ = Retraction.record who leafId retraction
+        ()
+    refs = Map.toList (Mem.refs mem)
+    checks dir =
+      use ObjectId toHex
+      use Text join
+      use test ensureEqual
+      exportObjects dir mem
+      upd = cases
+        (RefName name, id) ->
+          _ =
+            sh
+              (join
+                "" ["git -C '", dir, "/repo' update-ref ", name, " ", toHex id])
+          ()
+      List.foreach upd refs
+      git args = sh (join "" ["git -C '", dir, "/repo' ", args])
+      (RefName summaryRef) = Summary.ref compactor
+      (RefName retrRef) = Retraction.ref
+      shownSummary =
+        git (join "" ["notes --ref=", summaryRef, " show ", toHex nodeId])
+      shownRetraction =
+        git (join "" ["notes --ref=", retrRef, " show ", toHex leafId])
+      listed = git (join "" ["notes --ref=", summaryRef, " list"])
+      _ = git "fsck --strict"
+      test.verify do
+        labeled "git shows the summary blob" do
+          ensureEqual shownSummary (trim (Summary.toText summary))
+        labeled "git shows the retraction blob" do
+          ensureEqual shownRetraction (trim (Retraction.toText retraction))
+        labeled "git lists the annotated node" do
+          ensure (isSome (Text.indexOf (toHex nodeId) listed))
+    withScratch checks
+
+{{
+The history scenario against the `TVar`-backed handler gives the same IDs as
+the pure one. Run with `io.test`.
+}}
+suswa.mem.tests.io.history : '{IO, Exception} [Result]
+suswa.mem.tests.io.history = do
+  (pureIds, _) = runPure scenario
+  ioIds = MemStore.runIO scenario
+  test.verify do test.ensureEqual ioIds pureIds
+
+{{
+The {type MemStore} laws against the `TVar`-backed IO handler. Run with
+`io.test`.
+}}
+suswa.mem.tests.io.laws : '{IO, Exception} [Result]
+suswa.mem.tests.io.laws = do laws.verify MemStore.runIO
+
+{{
+`true` for a `Left`.
+}}
+suswa.mem.tests.isLeft : Either a b -> Boolean
+suswa.mem.tests.isLeft = cases
+  Left _  -> true
+  Right _ -> false
+
+{{
+A lookup function over a list of objects.
+}}
+suswa.mem.tests.lookupIn : [Object] -> ObjectId -> Optional Object
+suswa.mem.tests.lookupIn os =
+  mem = List.foldLeft (m o -> Tuple.at2 (Mem.put o m)) Mem.empty os
+  id -> Mem.get id mem
+
+{{
+A message leaf for tests.
+}}
+suswa.mem.tests.msg : Nat -> Leaf
+suswa.mem.tests.msg n =
+  use Text ++
+  Leaf.message
+    (Meta mem.Role.User Kind.Message (Nat.toInt n) None)
+    (LeafBody.Plain (Text.toUtf8 ("message " ++ Nat.toText n)))
+
+test> suswa.mem.tests.node.gitOrder = 
+  test.verify do
+    use List map
+    use Nat range
+    use test ensureEqual raiseFailure
+    labeled "names ascend for every size up to the maximum" do
+      names = map childName (range 0 maxChildren)
+      ensureEqual names (List.sort names)
+    labeled "encoded tree lists children in order" do
+      ids =
+        map
+          (n -> ObjectId (Text.toUtf8 (Nat.toText n) |> hashBytes Sha1))
+          (range 0 100)
+      match Node.make ids with
+        Left e  -> raiseFailure e ()
+        Right n ->
+          match Encoded.root (Node.encode n) with
+            Tree es -> ensureEqual (map TreeEntry.id es) ids
+            _       -> raiseFailure "not a tree" ()
+
+test> suswa.mem.tests.node.heightAndLastLeaf = 
+  test.verify do
+    use Node height
+    use mem.Node Node
+    use test ensureEqual
+    use tests msg
+    (out, _) =
+      runPure do
+        l1 = Leaf.write (msg 1)
+        l2 = Leaf.write (msg 2)
+        l3 = Leaf.write (msg 3)
+        n1 = Node.write (Node [l1, l2])
+        n2 = Node.write (Node [l3])
+        top = Node.write (Node [n1, n2])
+        ( l1
+        , l3
+        , n1
+        , top
+        , height l1
+        , height n1
+        , height top
+        , Node.lastLeaf top
+        , Node.lastLeaf l1
+        , height (idN 1)
+        )
+    (l1, l3, n1, top, hLeaf, hN1, hTop, lastTop, lastLeaf, missing) = out
+    labeled "leaf has height 0" do ensureEqual hLeaf (Right 0)
+    labeled "a node over leaves has height 1" do ensureEqual hN1 (Right 1)
+    labeled "a node over nodes has height 2" do ensureEqual hTop (Right 2)
+    labeled "last leaf of the top node is the rightmost leaf" do
+      ensureEqual lastTop (Right l3)
+    labeled "last leaf of a leaf is itself" do ensureEqual lastLeaf (Right l1)
+    labeled "a missing object is an error" do ensure (tests.isLeft missing)
+
+test> suswa.mem.tests.notes.casRetry = 
+  test.verify do
+    use Mem empty
+    use Tuple at2
+    use racy handler
+    use test ensureEqual
+    use tests who
+    ref = RefName "refs/notes/test"
+    other mem =
+      at2 (runPureFrom mem do annotate ref who "racer" (idN 2) (idN 22))
+    sameKey mem =
+      at2 (runPureFrom mem do annotate ref who "racer" (idN 1) (idN 99))
+    labeled "a racer annotating another key: we retry and both survive" do
+      (r, mem) =
+        handle annotate ref who "mine" (idN 1) (idN 11)
+        with handler other true empty
+      ensure match r with
+        Right (Written _) -> true
+        _                 -> false
+      (l, _) =
+        runPureFrom mem do (lookupRef ref (idN 1), lookupRef ref (idN 2))
+      ensureEqual l (Right (Some (idN 11)), Right (Some (idN 22)))
+      match Mem.ref ref mem |> Optional.flatMap (id -> Mem.get id mem) with
+        Some (Commit cd) -> ensureEqual (List.size (CommitData.parents cd)) 1
+        _                -> test.raiseFailure "head is not a commit" ()
+    labeled "a racer annotating the same key first: first writer wins" do
+      (r, mem) =
+        handle annotate ref who "mine" (idN 1) (idN 11)
+        with handler sameKey true empty
+      ensureEqual r (Right (Existing (idN 99)))
+      (l, _) = runPureFrom mem do lookupRef ref (idN 1)
+      ensureEqual l (Right (Some (idN 99)))
+
+test> suswa.mem.tests.notes.errorsNameTheRef = test.verify do
+  ref = RefName "refs/notes/test"
+  (r, _) =
+    runPure do
+      blob = MemStore.put (Object.Blob (Text.toUtf8 "x"))
+      _ = MemStore.casRef ref None blob
+      annotate ref tests.who "m" (idN 1) (idN 2)
+  match r with
+    Left e  -> ensure (isSome (Text.indexOf "refs/notes/test" e))
+    Right _ -> test.raiseFailure "expected an error" ()
+
+test> suswa.mem.tests.notes.firstWriterWins = 
+  test.verify do
+    use test ensureEqual
+    use tests who
+    ref = RefName "refs/notes/test"
+    k = idN 1
+    a = idN 2
+    b = idN 3
+    (r, _) =
+      runPure do
+        r1 = annotate ref who "first" k a
+        r2 = annotate ref who "second" k b
+        r3 = annotate ref who "other key" (idN 4) b
+        ( r1
+        , r2
+        , r3
+        , lookupRef ref k
+        , lookupRef ref (idN 4)
+        , lookupRef ref (idN 5)
+        )
+    (r1, r2, r3, l1, l2, l3) = r
+    labeled "first writes" do
+      ensure match r1 with
+        Right (Written _) -> true
+        _                 -> false
+    labeled "second is Existing a" do ensureEqual r2 (Right (Existing a))
+    labeled "other key writes" do
+      ensure match r3 with
+        Right (Written _) -> true
+        _                 -> false
+    ensureEqual l1 (Right (Some a))
+    ensureEqual l2 (Right (Some b))
+    ensureEqual l3 (Right None)
+
+test> suswa.mem.tests.notes.history = test.verify do
+  use CommitData parents
+  use Mem get
+  use test ensureEqual raiseFailure
+  use tests who
+  ref = RefName "refs/notes/test"
+  (c, mem) =
+    runPure do
+      c1 = annotate ref who "one" (idN 1) (idN 11)
+      c2 = annotate ref who "two" (idN 2) (idN 12)
+      (c1, c2)
+  (r1, r2) = c
+  match (r1, r2) with
+    (Right (Written a), Right (Written b)) ->
+      ensureEqual (Mem.ref ref mem) (Some b)
+      match get b mem with
+        Some (Commit cd) -> ensureEqual (parents cd) [a]
+        _                -> raiseFailure "head is not a commit" ()
+      match get a mem with
+        Some (Commit cd) -> ensureEqual (parents cd) []
+        _                -> raiseFailure "first is not a commit" ()
+    _                                      -> raiseFailure "annotate failed" ()
+
+test> suswa.mem.tests.notes.insertLookup = 
+  test.verify do
+    use List all
+    use Mem get
+    use Notes lookup
+    use TreeEntry mode name
+    use gen objectId
+    use test ensureEqual
+    Each.repeat 30
+    pairs = listUpTo 20 do (objectId(), objectId())
+    step acc pair =
+      (root0, mem0) = acc
+      (t, v) = pair
+      (r, mem2) = runPureFrom mem0 do Notes.insert root0 t v
+      match r with
+        Right (Inserted new) -> (Some new, mem2)
+        _                    -> (root0, mem2)
+    (root, mem) = List.foldLeft step (None, Mem.empty) pairs
+    check = cases
+      (t, v) ->
+        match root with
+          None -> test.raiseFailure "no root" ()
+          Some r ->
+            ensureEqual (runPureFrom mem do lookup r t) (Right (Some v), mem)
+    List.foreach check pairs
+    match root with
+      None -> ensure (List.isEmpty pairs)
+      Some r ->
+        ensureEqual (runPureFrom mem do lookup r objectId()) (Right None, mem)
+        top = match get r mem with
+          Some (Tree es) -> es
+          _              -> []
+        ensure
+          (all (e -> Text.size (name e) === 2 && mode e === Directory) top)
+        subs =
+          List.flatMap
+            (e -> (match get (TreeEntry.id e) mem with
+              Some (Tree es) -> es
+              _              -> [])) top
+        ensure (all (e -> Text.size (name e) === 38 && mode e === File) subs)
+        ensureEqual (List.size subs) (List.size pairs)
+
+test> suswa.mem.tests.notes.otherFanouts = 
+  test.verify do
+    use Notes lookup
+    use Text drop take
+    use test ensureEqual
+    target = idN 1
+    h = ObjectId.toHex target
+    value = idN 2
+    file name = TreeEntry File name value
+    dir name o = dirEntry name (Object.id o)
+    flat = codec.tree [file h]
+    two = codec.tree [dir (take 2 h) (codec.tree [file (drop 2 h)])]
+    three =
+      codec.tree
+        [ dir
+            (take 2 h)
+            (codec.tree
+              [dir (take 2 (drop 2 h)) (codec.tree [file (drop 4 h)])])
+        ]
+    look tree extra =
+      (r, _) =
+        runPure do
+          use MemStore put
+          _ = List.map put extra
+          id = put tree
+          ( lookup id target
+          , lookup id (idN 3)
+          , mem.codec.run do Notes.flatten id
+          )
+      r
+    labeled "flat" do
+      (a, b, c) = look flat []
+      ensureEqual (a, b) (Right (Some value), Right None)
+      ensureEqual c (Right [(target, value)])
+    labeled "2/38" do
+      (a, b, c) = look two [codec.tree [file (drop 2 h)]]
+      ensureEqual (a, b) (Right (Some value), Right None)
+      ensureEqual c (Right [(target, value)])
+    labeled "2/2/36" do
+      inner = codec.tree [file (drop 4 h)]
+      mid = codec.tree [dir (take 2 (drop 2 h)) inner]
+      (a, b, c) = look three [inner, mid, codec.tree [file (drop 2 h)]]
+      ensureEqual (a, b) (Right (Some value), Right None)
+      ensureEqual c (Right [(target, value)])
+    labeled "writing next to a flat note keeps 2/38 for the new one" do
+      other = idN 5
+      (r2, _) =
+        runPure do
+          flatId = MemStore.put flat
+          match Notes.put (Some flatId) other (idN 6) with
+            Right new -> (lookup new target, lookup new other)
+            Left e    -> (Left e, Left e)
+      ensureEqual r2 (Right (Some value), Right (Some (idN 6)))
+    labeled "replacing a note stored in another fanout is refused" do
+      (r, _) =
+        runPure do
+          flatId = MemStore.put flat
+          Notes.put (Some flatId) target (idN 7)
+      ensure (tests.isLeft r)
+
+test> suswa.mem.tests.notes.path = 
+  test.verify do
+    id = ObjectId.fromHex "0123456789abcdef0123456789abcdef01234567"
+    match id with
+      Some i ->
+        test.ensureEqual
+          (Notes.path i) ("01", "23456789abcdef0123456789abcdef01234567")
+      None -> test.raiseFailure "bad hex" ()
+
+test> suswa.mem.tests.notes.retractionUnion = 
+  test.verify do
+    use Retraction lookup normalize record
+    use test ensureEqual
+    use tests who
+    leaf = idN 1
+    n1 = idN 2
+    n2 = idN 3
+    rec nodes reason = Retraction reason "me" +1 nodes
+    (out, mem) =
+      runPure do
+        a = record who leaf (rec [n1] "first")
+        b = record who leaf (rec [n2] "second")
+        headB = MemStore.ref Retraction.ref
+        c = record who leaf (rec [n1, n2] "third")
+        headC = MemStore.ref Retraction.ref
+        (a, headB, b, c, headC, lookup leaf)
+    (a, headB, b, c, headC, found) = out
+    labeled "first writes" do
+      ensure match a with
+        Right (Written _) -> true
+        _                 -> false
+    labeled "second record unions its nodes" do
+      ensure match b with
+        Right (Written _) -> true
+        _                 -> false
+    labeled "a record adding no node writes nothing" do
+      ensure match c with
+        Right (Existing _) -> true
+        _                  -> false
+    labeled "the ref did not move for it" do ensureEqual headC headB
+    labeled "first record keeps reason; nodes are the union, sorted" do
+      ensureEqual found (Right (Some (normalize (rec [n1, n2] "first"))))
+    labeled "concurrent records of one leaf lose nothing" do
+      other m = Tuple.at2 (runPureFrom m do record who leaf (rec [n2] "racer"))
+      (r, mem2) =
+        handle record who leaf (rec [n1] "mine")
+        with racy.handler other true Mem.empty
+      ensure match r with
+        Right (Written _) -> true
+        _                 -> false
+      (f, _) = runPureFrom mem2 do lookup leaf
+      ensureEqual f (Right (Some (normalize (rec [n1, n2] "racer"))))
+
+test> suswa.mem.tests.notes.sealedSummaries = 
+  test.verify do
+    use Summary lookup record
+    use test ensureEqual
+    use tests who
+    c = CompactorId (idN 1)
+    node = idN 2
+    inner = Summary c None None [KeyId "k1"] "secret"
+    env = Envelope (KeyId "k1") (Summary.toBytes inner)
+    (out, mem) =
+      runPure do
+        plainRefused = record who node inner
+        sealedOk = recordSealed c who node env
+        ( plainRefused
+        , sealedOk
+        , lookup c node
+        , lookup c (idN 3)
+        , lookupId c node
+        )
+    (refused, ok, found, none, plainId) = out
+    labeled "a summary with encrypted inputs cannot be stored plain" do
+      ensure (tests.isLeft refused)
+    labeled "sealed summary is written" do
+      ensure match ok with
+        Right (Written _) -> true
+        _                 -> false
+    labeled "lookup finds it under the sealed ref, as Locked" do
+      ensureEqual found (Right (Some (Locked env)))
+    labeled "nothing under the plain ref" do ensureEqual plainId (Right None)
+    ensureEqual none (Right None)
+    labeled "nothing was written to the plain ref" do
+      ensure (isNone (Mem.ref (Summary.ref c) mem))
+    labeled "plain wins when both exist" do
+      plain = Summary c None None [] "open"
+      (both, _) =
+        runPureFrom mem do
+          _ = record who node plain
+          lookup c node
+      ensureEqual both (Right (Some (SummaryEntry.Open plain)))
+
+test> suswa.mem.tests.notes.staleness = 
+  test.verify do
+    use Retraction record
+    use Summary isStale
+    use test ensureEqual
+    use tests who
+    c = CompactorId (idN 1)
+    nodeN = idN 10
+    nodeM = idN 11
+    nodeU = idN 12
+    leafL = idN 20
+    leafK = idN 21
+    summaryOf seen = Summary c None seen [] "text"
+    (out, _) =
+      runPure do
+        before = summaryOf (MemStore.ref Retraction.ref)
+        _ = record who leafL (Retraction "bad" "me" +1 [nodeN])
+        head1 = MemStore.ref Retraction.ref
+        after = summaryOf head1
+        _ = record who leafK (Retraction "bad" "me" +2 [nodeM])
+        _ = record who leafL (Retraction "bad" "me" +3 [nodeU])
+        ( isStale before nodeN
+        , isStale before nodeU
+        , isStale before (idN 99)
+        , isStale after nodeN
+        , isStale after nodeM
+        , isStale after nodeU
+        , isStaleAt head1 after nodeN
+        , isStale (summaryOf (Some (idN 77))) nodeN
+        )
+    (bN, bU, bOther, aN, aM, aU, atSeen, unknownSeen) = out
+    labeled "built before the retraction: stale for the listed node" do
+      ensureEqual bN (Right true)
+    labeled "built before: also stale for a node a later union added" do
+      ensureEqual bU (Right true)
+    labeled "built before: not stale for an unrelated node" do
+      ensureEqual bOther (Right false)
+    labeled "built after the first retraction: not stale for its node" do
+      ensureEqual aN (Right false)
+    labeled "built after: stale for a node a later retraction listed" do
+      ensureEqual aM (Right true)
+    labeled
+      "built after: stale for a node a later union added to an old record"
+      do ensureEqual aU (Right true)
+    labeled "seen is the current head: never stale" do
+      ensureEqual atSeen (Right false)
+    labeled "a seen commit that is not in the history is an error" do
+      ensure (tests.isLeft unknownSeen)
+
+test> suswa.mem.tests.notes.staleWithoutRetractionsRef = 
+  test.verify do
+    use Summary isStale
+    c = CompactorId (idN 1)
+    s = Summary c None None [] "t"
+    (r, _) = runPure do isStale s (idN 1)
+    labeled "no retractions at all: not stale" do
+      test.ensureEqual r (Right false)
+    s2 = Summary c None (Some (idN 5)) [] "t"
+    (r2, _) = runPure do isStale s2 (idN 1)
+    labeled "saw retractions but the ref is gone: error" do
+      ensure (tests.isLeft r2)
+
+test> suswa.mem.tests.notes.summariesAndRetractions = 
+  test.verify do
+    use ObjectId toHex
+    use Text ++
+    use test ensureEqual
+    use tests who
+    c = CompactorId (idN 1)
+    node = idN 2
+    s = Summary c None None [] "the summary\n\nwith two paragraphs"
+    s2 = Summary.text.set "another" s
+    r = Retraction "wrong" "me" +5 [node, idN 4]
+    leaf = idN 3
+    (out, mem) =
+      runPure do
+        w1 = Summary.record who node s
+        w2 = Summary.record who node s2
+        w3 = Retraction.record who leaf r
+        ( w1
+        , w2
+        , w3
+        , Summary.lookup c node
+        , Summary.lookup c (idN 9)
+        , Summary.lookup (CompactorId (idN 8)) node
+        , Retraction.lookup leaf
+        , Retraction.lookup node
+        )
+    (w1, w2, w3, ls, lnone, lother, lr, lrnone) = out
+    ensure match w1 with
+      Right (Written _) -> true
+      _                 -> false
+    labeled "second summary for the same node is not written" do
+      ensure match w2 with
+        Right (Existing _) -> true
+        _                  -> false
+    ensure match w3 with
+      Right (Written _) -> true
+      _                 -> false
+    ensureEqual ls (Right (Some (SummaryEntry.Open s)))
+    ensureEqual lnone (Right None)
+    labeled "another compactor's index is separate" do
+      ensureEqual lother (Right None)
+    ensureEqual lr (Right (Some (Retraction.normalize r)))
+    ensureEqual lrnone (Right None)
+    labeled "refs" do
+      ensureEqual
+        (Summary.ref c) (RefName ("refs/notes/summaries/" ++ toHex (idN 1)))
+      ensureEqual
+        (sealedRef c) (RefName ("refs/notes/summaries.enc/" ++ toHex (idN 1)))
+      ensure (isSome (Mem.ref (Summary.ref c) mem))
+      ensure (isSome (Mem.ref Retraction.ref mem))
+      ensure (isNone (Mem.ref (sealedRef c) mem))
+
+test> suswa.mem.tests.pure.laws =
+  laws.verify
+    (t -> let
+      (_, _) = runPure t
+      ())
+
+test> suswa.mem.tests.pure.lawsCatchBrokenHandlers = 
+  test.verify do
+    use List any
+    use laws verify
+    isFail = cases
+      Fail _ -> true
+      _      -> false
+    broken mode =
+      verify
+        (t -> let
+          (_, _) = handle t() with broken.handler mode Mem.empty
+          ())
+    labeled "correct handler has no failures" do
+      ensure
+        (Boolean.not
+          (any
+            isFail (verify
+              (t -> let
+                (_, _) = runPure t
+                ()))))
+    labeled "put returns the wrong id" do ensure (any isFail (broken 0))
+    labeled "get always None" do ensure (any isFail (broken 1))
+    labeled "casRef ignores expected" do ensure (any isFail (broken 2))
+    labeled "casRef claims success without writing" do
+      ensure (any isFail (broken 3))
+    labeled "casRef None matches anything" do ensure (any isFail (broken 4))
+
+{{
+Test handler: behaves like {runPure.handler}, except that just before the first
+`casRef` is decided, `interfere` rewrites the contents once. That simulates
+another writer moving the ref between our read and our `casRef`.
+}}
+suswa.mem.tests.racy.handler :
+  (Mem ->{g} Mem)
+  -> Boolean
+  -> Mem
+  -> abilities.Request {MemStore} a
+  ->{g} (a, Mem)
+suswa.mem.tests.racy.handler interfere pending mem = cases
+  { a } -> (a, mem)
+  { MemStore.put o -> resume } ->
+    (id, mem2) = Mem.put o mem
+    handle resume id with suswa.mem.tests.racy.handler interfere pending mem2
+  { MemStore.get id -> resume } ->
+    handle resume (Mem.get id mem)
+    with suswa.mem.tests.racy.handler interfere pending mem
+  { MemStore.ref name -> resume } ->
+    handle resume (Mem.ref name mem)
+    with suswa.mem.tests.racy.handler interfere pending mem
+  { MemStore.casRef name expected new -> resume } ->
+    mem1 = if pending then interfere mem else mem
+    (ok, mem2) = Mem.casRef name expected new mem1
+    handle resume ok with suswa.mem.tests.racy.handler interfere false mem2
+
+{{
+Everything reachable from `roots` in the store contents, and the reachable IDs
+the store lacks. Returns `(reachable, dangling)`.
+}}
+suswa.mem.tests.reachable : [ObjectId] -> Mem -> (Map ObjectId (), [ObjectId])
+suswa.mem.tests.reachable roots mem =
+  use List ++ +:
+  go :
+    [ObjectId]
+    -> Map ObjectId ()
+    -> [ObjectId]
+    -> (Map ObjectId (), [ObjectId])
+  go todo seen dangling = match todo with
+    []         -> (seen, dangling)
+    id +: rest ->
+      if Map.contains id seen then go rest seen dangling
+      else
+        match Mem.get id mem with
+          None   -> go rest seen (id +: dangling)
+          Some o -> go (refsOf o ++ rest) (Map.insert id () seen) dangling
+  go roots Map.empty []
+
+{{
+The IDs an object points at: a commit's tree and parents, a tree's entries (not
+submodule links).
+}}
+suswa.mem.tests.refsOf : Object -> [ObjectId]
+suswa.mem.tests.refsOf = cases
+  Object.Blob _ -> []
+  Tree es ->
+    List.filterMap
+      (e ->
+        (if TreeEntry.mode e === Gitlink then None else Some (TreeEntry.id e)))
+      es
+  Commit cd -> CommitData.tree cd List.+: CommitData.parents cd
+
+test> suswa.mem.tests.reject.agentState = 
+  test.verify do
+    use Boolean not
+    use Encoded parts root
+    use List +: map
+    use TreeEntry name
+    use codec tree
+    use tests isLeft who
+    st =
+      AgentState
+        Spine.empty
+        Frames.empty
+        ViewManifest.empty
+        (AgentMeta "c" (CompactorId (idN 1)) "f" None)
+    e = AgentState.encode st
+    lookup = lookupIn (parts e)
+    entries = match root e with
+      Tree es -> es
+      _       -> []
+    without n = tree (List.filter (x -> name x !== n) entries)
+    dec o = AgentState.decode lookup o
+    labeled "valid" do ensure (not (isLeft (dec (root e))))
+    labeled "missing view" do ensure (isLeft (dec (without "view")))
+    labeled "missing spine" do ensure (isLeft (dec (without "spine")))
+    labeled "extra entry" do
+      ensure (isLeft (dec (tree (TreeEntry File "extra" (idN 1) +: entries))))
+    labeled "meta as directory" do
+      es =
+        map
+          (x -> (if name x === "meta" then mode.set Directory x else x))
+          entries
+      ensure (isLeft (dec (tree es)))
+    labeled "missing object" do
+      ensure (isLeft (AgentState.decode (lookupIn []) (root e)))
+    labeled "spine with a stray entry" do
+      sp = tree [dirEntry "x00" (idN 1)]
+      es =
+        map
+          (x ->
+            (if name x === "spine" then TreeEntry.id.set (Object.id sp) x
+            else x))
+          entries
+      ensure (isLeft (AgentState.decode (lookupIn (sp +: parts e)) (tree es)))
+    c = AgentCommit st [] who "m"
+    ce = AgentCommit.encode c
+    clookup = lookupIn (parts ce)
+    labeled "commit ok" do
+      ensure (not (isLeft (AgentCommit.decode clookup (root ce))))
+    labeled "committer differs" do
+      bad = match root ce with
+        Commit cd -> Commit (committer.set (Person.name.set "Other" who) cd)
+        o         -> o
+      ensure (isLeft (AgentCommit.decode clookup bad))
+    labeled "extra headers" do
+      bad = match root ce with
+        Commit cd -> Commit (extraHeaders.set [("encoding", "x")] cd)
+        o         -> o
+      ensure (isLeft (AgentCommit.decode clookup bad))
+    labeled "not a commit" do
+      ensure (isLeft (AgentCommit.decode clookup (Object.Blob Bytes.empty)))
+
+test> suswa.mem.tests.reject.blobs = 
+  test.verify do
+    use Boolean not
+    use Envelope fromBytes
+    use Text ++ toUtf8
+    use mem.codec run
+    use tests isLeft
+    c = CompactorId (idN 1)
+    hex = ObjectId.toHex (idN 1)
+    sp t = run do Summary.parse t
+    rp t = run do Retraction.parse t
+    labeled "summary ok" do
+      ensure (not (isLeft (sp ("compactor: " ++ hex ++ "\n\nhi"))))
+    labeled "summary: no blank line" do
+      ensure (isLeft (sp ("compactor: " ++ hex ++ "\n")))
+    labeled "summary: wrong first key" do
+      ensure (isLeft (sp ("frame: " ++ hex ++ "\n\nhi")))
+    labeled "summary: uppercase hex" do
+      ensure (isLeft (sp ("compactor: " ++ Text.toUppercase hex ++ "\n\nhi")))
+    labeled "summary: short hex" do ensure (isLeft (sp "compactor: abc\n\nhi"))
+    labeled "summary: unknown key" do
+      ensure (isLeft (sp ("compactor: " ++ hex ++ "\nzzz: 1\n\nhi")))
+    labeled "summary: out of order" do
+      ensure
+        (isLeft
+          (sp
+            ("compactor: "
+              ++ hex
+              ++ "\nkey: k\nretraction: "
+              ++ hex
+              ++ "\n\nhi")))
+    labeled "retraction ok" do
+      ensure (not (isLeft (rp "author: a\ntime: 3\n\nwhy")))
+    labeled "retraction: no author" do ensure (isLeft (rp "time: 3\n\nwhy"))
+    labeled "retraction: bad node" do
+      ensure (isLeft (rp "author: a\ntime: 3\nnode: nothex\n\nwhy"))
+    labeled "envelope: plain" do ensure (isLeft (fromBytes (toUtf8 "hello\n")))
+    labeled "envelope: no key line" do
+      ensure (isLeft (fromBytes (toUtf8 magic)))
+    labeled "envelope: bad key line" do
+      ensure (isLeft (fromBytes (toUtf8 (magic ++ "nokey\nxx"))))
+    labeled "view: wrong version" do
+      ensure (isLeft (run do ViewManifest.parse "view: v2\n\n"))
+    labeled "view: bad entry" do
+      ensure
+        (isLeft
+          (run do ViewManifest.parse ("view: v1\n\n" ++ hex ++ " cooked\n")))
+    labeled "meta: out of order" do
+      ensure
+        (isLeft
+          (run do
+            AgentMeta.parse ("config: \ncompactor: " ++ hex ++ "\nframe: \n")))
+    labeled "meta: missing frame" do
+      ensure
+        (isLeft
+          (run do AgentMeta.parse ("compactor: " ++ hex ++ "\nconfig: \n")))
+
+test> suswa.mem.tests.reject.canonicalLists = 
+  test.verify do
+    use Boolean not
+    use List map
+    use Text ++ join
+    use mem.codec run
+    use test ensureEqual
+    use tests isLeft
+    c = CompactorId (idN 1)
+    hex n = ObjectId.toHex (idN n)
+    sp t = run do Summary.parse t
+    rp t = run do Retraction.parse t
+    vp t = run do ViewManifest.parse t
+    s0 = "compactor: " ++ hex 1 ++ "\n"
+    labeled "summary keys sorted" do
+      ensure (not (isLeft (sp (s0 ++ "key: a\nkey: b\n\nx"))))
+    labeled "summary keys unsorted" do
+      ensure (isLeft (sp (s0 ++ "key: b\nkey: a\n\nx")))
+    labeled "summary keys repeated" do
+      ensure (isLeft (sp (s0 ++ "key: a\nkey: a\n\nx")))
+    labeled "summary: retractions line" do
+      ensure (not (isLeft (sp (s0 ++ "retractions: " ++ hex 2 ++ "\n\nx"))))
+    labeled "summary: retractions twice" do
+      ensure
+        (isLeft
+          (sp
+            (s0
+              ++ "retractions: "
+              ++ hex 2
+              ++ "\nretractions: "
+              ++ hex 2
+              ++ "\n\nx")))
+    labeled "summary: old retraction: lines are gone" do
+      ensure (isLeft (sp (s0 ++ "retraction: " ++ hex 2 ++ "\n\nx")))
+    labeled "summary: toText sorts and dedupes" do
+      use Summary normalize
+      s = Summary c None None [KeyId "b", KeyId "a", KeyId "b"] "t"
+      ensureEqual (sp (Summary.toText s)) (Right (normalize s))
+      ensureEqual (encryptedInputs (normalize s)) [KeyId "a", KeyId "b"]
+    r0 =
+      """
+      author: a
+      time: 1
+      
+      """
+    labeled "retraction nodes sorted" do
+      use ObjectId toHex
+      ids = sortBy toHex [idN 1, idN 2]
+      txt = join "" (map (i -> "node: " ++ toHex i ++ "\n") ids)
+      ensure (not (isLeft (rp (r0 ++ txt ++ "\nwhy"))))
+      rtxt =
+        join "" (map (i -> "node: " ++ toHex i ++ "\n") (List.reverse ids))
+      ensure (isLeft (rp (r0 ++ rtxt ++ "\nwhy")))
+    labeled "retraction nodes repeated" do
+      ensure
+        (isLeft
+          (rp (r0 ++ "node: " ++ hex 1 ++ "\nnode: " ++ hex 1 ++ "\n\nwhy")))
+    labeled "retraction: toText sorts and dedupes" do
+      use Retraction normalize
+      r = Retraction "why" "me" +1 [idN 2, idN 1, idN 2]
+      ensureEqual (rp (Retraction.toText r)) (Right (normalize r))
+      ensureEqual (List.size (nodes (normalize r))) 2
+    labeled "view: summaries sorted by compactor" do
+      use CompactorId toHex
+      ca = CompactorId (idN 1)
+      cb = CompactorId (idN 2)
+      (lo, hi) =
+        if Universal.compare (toHex ca) (toHex cb) === -1 then (ca, cb)
+        else (cb, ca)
+      line c = "summaries: " ++ toHex c ++ " " ++ hex 9 ++ "\n"
+      ensure (not (isLeft (vp ("view: v1\n" ++ line lo ++ line hi ++ "\n"))))
+      ensure (isLeft (vp ("view: v1\n" ++ line hi ++ line lo ++ "\n")))
+      ensure (isLeft (vp ("view: v1\n" ++ line lo ++ line lo ++ "\n")))
+    labeled "view: toText sorts summaries, entries keep their order" do
+      ca = CompactorId (idN 1)
+      cb = CompactorId (idN 2)
+      es = [ViewEntry (idN 7) Rendering.Raw, ViewEntry (idN 5) Tombstone]
+      v = ViewManifest [(ca, idN 8), (cb, idN 9)] None es
+      back = vp (ViewManifest.toText v)
+      ensureEqual (Either.mapRight ViewManifest.entries back) (Right es)
+      ensureEqual back (Right (ViewManifest.normalize v))
+
+test> suswa.mem.tests.reject.leaf = 
+  test.verify do
+    use Boolean not
+    use Leaf decode
+    use Meta toBlob
+    use codec tree
+    use mem.Role User
+    use tests isLeft
+    metaB = toBlob (Meta User Kind.Message +1 None)
+    reportMetaB = toBlob (Meta User Kind.Report +1 None)
+    bodyB = Object.Blob (Text.toUtf8 "b")
+    badMetaB = codec.blob "nonsense"
+    subT = Tree []
+    objs = [metaB, reportMetaB, bodyB, badMetaB, subT]
+    lookup = lookupIn objs
+    file n o = fileEntry n o
+    dir n o = dirEntry n (Object.id o)
+    dec es = decode lookup (tree es)
+    labeled "valid message" do
+      ensure (not (isLeft (dec [file "body" bodyB, file "meta" metaB])))
+    labeled "valid report" do
+      ensure
+        (not
+          (isLeft
+            (dec [file "body" bodyB, file "meta" reportMetaB, dir "sub" subT])))
+    labeled "missing meta" do ensure (isLeft (dec [file "body" bodyB]))
+    labeled "missing body" do ensure (isLeft (dec [file "meta" metaB]))
+    labeled "extra entry" do
+      ensure
+        (isLeft (dec [file "body" bodyB, file "meta" metaB, file "x" bodyB]))
+    labeled "body is a directory" do
+      ensure (isLeft (dec [dir "body" bodyB, file "meta" metaB]))
+    labeled "sub is a file" do
+      ensure
+        (isLeft
+          (dec [file "body" bodyB, file "meta" reportMetaB, file "sub" bodyB]))
+    labeled "bad meta" do
+      ensure (isLeft (dec [file "body" bodyB, file "meta" badMetaB]))
+    labeled "message with sub" do
+      ensure
+        (isLeft (dec [file "body" bodyB, file "meta" metaB, dir "sub" subT]))
+    labeled "report without sub" do
+      ensure (isLeft (dec [file "body" bodyB, file "meta" reportMetaB]))
+    labeled "missing object" do
+      ensure
+        (isLeft
+          (decode (lookupIn []) (tree [file "body" bodyB, file "meta" metaB])))
+    labeled "duplicate names" do
+      ensure
+        (isLeft
+          (decode
+            lookup
+            (Tree [file "body" bodyB, file "body" bodyB, file "meta" metaB])))
+    labeled "a blob" do ensure (isLeft (decode lookup bodyB))
+    labeled "a node tree" do
+      ensure
+        (isLeft
+          (decode lookup (Encoded.root (Node.encode (mem.Node.Node [idN 1])))))
+
+test> suswa.mem.tests.reject.meta = 
+  test.verify do
+    use Boolean not
+    use Text ++
+    use tests isLeft
+    ok =
+      """
+      role: user
+      kind: message
+      time: 5
+      
+      """
+    p t = mem.codec.run do Meta.parse t
+    ensure (not (isLeft (p ok)))
+    ensure (not (isLeft (p (ok ++ "tool: result abc\n"))))
+    labeled "wrong order" do
+      ensure (isLeft (p "kind: message\nrole: user\ntime: 5\n"))
+    labeled "missing time" do ensure (isLeft (p "role: user\nkind: message\n"))
+    labeled "extra key" do ensure (isLeft (p (ok ++ "x: y\n")))
+    labeled "unknown role" do
+      ensure (isLeft (p "role: robot\nkind: message\ntime: 5\n"))
+    labeled "non-canonical time" do
+      ensure (isLeft (p "role: user\nkind: message\ntime: +5\n"))
+    labeled "no final newline" do
+      ensure (isLeft (p "role: user\nkind: message\ntime: 5"))
+    labeled "bad tool" do ensure (isLeft (p (ok ++ "tool: call onlyid\n")))
+    labeled "non-canonical escape" do
+      ensure (isLeft (p (ok ++ "tool: result a%2zb\n")))
+    labeled "blank" do ensure (isLeft (p ""))
+
+test> suswa.mem.tests.reject.node = test.verify do
+  use Boolean not
+  use List map
+  use Nat range
+  use Node decode make
+  use tests isLeft
+  d n i = dirEntry n (idN i)
+  dec es = decode (codec.tree es)
+  labeled "valid" do ensure (not (isLeft (dec [d "c00" 0, d "c01" 1])))
+  labeled "empty" do ensure (isLeft (dec []))
+  labeled "gap" do ensure (isLeft (dec [d "c00" 0, d "c02" 2]))
+  labeled "starts at 1" do ensure (isLeft (dec [d "c01" 1]))
+  labeled "extra entry" do ensure (isLeft (dec [d "c00" 0, d "x" 1]))
+  labeled "one-digit name" do ensure (isLeft (dec [d "c0" 0]))
+  labeled "three-digit name" do ensure (isLeft (dec [d "c000" 0]))
+  labeled "file mode" do ensure (isLeft (dec [TreeEntry File "c00" (idN 0)]))
+  labeled "duplicate" do ensure (isLeft (decode (Tree [d "c00" 0, d "c00" 1])))
+  labeled "a blob" do ensure (isLeft (decode (Object.Blob Bytes.empty)))
+  labeled "make 0" do ensure (isLeft (make []))
+  labeled "make 100" do ensure (not (isLeft (make (map idN (range 0 100)))))
+  labeled "make 101" do ensure (isLeft (make (map idN (range 0 101))))
+  labeled "decodes 100" do
+    es = mapIndexed (i id -> dirEntry (childName i) id) (map idN (range 0 100))
+    ensure (not (isLeft (dec es)))
+
+test> suswa.mem.tests.reject.sealedBodies = 
+  test.verify do
+    use Either mapRight
+    use Envelope toBytes
+    use Leaf body decode
+    use LeafBody Plain
+    use Object Blob
+    use Text toUtf8
+    use codec tree
+    use test ensureEqual
+    use tests isLeft
+    metaB = Meta.toBlob (Meta mem.Role.User Kind.Message +1 None)
+    bodyB = Blob (toUtf8 "b")
+    env = Envelope (KeyId "k") (toUtf8 "ciphertext")
+    envB = Envelope.toBlob env
+    lookup = lookupIn [metaB, bodyB, envB]
+    file n o = fileEntry n o
+    dec es = decode lookup (tree es)
+    labeled "sealed body decodes as Sealed" do
+      ensureEqual
+        (mapRight body (dec [file "body.enc" envB, file "meta" metaB]))
+        (Right (Sealed env))
+    labeled "plain body decodes as Plain" do
+      ensureEqual
+        (mapRight body (dec [file "body" bodyB, file "meta" metaB]))
+        (Right (Plain (toUtf8 "b")))
+    labeled "both body and body.enc" do
+      ensure
+        (isLeft
+          (dec [file "body" bodyB, file "body.enc" envB, file "meta" metaB]))
+    labeled "neither" do ensure (isLeft (dec [file "meta" metaB]))
+    labeled "body.enc that is not an envelope" do
+      ensure (isLeft (dec [file "body.enc" bodyB, file "meta" metaB]))
+    labeled
+      "body is never sniffed: a plain body that looks like an envelope stays plain"
+      do
+      spoof = Blob (toBytes env)
+      r =
+        decode
+          (lookupIn [metaB, spoof])
+          (tree [file "body" spoof, file "meta" metaB])
+      ensureEqual (mapRight body r) (Right (Plain (toBytes env)))
+
+test> suswa.mem.tests.reject.unsorted = 
+  test.verify do
+    use Boolean not
+    use Encoded parts root
+    use List reverse
+    use test ensureEqual
+    use tests isLeft
+    metaB = Meta.toBlob (Meta mem.Role.User Kind.Message +1 None)
+    bodyB = Object.Blob (Text.toUtf8 "b")
+    lookup = lookupIn [metaB, bodyB]
+    file n o = fileEntry n o
+    d n i = dirEntry n (tests.idN i)
+    idN = tests.idN
+    labeled "the ID ignores entry order" do
+      ensureEqual
+        (Object.id (Tree [file "meta" metaB, file "body" bodyB]))
+        (Object.id (Tree [file "body" bodyB, file "meta" metaB]))
+    labeled "and the in-memory store keeps the canonical (sorted) value" do
+      unsorted = Tree [file "meta" metaB, file "body" bodyB]
+      got = runPure! do
+        id = MemStore.put unsorted
+        MemStore.get id
+      ensureEqual got (Some (Object.canonical unsorted))
+    labeled "leaf" do
+      ensure
+        (isLeft
+          (Leaf.decode lookup (Tree [file "meta" metaB, file "body" bodyB])))
+    labeled "leaf, sorted" do
+      ensure
+        (not
+          (isLeft
+            (Leaf.decode lookup (Tree [file "body" bodyB, file "meta" metaB]))))
+    labeled "node" do
+      ensure (isLeft (Node.decode (Tree [d "c01" 1, d "c00" 0])))
+    labeled "node, sorted" do
+      ensure (not (isLeft (Node.decode (Tree [d "c00" 0, d "c01" 1]))))
+    labeled "name sorts before its directory form" do
+      gitOrdered =
+        [TreeEntry File "a.b" (idN 1), TreeEntry Directory "a" (idN 2)]
+      ensure (gitSorted gitOrdered)
+      ensure (not (gitSorted (reverse gitOrdered)))
+    labeled "same name as file and directory" do
+      ensure
+        (isLeft
+          (Leaf.decode
+            lookup (Tree [file "body" bodyB, file "meta" metaB, d "meta" 3])))
+    labeled "spine" do
+      chunk = root (Node.encode (mem.Node.Node [idN 1]))
+      sp =
+        Tree
+          [dirEntry "l01" (Object.id chunk), dirEntry "l00" (Object.id chunk)]
+      ensure (isLeft (Spine.decode (lookupIn [chunk]) sp))
+    labeled "agent state" do
+      use AgentState decode
+      st =
+        AgentState
+          Spine.empty
+          Frames.empty
+          ViewManifest.empty
+          (AgentMeta "c" (CompactorId (idN 1)) "f" None)
+      e = AgentState.encode st
+      entries = match root e with
+        Tree es -> es
+        _       -> []
+      ensure (not (isLeft (decode (lookupIn (parts e)) (Tree entries))))
+      ensure (isLeft (decode (lookupIn (parts e)) (Tree (reverse entries))))
+    labeled "notes tree" do
+      top = Tree [dirEntry "bb" (idN 1), dirEntry "aa" (idN 2)]
+      mem = Mem (Map.singleton (Object.id top) top) Map.empty
+      (r, _) = runPureFrom mem do Notes.lookup (Object.id top) (idN 3)
+      ensure (isLeft r)
+
+{{
+Run a computation `n` times.
+}}
+suswa.mem.tests.repeatN : Nat -> '{g} () ->{g} ()
+suswa.mem.tests.repeatN n f =
+  _ = List.replicate n f
+  ()
+
+test> suswa.mem.tests.roundtrip.agentCommit = test.verify do
+  use AgentCommit encode message parents state who
+  use AgentState frames meta spine view
+  use Encoded root
+  use Frames toList
+  use test ensureEqual
+  Each.repeat 100
+  c = gen.agentCommit()
+  match roundtripVia AgentCommit.write AgentCommit.read c with
+    Left e  -> test.raiseFailure e ()
+    Right d ->
+      ensureEqual (root (encode d)) (root (encode c))
+      ensureEqual (parents d) (parents c)
+      ensureEqual (who d) (who c)
+      ensureEqual (message d) (message c)
+      ensureEqual (meta (state d)) (meta (state c))
+      ensureEqual (view (state d)) (view (state c))
+      ensureEqual (spine (state d)) (spine (state c))
+      ensureEqual (toList (frames (state d))) (toList (frames (state c)))
+
+test> suswa.mem.tests.roundtrip.agentMeta = test.verify do
+  Each.repeat 100
+  m = gen.agentMeta()
+  test.ensureEqual (AgentMeta.fromBlob (AgentMeta.toBlob m)) (Right m)
+
+test> suswa.mem.tests.roundtrip.elem = 
+  test.verify do
+    use Elem decode
+    use Encoded root
+    use test ensureEqual
+    Each.repeat 50
+    l = gen.leaf()
+    le = Leaf.encode l
+    lookup = lookupIn (Encoded.parts le)
+    ensureEqual (decode lookup (root le)) (Right (ElemLeaf l))
+    match Node.make (gen.children 16 ()) with
+      Right n ->
+        ensureEqual (decode lookup (root (Node.encode n))) (Right (ElemNode n))
+      Left e -> test.raiseFailure e ()
+
+test> suswa.mem.tests.roundtrip.envelope = test.verify do
+  Each.repeat 100
+  e = gen.envelope()
+  test.ensureEqual (Envelope.fromBlob (Envelope.toBlob e)) (Right e)
+  ensure (isEnvelope (Envelope.toBytes e))
+
+test> suswa.mem.tests.roundtrip.frames = 
+  test.verify do
+    use Frames toList
+    Each.repeat 100
+    f = gen.frames()
+    test.ensureEqual
+      (Either.mapRight toList (Frames.decode (Encoded.root (Frames.encode f))))
+      (Right (toList f))
+
+test> suswa.mem.tests.roundtrip.leaf = test.verify do
+  use test ensureEqual
+  Each.repeat 100
+  l = gen.leaf()
+  ensureEqual (roundtripVia Leaf.write Leaf.read l) (Right l)
+  ensureEqual (List.size (Encoded.parts (Leaf.encode l))) 2
+
+test> suswa.mem.tests.roundtrip.leafIdentity = 
+  test.verify do
+    use Encoded id
+    use Int +
+    use Leaf encode message
+    use LeafBody Plain
+    Each.repeat 50
+    m = gen.meta()
+    b = Random.bytes 10
+    a = id (encode (message m (Plain b)))
+    test.ensureEqual a (id (encode (message m (Plain b))))
+    ensure
+      (a
+        !== id (encode (message (Meta.time.modify (t -> t + +1) m) (Plain b))))
+
+test> suswa.mem.tests.roundtrip.meta = test.verify do
+  use test ensureEqual
+  Each.repeat 100
+  m = gen.meta()
+  ensureEqual (mem.codec.run do Meta.parse (Meta.toText m)) (Right m)
+  ensureEqual (Meta.fromBlob (Meta.toBlob m)) (Right m)
+
+test> suswa.mem.tests.roundtrip.node = test.verify do
+  use test ensureEqual
+  Each.repeat 100
+  ids = gen.children 100 ()
+  match Node.make ids with
+    Left e  -> test.raiseFailure e ()
+    Right n ->
+      ensureEqual (Node.decode (Encoded.root (Node.encode n))) (Right n)
+      ensureEqual (roundtripVia Node.write Node.read n) (Right n)
+
+test> suswa.mem.tests.roundtrip.retraction = 
+  test.verify do
+    use test ensureEqual
+    Each.repeat 100
+    r = gen.retraction()
+    ensureEqual
+      (mem.codec.run do Retraction.parse (Retraction.toText r)) (Right r)
+    ensureEqual (Retraction.fromBlob (Retraction.toBlob r)) (Right r)
+
+test> suswa.mem.tests.roundtrip.spine = 
+  test.verify do
+    Each.repeat 100
+    s = gen.spine()
+    e = Spine.encode s
+    mem =
+      List.foldLeft
+        (m o -> Tuple.at2 (Mem.put o m)) Mem.empty (Encoded.parts e)
+    test.ensureEqual
+      (Spine.decode (id -> Mem.get id mem) (Encoded.root e)) (Right s)
+
+test> suswa.mem.tests.roundtrip.summary = test.verify do
+  use test ensureEqual
+  Each.repeat 100
+  s = gen.summary()
+  ensureEqual (mem.codec.run do Summary.parse (Summary.toText s)) (Right s)
+  ensureEqual (Summary.fromBlob (Summary.toBlob s)) (Right s)
+
+test> suswa.mem.tests.roundtrip.view = 
+  test.verify do
+    use test ensureEqual
+    Each.repeat 100
+    v = gen.view()
+    ensureEqual
+      (mem.codec.run do ViewManifest.parse (ViewManifest.toText v)) (Right v)
+    ensureEqual (ViewManifest.fromBlob (ViewManifest.toBlob v)) (Right v)
+
+{{
+Write with `write`, read back with `read`, in the pure in-memory store.
+}}
+suswa.mem.tests.roundtripVia :
+  (a ->{MemStore} ObjectId)
+  -> (ObjectId ->{MemStore} Either Text a)
+  -> a
+  -> Either Text a
+suswa.mem.tests.roundtripVia write read a = runPure! do read (write a)
+
+{{
+A fixed person for tests.
+}}
+suswa.mem.tests.who : Person
+suswa.mem.tests.who = Person "Test" "test@example.com" +1700000000 +0
+
+{{
+Inverse of {ToolRef.toText}; fails on anything else.
+}}
+suswa.mem.ToolRef.parse : Text ->{Throw Text} ToolRef
+suswa.mem.ToolRef.parse t = match Text.split ?\s t with
+  ["call", id, name] -> ToolCall (unescape id) (unescape name)
+  ["result", id]     -> ToolRef.ToolResult (unescape id)
+  _                  -> codec.fail ("bad tool field: " Text.++ t)
+
+{{
+The value of a `tool:` line: `call <id> <name>` or `result <id>`, with escaped
+fields.
+}}
+suswa.mem.ToolRef.toText : ToolRef -> Text
+suswa.mem.ToolRef.toText = cases
+  ToolCall id name ->
+    "call " Text.++ codec.escape id Text.++ " " Text.++ codec.escape name
+  ToolRef.ToolResult id -> "result " Text.++ codec.escape id
+
+{{
+A manifest that shows nothing.
+}}
+suswa.mem.ViewManifest.empty : ViewManifest
+suswa.mem.ViewManifest.empty = ViewManifest [] None []
+
+{{
+Decode a view blob object.
+}}
+suswa.mem.ViewManifest.fromBlob : Object -> Either Text ViewManifest
+suswa.mem.ViewManifest.fromBlob o = 
+  mem.codec.run do ViewManifest.parse (textOfBytes (bytesOf o))
+
+{{
+Sort `summaryCommits` by compactor ID and drop repeats: the form
+{ViewManifest.toText} writes.
+}}
+suswa.mem.ViewManifest.normalize : ViewManifest -> ViewManifest
+suswa.mem.ViewManifest.normalize v =
+  ViewManifest.summaryCommits.modify
+    (normalizeBy cases (c, _) -> CompactorId.toHex c) v
+
+{{
+Decode the text of a view blob.
+}}
+suswa.mem.ViewManifest.parse : Text ->{Throw Text} ViewManifest
+suswa.mem.ViewManifest.parse t =
+  use List map
+  use Text ++ split
+  use codec fail idOf
+  (header, body) = headerAndBody t
+  match header with
+    ("view", "v1") +: rest ->
+      isSum = cases (k, _) -> k === "summaries"
+      sums = List.takeWhile isSum rest
+      rest2 = List.dropWhile isSum rest
+      sum = cases
+        (_, v) ->
+          match split ?\s v with
+            [c, id] -> (CompactorId (idOf c), idOf id)
+            _       -> fail "bad summaries line"
+      retr = match rest2 with
+        []                    -> None
+        [("retractions", id)] -> Some (idOf id)
+        _                     -> fail "view: unexpected header line"
+      entry line = match split ?\s line with
+        [n, "raw"]        -> ViewEntry (idOf n) Rendering.Raw
+        [n, "line"]       -> ViewEntry (idOf n) Line
+        [n, "tombstone"]  -> ViewEntry (idOf n) Tombstone
+        [n, "stub"]       -> ViewEntry (idOf n) Stub
+        [n, "summary", s] -> ViewEntry (idOf n) (Summarised (idOf s))
+        _                 -> fail ("bad view entry: " ++ line)
+      summaries = map sum sums
+      requireAscending
+        "view: summaries lines" (cases (c, _) -> CompactorId.toHex c) summaries
+      ViewManifest summaries retr (map entry (codec.lines body))
+    _ -> fail "view: expected `view: v1` first"
+
+{{
+The living present of a stored view (see
+{{ docLink (docEmbedTermLink do splitAge) }}).
+}}
+suswa.mem.ViewManifest.sasa : ViewManifest -> [ViewEntry]
+suswa.mem.ViewManifest.sasa m =
+  Tuple.at2 (splitAge ViewEntry.rendering (ViewManifest.entries m))
+
+{{
+The view blob object.
+}}
+suswa.mem.ViewManifest.toBlob : ViewManifest -> Object
+suswa.mem.ViewManifest.toBlob v = codec.blob (ViewManifest.toText v)
+
+{{
+The text of a view blob. Entry lines are `<hex> raw`, `<hex> line`,
+`<hex> tombstone`, `<hex> stub` or `<hex> summary <blob hex>`.
+}}
+suswa.mem.ViewManifest.toText : ViewManifest -> Text
+suswa.mem.ViewManifest.toText v0 =
+  use List map
+  use codec line
+  v = ViewManifest.normalize v0
+  sums =
+    map
+      (cases
+        (c, id) ->
+          line
+            "summaries"
+            (CompactorId.toHex c Text.++ " " Text.++ ObjectId.toHex id))
+      (ViewManifest.summaryCommits v)
+  retr = match ViewManifest.retractionsCommit v with
+    Some id -> line "retractions" (ObjectId.toHex id)
+    None    -> ""
+  entry e =
+    use ObjectId toHex
+    use Text ++
+    hex = toHex (ViewEntry.node e)
+    match ViewEntry.rendering e with
+      Rendering.Raw -> hex ++ " raw\n"
+      Line          -> hex ++ " line\n"
+      Tombstone     -> hex ++ " tombstone\n"
+      Stub          -> hex ++ " stub\n"
+      Summarised s  -> hex ++ " summary " ++ toHex s ++ "\n"
+  Text.join
+    ""
+    ([line "view" "v1"]
+      List.++ sums
+      List.++ [retr, "\n"]
+      List.++ map entry (ViewManifest.entries v))
+
+{{
+The deep past of a stored view (see
+{{ docLink (docEmbedTermLink do splitAge) }}).
+}}
+suswa.mem.ViewManifest.zamani : ViewManifest -> [ViewEntry]
+suswa.mem.ViewManifest.zamani m =
+  Tuple.at1 (splitAge ViewEntry.rendering (ViewManifest.entries m))
+
+---- Anything below this line is ignored by Unison.
+

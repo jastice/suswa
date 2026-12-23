@@ -1,5 +1,8 @@
 # suswa host (option A)
 
+This deploys the hosted harness, an earlier shape of suswa. To run suswa on your
+own machine, which is how it runs now, see the [main README](../README.md).
+
 The project was called agentmem when this host was set up. The host's users,
 paths, service and `deploy/agentmem` branch keep that name, as do the Worker,
 its bucket and its queue. The settings are now `SUSWA_*`: before the next

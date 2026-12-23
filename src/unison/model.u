@@ -1,0 +1,2434 @@
+{{
+Settings for the Anthropic Messages API handler: `apiKey` (sent as the
+`x-api-key` header and never put in an error message), the `model` ID, the
+`baseUrl` (no trailing slash), `maxAttempts`, the number of tries in all for a
+call, retries included, `callTimeout`, how long one try may take, and `effort`,
+how much the model should think (`output_config.effort`; `None` leaves it to
+the server).
+}}
+type suswa.model.anthropic.Config
+  = { apiKey : Text,
+      model : Text,
+      baseUrl : Text,
+      maxAttempts : Nat,
+      callTimeout : Duration,
+      effort : Optional Text }
+
+{{
+A streamed Messages API reply, as far as it has been read.
+
+* `head`: the `message` object of `message_start`, with the stop reason and the
+  token counts that `message_delta` adds.
+* `blocks`: the finished content blocks.
+* `open`: the block being written, and the text of its tool input so far.
+* `ended`: whether `message_stop` or an `error` event has come.
+* `problem`: the `error` event.
+}}
+type suswa.model.anthropic.internal.Partial
+  = { head : Json,
+      blocks : [Json],
+      open : Optional (Json, Text),
+      ended : Boolean,
+      problem : Optional Json }
+
+{{
+One piece of a message.
+
+* `TextBlock text`: plain text.
+* `CachedText text`: plain text followed by a prompt-cache breakpoint: the
+  provider may cache the conversation up to the end of this block, so a later
+  request that repeats everything up to here reads it from the cache. Only
+  requests carry it (responses never do), and a provider without prompt caching
+  treats it as a {TextBlock}.
+* `ImageBlock kind data`: a picture for the model to look at, as its media type
+  (`image/png` or `image/jpeg`) and base64 text. Only in a {model.Role.User}
+  message.
+* `ToolUse id name input`: the model asks to run tool `name` with JSON `input`.
+  `id` is the provider's call ID, echoed back in the matching
+  {Block.ToolResult}.
+* `ToolResult id text isError`: the harness's answer to the {ToolUse} with that
+  `id`. It goes in a {model.Role.User} message.
+* `Opaque json`: a raw provider block (such as a `thinking` block with its
+  signature) that the harness passes through untouched: the handler decodes it
+  from a response and writes the same JSON back on the next request, and the
+  loop appends it to the history without looking inside. It is neither text nor
+  a tool call, so a response made only of opaque blocks counts as empty.
+}}
+type suswa.model.Block
+  = ImageBlock Text Text
+  | Opaque Json
+  | TextBlock Text
+  | CachedText Text
+  | ToolResult Text Text Boolean
+  | ToolUse Text Text Json
+
+{{
+A piece of a model's answer, reported while the model is still writing: text of
+the answer, or text of the reasoning before it.
+}}
+type suswa.model.Delta
+  = TextDelta Text
+  | ReasoningDelta Text
+
+{{
+A message in a conversation with the model: its role and its blocks, in order.
+}}
+type suswa.model.Message
+  = { role : model.Role, content : [Block] }
+
+{{
+Calling a chat model. Each provider is a handler (the Anthropic Messages API
+first, see `docs/CONTRACT-4A.md`). `complete` raises through the handler's
+`Exception` when the call fails after the handler's retries.
+}}
+ability suswa.model.Model where
+  complete : model.Request ->{Model} Response
+
+{{
+How to reach an OpenAI-style chat completions server, such as Meta's
+`muse-inference`. `server` holds the address, model, key, retries, timeout and
+effort, as for the Anthropic handler. `sampling` are extra number fields of
+each request, such as `temperature`. A server that gets none uses its own
+defaults, which for `muse-inference` means greedy decoding.
+}}
+type suswa.model.openai.Config
+  = { server : anthropic.Config, sampling : [(Text, Json)] }
+
+{{
+A streamed chat completion, as far as it has been read: the text, the
+reasoning, the tool calls (as the API writes them), why it stopped, the last
+event's model and token counts, whether `[DONE]` has come, and an `error`
+event.
+}}
+type suswa.model.openai.internal.Partial
+  = { content : Text,
+      reasoning : Text,
+      calls : [Json],
+      finish : Optional Json,
+      model : Json,
+      usage : Json,
+      ended : Boolean,
+      problem : Optional Json }
+
+{{
+One model call, independent of the provider. `system` is the system prompt,
+`messages` the conversation so far (it starts with a {model.Role.User} message
+and alternates), `tools` the tools the model may call, and `maxTokens` caps the
+output. The handler picks the model ID and decides where cache breakpoints go.
+}}
+type suswa.model.Request
+  = { system : Text,
+      messages : [model.Message],
+      tools : [ToolSpec],
+      maxTokens : Nat }
+
+{{
+The model's answer: its blocks (text and tool calls, in order), why it stopped,
+the token counts, and the model ID that answered.
+}}
+type suswa.model.Response
+  = { content : [Block], stop : StopReason, usage : Usage, model : Text }
+
+{{
+Who wrote a {type model.Message}: the harness ({model.Role.User}, which also
+carries tool results) or the model ({model.Role.Assistant}).
+}}
+type suswa.model.Role
+  = User
+  | Assistant
+
+{{
+How to put a streamed reply together. `start` is the state before the first
+event; `step` takes in one event and may report a piece of text; `finish` gives
+the body the server would have sent without streaming, once the last event has
+come.
+}}
+type suswa.model.sse.Reader s
+  = { start : s,
+      step : Json -> s -> (s, Optional Delta),
+      finish : s -> Optional Json }
+
+{{
+Why the model stopped: it finished ({StopReason.EndTurn}), it wants tools run
+({StopReason.StopToolUse}), it hit `maxTokens` ({StopReason.MaxTokens}), or
+anything else the provider reports ({StopReason.StopOther}, with its name).
+}}
+type suswa.model.StopReason
+  = EndTurn
+  | StopToolUse
+  | MaxTokens
+  | StopOther Text
+
+{{
+A tool the model may call: its name, a description for the model, and a JSON
+Schema for its input (an object schema).
+}}
+type suswa.model.ToolSpec
+  = { name : Text, description : Text, inputSchema : Json }
+
+{{
+Token counts for one call. `cacheRead` and `cacheWrite` are the input tokens
+read from or written to the provider's prompt cache. They are 0 where the
+provider doesn't report them.
+}}
+type suswa.model.Usage
+  = { input : Nat, output : Nat, cacheRead : Nat, cacheWrite : Nat }
+
+suswa.harness.loop.tests.emptyText : Block -> Boolean
+suswa.harness.loop.tests.emptyText = cases
+  TextBlock t  -> Text.isEmpty (trim t)
+  CachedText t -> Text.isEmpty (trim t)
+  _            -> false
+
+suswa.harness.loop.tests.isResult : Block -> Boolean
+suswa.harness.loop.tests.isResult = cases
+  Block.ToolResult _ _ _ -> true
+  _                      -> false
+
+{{
+The default settings for an API key: model `claude-sonnet-5-5`, base URL
+`https://api.anthropic.com` and 4 attempts.
+}}
+suswa.model.anthropic.Config.default : Text -> anthropic.Config
+suswa.model.anthropic.Config.default key =
+  anthropic.Config.Config
+    key
+    "claude-sonnet-5-5"
+    "https://api.anthropic.com"
+    4
+    (Duration.seconds +300)
+    None
+
+{{
+Decodes the JSON body of a successful Messages API reply. `text` and `tool_use`
+blocks are kept in order and other block types such as `thinking` are skipped.
+`stop_reason` maps to {type StopReason}, and `usage` gives the input and output
+tokens plus `cache_read_input_tokens` and `cache_creation_input_tokens` (0 when
+absent). An error body (type "error") or a body without a content array is a
+`Left` with a message.
+}}
+suswa.model.anthropic.decodeResponse : Json -> Either Text Response
+suswa.model.anthropic.decodeResponse j = 
+  toEither do anthropic.internal.decodeThrow j
+
+{{
+The JSON body of a `POST /v1/messages` call for a request. The `system` prompt
+becomes one text block (left out when the prompt is empty), `tools` is left out
+when there are none, and the model ID comes from the config.
+
+Cache breakpoints: the system block and every {CachedText} block carry an
+hour-long one ({cacheControlLong}), and the last block of the last message a
+5-minute one, so each round of a turn reuses the rounds before it. When that
+makes more than {{ docLink (docEmbedTermLink do maxBreakpoints) }}, the
+earliest are dropped ({capBreakpoints}).
+}}
+suswa.model.anthropic.encodeRequest : anthropic.Config -> model.Request -> Json
+suswa.model.anthropic.encodeRequest cfg req =
+  use Json Text
+  use List ++
+  sys = Request.system req
+  msgs = anthropic.internal.normalize (Request.messages req)
+  (sysCached, msgs2) = capBreakpoints (Boolean.not (Text.isEmpty sys)) msgs
+  sysFields = [("type", Text "text"), ("text", Text sys)]
+  sysBlock =
+    if sysCached then
+      Object (sysFields ++ [("cache_control", cacheControlLong)])
+    else Object sysFields
+  systemField = if Text.isEmpty sys then [] else [("system", Array [sysBlock])]
+  tools = Request.tools req
+  toolsField =
+    if List.isEmpty tools then []
+    else [("tools", Array (List.map anthropic.internal.encodeTool tools))]
+  effortField = match Config.effort cfg with
+    Some e -> [("output_config", Object [("effort", Text e)])]
+    None   -> []
+  Object
+    ([ ("model", Text (Config.model cfg))
+    , ("max_tokens", Json.nat (Request.maxTokens req))
+    ]
+      ++ effortField
+      ++ systemField
+      ++ toolsField
+      ++ [("messages", Array (encodeMessages msgs2))])
+
+{{
+The natural number in a JSON number, `None` for anything else. Internal to the
+handler.
+}}
+suswa.model.anthropic.internal.asNat : Json -> Optional Nat
+suswa.model.anthropic.internal.asNat = cases
+  Number t -> Nat.fromText t
+  _        -> None
+
+{{
+The text of a JSON string, `None` for any other JSON. Internal to the handler.
+}}
+suswa.model.anthropic.internal.asText : Json -> Optional Text
+suswa.model.anthropic.internal.asText = cases
+  Json.Text t -> Some t
+  _           -> None
+
+{{
+Makes the call with `send`, trying again after a retryable failure until
+`maxAttempts` tries have been made. `n` is the number of this try, counting
+from 1. A spent spend limit is not retried. Internal to the handler.
+}}
+suswa.model.anthropic.internal.attempt :
+  (Duration
+   -> HttpRequest
+   ->{IO, Exception} Either Text (Nat, Optional Nat, Bytes))
+  -> anthropic.Config
+  -> HttpRequest
+  -> Nat
+  ->{IO, Exception} Response
+suswa.model.anthropic.internal.attempt send cfg req n =
+  use Nat + < ==
+  use Text ++
+  use suswa.model.anthropic.internal attempt
+  again = n < maxAttempts cfg
+  match send (callTimeout cfg) req with
+    Left msg ->
+      if again then
+        sleepMicroseconds (backoffMicros n None)
+        attempt send cfg req (n + 1)
+      else
+        raiseGeneric
+          (redact
+            cfg
+            ("anthropic: request failed after "
+              ++ Nat.toText n
+              ++ " attempts: "
+              ++ msg))
+          ()
+    Right (status, ra, body) ->
+      if status == 200 then parseBody cfg body
+      else
+        if retryable status && again
+          && Boolean.not (spendCapped status body) then
+          sleepMicroseconds (backoffMicros n ra)
+          attempt send cfg req (n + 1)
+        else raiseGeneric (errorMessage cfg status body) ()
+
+{{
+How long to wait, in microseconds, after failed attempt number `attempt`
+(counting from 1). With a `retry-after` value in seconds it waits that long,
+otherwise it backs off exponentially from 1 s (1 s, 2 s, 4 s and so on). Either
+way the wait is at most 60 s.
+}}
+suswa.model.anthropic.internal.backoffMicros : Nat -> Optional Nat -> Nat
+suswa.model.anthropic.internal.backoffMicros attempt retryAfter =
+  use Nat * - min
+  cap = 60000000
+  match retryAfter with
+    Some secs -> min cap (secs * 1000000)
+    None      ->
+      steps = min 10 (attempt - 1)
+      min cap (Nat.shiftLeft 1000000 steps)
+
+{{
+The `cache_control` value for an ephemeral cache breakpoint. Internal to the
+handler.
+}}
+suswa.model.anthropic.internal.cacheControl : Json
+suswa.model.anthropic.internal.cacheControl =
+  Object [("type", Json.Text "ephemeral")]
+
+{{
+The `cache_control` value for a breakpoint that lives an hour: on the system
+prompt and on {CachedText} blocks, whose prefix the next turn of a chat should
+find even when it comes many minutes later. Entries with the longer lifetime
+must come before shorter ones, and the only 5-minute breakpoint
+({cacheControl}) is the last message's, after all of them. Internal to the
+handler.
+}}
+suswa.model.anthropic.internal.cacheControlLong : Json
+suswa.model.anthropic.internal.cacheControlLong =
+  use Json Text
+  Object [("type", Text "ephemeral"), ("ttl", Text "1h")]
+
+{{
+One model call against the Messages API: encodes the request, POSTs it with
+retries and decodes the reply. Internal to the handler.
+}}
+suswa.model.anthropic.internal.call :
+  anthropic.Config -> model.Request ->{IO, Exception} Response
+suswa.model.anthropic.internal.call cfg req =
+  body = Text.toUtf8 (Json.toText (anthropic.encodeRequest cfg req))
+  anthropic.internal.attempt
+    internal.transport cfg (anthropic.internal.mkRequest cfg body) 1
+
+{{
+Keeps a request within the Messages API's limit of {{
+docLink (docEmbedTermLink do maxBreakpoints) }} cache breakpoints. The
+breakpoints, in prompt order, are the system prompt's (when `system` is true),
+one per {CachedText} block, and the last message's (on its last block that is
+not opaque, unless that block is a {CachedText} already). When there are too
+many, the earliest go: the system prompt's first, then the earliest
+{CachedText} blocks, which become {TextBlock}s. A later breakpoint caches a
+longer prefix, so the latest are the ones worth keeping. Returns whether the
+system prompt keeps its breakpoint, and the messages. Internal to the handler.
+}}
+suswa.model.anthropic.internal.capBreakpoints :
+  Boolean -> [model.Message] -> (Boolean, [model.Message])
+suswa.model.anthropic.internal.capBreakpoints system msgs =
+  use Boolean not
+  use List :+ filter foldLeft last
+  use Message content
+  use Nat + - >
+  use model Message
+  isCached = cases
+    CachedText _ -> true
+    _            -> false
+  isOpaque = cases
+    Opaque _ -> true
+    _        -> false
+  explicit = List.size (filter isCached (List.flatMap content msgs))
+  lastMark = match last msgs with
+    None   -> 0
+    Some m ->
+      plain = filter (b -> not (isOpaque b)) (content m)
+      match last plain with
+        Some (CachedText _) -> 0
+        Some _              -> 1
+        None                -> 0
+  sysMark = if system then 1 else 0
+  total = sysMark + explicit + lastMark
+  excess = if total > maxBreakpoints then total - maxBreakpoints else 0
+  dropSys = system && excess > 0
+  demote = if dropSys then excess - 1 else excess
+  stepBlock : (Nat, [Block]) -> Block -> (Nat, [Block])
+  stepBlock acc b =
+    (n, out) = acc
+    match b with
+      CachedText t | n > 0 -> (n - 1, out :+ TextBlock t)
+      _            -> (n, out :+ b)
+  stepMsg : (Nat, [Message]) -> Message -> (Nat, [Message])
+  stepMsg acc m =
+    (n, out) = acc
+    (n2, bs) = foldLeft stepBlock (n, []) (content m)
+    (n2, out :+ Message.content.set bs m)
+  (_, msgs2) = foldLeft stepMsg (demote, []) msgs
+  (system && not dropSys, msgs2)
+
+{{
+Decodes one response content block into zero or one blocks: `text` and
+`tool_use` are kept, `thinking` and `redacted_thinking` become an opaque block
+holding the block's raw JSON object (signature included), and any other type
+(server tool blocks and so on) is skipped. A `tool_use` block without an `id`
+or a `name` fails with a message. Internal to the handler.
+}}
+suswa.model.anthropic.internal.decodeBlock : Json ->{Throw Text} [Block]
+suswa.model.anthropic.internal.decodeBlock j =
+  match textField "type" j with
+    Some "text" -> [TextBlock (Optional.getOrElse "" (textField "text" j))]
+    Some "tool_use" ->
+      match (textField "id" j, textField "name" j) with
+        (Some id, Some name) ->
+          input =
+            Optional.getOrElse (Object []) (anthropic.internal.field "input" j)
+          [ToolUse id name input]
+        _ -> throw "anthropic response: a tool_use block lacks its id or name"
+    Some "thinking" -> [Opaque j]
+    Some "redacted_thinking" -> [Opaque j]
+    _ -> []
+
+{{
+Maps a `stop_reason` name to a {type StopReason}: `end_turn`, `tool_use` and
+`max_tokens` are the named cases, and anything else (`stop_sequence`,
+`refusal`, `pause_turn`, a missing reason) is `StopOther` with the name.
+Internal to the handler.
+}}
+suswa.model.anthropic.internal.decodeStop : Optional Text -> StopReason
+suswa.model.anthropic.internal.decodeStop = cases
+  Some "end_turn"   -> EndTurn
+  Some "tool_use"   -> StopToolUse
+  Some "max_tokens" -> MaxTokens
+  Some other        -> StopOther other
+  None              -> StopOther ""
+
+{{
+Decoding in the `Throw Text` ability. Internal to the handler: use
+{anthropic.decodeResponse}.
+}}
+suswa.model.anthropic.internal.decodeThrow : Json ->{Throw Text} Response
+suswa.model.anthropic.internal.decodeThrow j =
+  use Optional getOrElse
+  use anthropic.internal field
+  if textField "type" j === Some "error" then throw (errorBodyText j)
+  else
+    items = match field "content" j with
+      Some (Array bs) -> bs
+      _               -> throw "anthropic response: no content array"
+    blocks = List.flatMap decodeBlock items
+    u = getOrElse (Object []) (field "usage" j)
+    usage =
+      Usage
+        (natField "input_tokens" u)
+        (natField "output_tokens" u)
+        (natField "cache_read_input_tokens" u)
+        (natField "cache_creation_input_tokens" u)
+    Response
+      blocks
+      (anthropic.internal.decodeStop (textField "stop_reason" j))
+      usage
+      (getOrElse "" (textField "model" j))
+
+{{
+Encodes one block as a Messages API content block: `text`, `image`, `tool_use`
+or `tool_result` (with `is_error` only when the result is an error), and an
+opaque block as its JSON, verbatim. `cache` adds a 5-minute cache breakpoint to
+it, except on an opaque block, which must not carry one. A {CachedText} block
+is a `text` block that always carries an hour-long breakpoint
+({cacheControlLong}). Internal to the handler.
+}}
+suswa.model.anthropic.internal.encodeBlock : Boolean -> Block -> Json
+suswa.model.anthropic.internal.encodeBlock cache = cases
+  Opaque j -> j
+  TextBlock t ->
+    withCache cache [("type", Json.Text "text"), ("text", Json.Text t)]
+  CachedText t ->
+    Object
+      [ ("type", Json.Text "text")
+      , ("text", Json.Text t)
+      , ("cache_control", cacheControlLong)
+      ]
+  ImageBlock kind data ->
+    use Json Text
+    source =
+      Object
+        [ ("type", Text "base64")
+        , ("media_type", Text kind)
+        , ("data", Text data)
+        ]
+    withCache cache [("type", Text "image"), ("source", source)]
+  ToolUse id name input ->
+    withCache
+      cache
+      [ ("type", Json.Text "tool_use")
+      , ("id", Json.Text id)
+      , ("name", Json.Text name)
+      , ("input", input)
+      ]
+  Block.ToolResult id t isErr ->
+    use Json Text
+    use List ++
+    errField = if isErr then [("is_error", Boolean true)] else []
+    withCache
+      cache
+      ([ ("type", Text "tool_result")
+      , ("tool_use_id", Text id)
+      , ("content", Text t)
+      ]
+        ++ errField)
+
+{{
+Encodes one message as role and content. `cacheLast` puts a cache breakpoint on
+its last block that is not opaque (none when all are). Internal to the handler.
+}}
+suswa.model.anthropic.internal.encodeMessage : Boolean -> model.Message -> Json
+suswa.model.anthropic.internal.encodeMessage cacheLast m =
+  use List indexed
+  blocks = Message.content m
+  step : Optional Nat -> (Block, Nat) -> Optional Nat
+  step acc = cases
+    (Opaque _, _) -> acc
+    (_, i)        -> Some i
+  lastPlain = List.foldLeft step None (indexed blocks)
+  one : (Block, Nat) -> Json
+  one = cases (b, i) -> encodeBlock (cacheLast && lastPlain === Some i) b
+  Object
+    [ ("role", Json.Text (roleText (Message.role m)))
+    , ("content", Array (List.map one (indexed blocks)))
+    ]
+
+{{
+Encodes the messages of a request, after
+{{ docLink (docEmbedTermLink do anthropic.internal.normalize) }}. Only the last
+message gets a cache breakpoint (on its last block), so each round of a turn
+reuses the rounds before it. Internal to the handler.
+}}
+suswa.model.anthropic.internal.encodeMessages : [model.Message] -> [Json]
+suswa.model.anthropic.internal.encodeMessages msgs0 =
+  use Nat + ==
+  msgs = anthropic.internal.normalize msgs0
+  n = List.size msgs
+  one : (model.Message, Nat) -> Json
+  one = cases (m, i) -> anthropic.internal.encodeMessage (i + 1 == n) m
+  List.map one (List.indexed msgs)
+
+{{
+Encodes a tool as `{name, description, input_schema}`. Internal to the handler.
+}}
+suswa.model.anthropic.internal.encodeTool : ToolSpec -> Json
+suswa.model.anthropic.internal.encodeTool t =
+  use Json Text
+  Object
+    [ ("name", Text (ToolSpec.name t))
+    , ("description", Text (ToolSpec.description t))
+    , ("input_schema", ToolSpec.inputSchema t)
+    ]
+
+{{
+The message of an API error body (an object with a nested error object holding
+a type and a message), as the text "anthropic error", the type, a colon and the
+message. Internal to the handler.
+}}
+suswa.model.anthropic.internal.errorBodyText : Json -> Text
+suswa.model.anthropic.internal.errorBodyText j =
+  use Optional getOrElse
+  use Text ++
+  err = getOrElse (Object []) (anthropic.internal.field "error" j)
+  kind = getOrElse "unknown" (textField "type" err)
+  msg = getOrElse "(no message)" (textField "message" err)
+  "anthropic error " ++ kind ++ ": " ++ msg
+
+{{
+The message for a final non-200 reply: `anthropic: HTTP <status>: <body>`, with
+the body cut to 1000 characters. The key is never part of it.
+}}
+suswa.model.anthropic.internal.errorMessage :
+  anthropic.Config -> Nat -> Bytes -> Text
+suswa.model.anthropic.internal.errorMessage cfg status body =
+  use Nat > toText
+  use Text ++
+  txt = match fromUtf8.impl body with
+    Right t -> t
+    Left _  -> "<" ++ toText (Bytes.size body) ++ " bytes, not text>"
+  clean = redact cfg txt
+  shown =
+    if Text.size clean > 1000 then Text.take 1000 clean ++ "..." else clean
+  "anthropic: HTTP " ++ toText status ++ ": " ++ shown
+
+{{
+The value of field `k` of a JSON object, `None` when `j` isn't an object or has
+no such field. Internal to the handler.
+}}
+suswa.model.anthropic.internal.field : Text -> Json -> Optional Json
+suswa.model.anthropic.internal.field k = cases
+  Object fs ->
+    findMap (cases (k2, v) -> if k Text.== k2 then Some v else None) fs
+  _ -> None
+
+suswa.model.anthropic.internal.isBlankText.doc : Doc
+suswa.model.anthropic.internal.isBlankText.doc =
+  {{
+  Whether a block is a text block ({TextBlock} or {CachedText}) with nothing
+  but whitespace in it. The API rejects those. An opaque block is never blank.
+  Internal to the handler.
+  }}
+
+suswa.model.anthropic.internal.isToolResult.doc : Doc
+suswa.model.anthropic.internal.isToolResult.doc =
+  {{ Whether a block is a tool result. Internal to the handler. }}
+
+{{
+The most cache breakpoints the Messages API accepts in one request. Internal to
+the handler.
+}}
+suswa.model.anthropic.internal.maxBreakpoints : Nat
+suswa.model.anthropic.internal.maxBreakpoints = 4
+
+{{
+The POST request for a Messages API call: the URL, the three required headers
+(`x-api-key`, `anthropic-version: 2026-10-21`,
+`content-type: application/json`) and `identity` encoding. The handler sends
+none of the parameters that version removed (`temperature`, `top_p`, `top_k`).
+}}
+suswa.model.anthropic.internal.mkRequest :
+  anthropic.Config -> Bytes ->{Exception} HttpRequest
+suswa.model.anthropic.internal.mkRequest cfg body =
+  use Text ++
+  uri = URI.parse (anthropic.Config.baseUrl cfg ++ "/v1/messages")
+  HttpRequest.post uri (Body body)
+    |> setHeader "x-api-key" [apiKey cfg]
+    |> setHeader "anthropic-version" ["2026-10-21"]
+    |> setHeader "content-type" ["application/json"]
+    |> setHeader "Accept-Encoding" ["identity"]
+
+{{
+Handler step for `run`.
+}}
+suswa.model.anthropic.internal.modelHandler :
+  anthropic.Config -> abilities.Request {g, Model} a ->{g, IO, Exception} a
+suswa.model.anthropic.internal.modelHandler cfg = cases
+  { a }                            -> a
+  { Model.complete req -> resume } ->
+    r = anthropic.internal.call cfg req
+    handle resume r with suswa.model.anthropic.internal.modelHandler cfg
+
+{{
+A natural-number field of an object, 0 when it is missing, null or not a number
+(the usage fields are optional). Internal to the handler.
+}}
+suswa.model.anthropic.internal.natField : Text -> Json -> Nat
+suswa.model.anthropic.internal.natField k j =
+  Optional.getOrElse 0 (Optional.flatMap asNat (anthropic.internal.field k j))
+
+{{
+Makes a conversation acceptable to the Messages API: blank text blocks are
+dropped (a reply whose only content was a skipped `thinking` block comes back
+empty), a message left with no blocks is dropped, consecutive messages with the
+same role are merged into one, and in a user message the tool results come
+first. Internal to the handler.
+}}
+suswa.model.anthropic.internal.normalize : [model.Message] -> [model.Message]
+suswa.model.anthropic.internal.normalize msgs =
+  use List ++ +:
+  use Message content role
+  use Message.content set
+  use model Message
+  keep : Message -> Optional Message
+  keep m =
+    blocks = List.filter (b -> Boolean.not (isBlankText b)) (content m)
+    if List.isEmpty blocks then None else Some (set blocks m)
+  step : [Message] -> Message -> [Message]
+  step acc m =
+    match acc with
+      prev +: rest| role prev === role m  ->
+        set (content prev ++ content m) prev +: rest
+      _ -> m +: acc
+  tidy : Message -> Message
+  tidy m = match role m with
+    model.Role.User      ->
+      (results, others) = List.partition isToolResult (content m)
+      set (results ++ others) m
+    model.Role.Assistant -> m
+  List.map
+    tidy (List.reverse (List.foldLeft step [] (List.filterMap keep msgs)))
+
+{{
+Parses the body of a 200 reply with `decodeResponse`. A body that doesn't
+decode raises with the reason.
+}}
+suswa.model.anthropic.internal.parseBody :
+  anthropic.Config -> Bytes ->{Exception} Response
+suswa.model.anthropic.internal.parseBody cfg body =
+  use Text ++
+  json = Json.fromText (fromUtf8 body)
+  match anthropic.decodeResponse json with
+    Left e  -> raiseGeneric (redact cfg ("anthropic: bad response: " ++ e)) ()
+    Right r -> r
+
+{{
+Finish the block being written. Tool input that isn't JSON (the output limit
+can cut it off) becomes an empty object, so that the call fails for its missing
+argument and not the whole reply.
+}}
+suswa.model.anthropic.internal.Partial.closeBlock :
+  anthropic.internal.Partial -> anthropic.internal.Partial
+suswa.model.anthropic.internal.Partial.closeBlock p = match Partial.open p with
+  None            -> p
+  Some (b, input) ->
+    use List :+
+    done =
+      if Text.isEmpty input then b
+      else
+        parsed = match catch do Json.fromText input with
+          Right j -> j
+          Left _  -> Json.object []
+        setField "input" parsed b
+    Partial.open.set None (Partial.blocks.modify (bs -> bs :+ done) p)
+
+suswa.model.anthropic.internal.Partial.empty : anthropic.internal.Partial
+suswa.model.anthropic.internal.Partial.empty =
+  anthropic.internal.Partial.Partial (Json.object []) [] None false None
+
+{{
+Take in one event of the stream. Returns the piece of text it brought, if any.
+Unknown events and deltas are skipped, as the API's documentation asks.
+}}
+suswa.model.anthropic.internal.Partial.step :
+  Json
+  -> anthropic.internal.Partial
+  -> (anthropic.internal.Partial, Optional Delta)
+suswa.model.anthropic.internal.Partial.step j p =
+  use Json object
+  use Optional getOrElse
+  use Partial head.set open open.set
+  use Text ++
+  use anthropic.internal field
+  use anthropic.internal.Partial ended.set
+  sub k = getOrElse (object []) (field k j)
+  match textField "type" j with
+    Some "message_start" -> (head.set (sub "message") p, None)
+    Some "content_block_start" ->
+      (open.set (Some (sub "content_block", "")) (closeBlock p), None)
+    Some "content_block_delta" ->
+      use Partial.open set
+      d = sub "delta"
+      get k = getOrElse "" (textField k d)
+      grow k = match open p with
+        Some (b, i) -> set (Some (extendField k (get k) b, i)) p
+        None        -> p
+      heard f t = if Text.isEmpty t then None else Some (f t)
+      match textField "type" d with
+        Some "text_delta" -> (grow "text", heard TextDelta (get "text"))
+        Some "thinking_delta" ->
+          (grow "thinking", heard ReasoningDelta (get "thinking"))
+        Some "signature_delta" -> (grow "signature", None)
+        Some "input_json_delta" ->
+          p2 = match open p with
+            Some (b, i) -> set (Some (b, i ++ get "partial_json")) p
+            None        -> p
+          (p2, None)
+        _ -> (p, None)
+    Some "content_block_stop" -> (closeBlock p, None)
+    Some "message_delta" ->
+      merge into = cases
+        Object fs ->
+          List.foldLeft
+            (acc f -> setField (Tuple.at1 f) (Tuple.at2 f) acc) into fs
+        _ -> into
+      head1 = merge (Partial.head p) (sub "delta")
+      usage = getOrElse (object []) (field "usage" head1)
+      head2 = setField "usage" (merge usage (sub "usage")) head1
+      (head.set head2 p, None)
+    Some "message_stop" -> (ended.set true p, None)
+    Some "error" ->
+      ( ended.set true (anthropic.internal.Partial.problem.set (Some j) p)
+      , None
+      )
+    _ -> (p, None)
+
+{{
+The body the API would have sent without streaming.
+}}
+suswa.model.anthropic.internal.Partial.toJson :
+  anthropic.internal.Partial -> Json
+suswa.model.anthropic.internal.Partial.toJson p =
+  match anthropic.internal.Partial.problem p with
+    Some j -> j
+    None ->
+      setField
+        "content" (Json.array (Partial.blocks (closeBlock p))) (Partial.head p)
+
+suswa.model.anthropic.internal.reader : Reader anthropic.internal.Partial
+suswa.model.anthropic.internal.reader =
+  finish p =
+    if anthropic.internal.Partial.ended p then
+      Some (anthropic.internal.Partial.toJson p)
+    else None
+  Reader
+    anthropic.internal.Partial.empty anthropic.internal.Partial.step finish
+
+{{
+Replaces the API key in a text with `[redacted]`. Used on every message the
+handler raises, as a second guard: the key is never put in a message to begin
+with. An empty key (nothing to hide) leaves the text as it is.
+}}
+suswa.model.anthropic.internal.redact : anthropic.Config -> Text -> Text
+suswa.model.anthropic.internal.redact cfg t =
+  if Text.isEmpty (apiKey cfg) then t
+  else replaceAll (apiKey cfg) "[redacted]" t
+
+{{
+Whether an HTTP status is worth retrying: 408 (request timeout), 429 (rate
+limit), 500, 502, 503, 504 (gateway timeout) and 529 (overloaded). Any other
+status is final. Internal to the handler.
+}}
+suswa.model.anthropic.internal.retryable : Nat -> Boolean
+suswa.model.anthropic.internal.retryable status =
+  use Nat ==
+  List.any ((==) status) [408, 429, 500, 502, 503, 504, 529]
+
+{{
+Reads a `retry-after` header (seconds) from a reply, `None` when absent or not
+a whole number (an HTTP date isn't parsed). Internal to the handler.
+}}
+suswa.model.anthropic.internal.retryAfter : HttpResponse -> Optional Nat
+suswa.model.anthropic.internal.retryAfter resp =
+  Optional.flatMap
+    Nat.fromText
+    (List.head (getValues "retry-after" (HttpResponse.headers resp)))
+
+{{
+The Messages API role name for a role: `user` or `assistant`. Internal to the
+handler.
+}}
+suswa.model.anthropic.internal.roleText : model.Role -> Text
+suswa.model.anthropic.internal.roleText = cases
+  model.Role.User      -> "user"
+  model.Role.Assistant -> "assistant"
+
+{{
+Whether a reply is a 429 for a spent monthly spend limit (the error code
+`enforced_spend_limit_reached`). Retrying it cannot succeed, unlike an ordinary
+rate limit. Internal to the handler.
+}}
+suswa.model.anthropic.internal.spendCapped : Nat -> Bytes -> Boolean
+suswa.model.anthropic.internal.spendCapped status body =
+  use Nat ==
+  status == 429 && (match fromUtf8.impl body with
+    Right t -> Text.contains "enforced_spend_limit_reached" t
+    Left _  -> false)
+
+{{
+A text field of an object, `None` when it is missing or not a string. Internal
+to the handler.
+}}
+suswa.model.anthropic.internal.textField : Text -> Json -> Optional Text
+suswa.model.anthropic.internal.textField k j =
+  Optional.flatMap anthropic.internal.asText (anthropic.internal.field k j)
+
+{{
+Sends the request once, giving up after `limit`. A transport failure (refused
+connection, TLS error, timeout) is a `Left` with its message, and any reply is
+a `Right` of its status, `retry-after` in seconds and body.
+}}
+suswa.model.anthropic.internal.transport :
+  Duration
+  -> HttpRequest
+  ->{IO, Exception} Either Text (Nat, Optional Nat, Bytes)
+suswa.model.anthropic.internal.transport limit req =
+  use Failure message
+  r = catch do Threads.run do timeout limit do Http.run do tryRequest req
+  match r with
+    Left f -> Left (message f)
+    Right (Left f) -> Left (message f)
+    Right (Right res) ->
+      Right
+        ( Status.code (HttpResponse.status res)
+        , retryAfter res
+        , Body.toBytes (HttpResponse.body res)
+        )
+
+{{
+Builds a JSON object from its fields, adding the ephemeral `cache_control`
+field when `cache` is true. Internal to the handler.
+}}
+suswa.model.anthropic.internal.withCache : Boolean -> [(Text, Json)] -> Json
+suswa.model.anthropic.internal.withCache cache fields =
+  use List ++
+  if cache then Object (fields ++ [("cache_control", cacheControl)])
+  else Object fields
+
+{{
+Runs a computation that uses the `Model` ability against the Anthropic Messages
+API (`POST <baseUrl>/v1/messages`, no streaming). Each `complete` is one call,
+and the conversation is first made valid for the API (blank text dropped,
+same-role messages merged):
+
+* A 200 reply is decoded with `decodeResponse`.
+* 408, 429, 500, 502, 503, 504, 529 and connection failures are retried, up to
+  `maxAttempts` tries in all, waiting the `retry-after` header when there is
+  one and otherwise 1 s, 2 s, 4 s and so on (at most 60 s). A 429 for a spent
+  spend limit is not retried. Each try has a 5 minute limit.
+* Any other status, or a retryable one that is still failing at the last try,
+  raises an `Exception` with the status and the body cut to 1000 characters.
+  The API key is never in a message.
+}}
+suswa.model.anthropic.run :
+  anthropic.Config -> '{g, Model} a ->{g, IO, Exception} a
+suswa.model.anthropic.run cfg thunk = handle thunk() with modelHandler cfg
+
+{{
+One model call that reports the answer while the model writes it: `hear` gets
+each piece of reasoning and text in order, and the {type Response} is the whole
+answer, the same as without streaming. Retries are those of
+{{ docLink (docEmbedTermLink do anthropic.run) }}, but only until the reply has
+begun ({sse.transport}).
+}}
+suswa.model.anthropic.stream :
+  anthropic.Config
+  -> (Delta ->{IO, Exception} ())
+  -> model.Request
+  ->{IO, Exception} Response
+suswa.model.anthropic.stream cfg hear req =
+  j = setField "stream" (Json.boolean true) (anthropic.encodeRequest cfg req)
+  anthropic.internal.attempt
+    (sse.transport anthropic.internal.reader hear)
+    cfg
+    (anthropic.internal.mkRequest cfg (Text.toUtf8 (Json.toText j)))
+    1
+
+{{
+Retryable statuses and the backoff: 1 s, 2 s, 4 s from the attempt number,
+`retry-after` taken in seconds when present, and both capped at 60 s. A spent
+spend limit is a 429 that is not retried.
+}}
+test> suswa.model.anthropic.tests.backoff = 
+  test.verify do
+    use List map replicate
+    use Text toUtf8
+    use test ensureEqual
+    ensureEqual
+      (map retryable [408, 429, 500, 502, 503, 504, 529]) (replicate 7 do true)
+    ensureEqual
+      (map retryable [200, 400, 401, 403, 404, 413, 501])
+      (replicate 7 do false)
+    ensureEqual (backoffMicros 1 None) 1000000
+    ensureEqual (backoffMicros 2 None) 2000000
+    ensureEqual (backoffMicros 3 None) 4000000
+    ensureEqual (backoffMicros 4 None) 8000000
+    ensureEqual (backoffMicros 50 None) 60000000
+    ensureEqual (backoffMicros 1 (Some 7)) 7000000
+    ensureEqual (backoffMicros 1 (Some 0)) 0
+    ensureEqual (backoffMicros 1 (Some 100000)) 60000000
+    cap =
+      toUtf8
+        "{\"error\":{\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}"
+    ensureEqual (spendCapped 429 cap) true
+    ensureEqual
+      (spendCapped 429 (toUtf8 "{\"error\":{\"type\":\"rate_limit_error\"}}"))
+      false
+    ensureEqual (spendCapped 500 cap) false
+
+{{
+At most four cache breakpoints reach the API, the earliest dropped first: the
+system prompt's, then the earliest `CachedText` blocks (sent as plain text).
+`CachedText` and the system prompt get an hour-long breakpoint, the last
+message's last block a 5-minute one, and a `CachedText` there counts once.
+}}
+test> suswa.model.anthropic.tests.cacheBreakpointCap = 
+  test.verify do
+    use test ensureEqual
+    marks : [Block] ->{Exception} (Optional Json, [Optional Json])
+    marks bs =
+      use anthropic.internal field
+      use test raiseFailure
+      req = Request "S" [model.Message.Message model.Role.User bs] [] 10
+      j = anthropic.encodeRequest (anthropic.Config.default "k") req
+      sysMark = match field "system" j with
+        Some (Array [b]) -> field "cache_control" b
+        other            -> raiseFailure "expected one system block" other
+      content = match field "messages" j with
+        Some (Array [m]) ->
+          match field "content" m with
+            Some (Array cs) -> List.map (field "cache_control") cs
+            other           -> raiseFailure "expected content" other
+        other            -> raiseFailure "expected one message" other
+      (sysMark, content)
+    long = Some cacheControlLong
+    short = Some cacheControl
+    c = CachedText
+    labeled "room for all: system, cached blocks, last block" do
+      ensureEqual
+        (marks [c "a", c "b", TextBlock "d"]) (long, [long, long, short])
+    labeled "one too many: the system prompt's goes" do
+      ensureEqual
+        (marks [c "a", c "b", c "c", TextBlock "d"])
+        (None, [long, long, long, short])
+    labeled "two too many: then the earliest cached block's" do
+      ensureEqual
+        (marks [c "a", c "b", c "c", c "e", TextBlock "d"])
+        (None, [None, long, long, long, short])
+    labeled "a cached last block is one breakpoint, not two" do
+      ensureEqual (marks [TextBlock "x", c "y"]) (long, [None, long])
+
+{{
+The cache breakpoint of the last message goes on its last block that is not
+opaque: after a text block that is followed by an opaque one, on the text; on a
+trailing text block as usual; and nowhere when every block is opaque.
+}}
+test> suswa.model.anthropic.tests.cacheSkipsOpaque = 
+  test.verify do
+    use test ensureEqual
+    o = Opaque (Json.fromText thinkingText)
+    marks : [Block] ->{Exception} [Optional Json]
+    marks blocks =
+      use anthropic.internal field
+      use model.Message Message
+      js =
+        encodeMessages
+          [ Message model.Role.User [TextBlock "q"]
+          , Message model.Role.Assistant blocks
+          ]
+      match List.last js |> Optional.flatMap (field "content") with
+        Some (Array bs) -> List.map (field "cache_control") bs
+        other -> test.raiseFailure "expected the last message's content" other
+    mark = Some cacheControl
+    labeled "opaque last: the marker moves to the text before it" do
+      ensureEqual (marks [TextBlock "a", o]) [mark, None]
+    labeled "text last: as before" do
+      ensureEqual (marks [o, TextBlock "a"]) [None, mark]
+    labeled "only opaque blocks: no marker" do
+      ensureEqual (marks [o, o]) [None, None]
+    labeled "a tool call before opaque blocks gets it" do
+      ensureEqual (marks [ToolUse "t" "zoom" (Json.object []), o]) [mark, None]
+
+{{
+Config defaults from the contract.
+}}
+test> suswa.model.anthropic.tests.configDefault = test.verify do
+  use test ensureEqual
+  cfg = anthropic.Config.default "k"
+  ensureEqual (apiKey cfg) "k"
+  ensureEqual (Config.model cfg) "claude-sonnet-5-5"
+  ensureEqual (anthropic.Config.baseUrl cfg) "https://api.anthropic.com"
+  ensureEqual (maxAttempts cfg) 4
+
+{{
+Decodes JSON text with `decodeResponse`.
+}}
+suswa.model.anthropic.tests.decodeText :
+  Text ->{Exception} Either Text Response
+suswa.model.anthropic.tests.decodeText t =
+  anthropic.decodeResponse (Json.fromText t)
+
+{{
+Decoding a plain text answer with all the usage fields.
+}}
+test> suswa.model.anthropic.tests.decodeText.answer = 
+  test.verify do
+    use Text ++
+    body =
+      "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\","
+        ++ "\"content\":[{\"type\":\"text\",\"text\":\"Hello\"},{\"type\":\"text\",\"text\":\" there\"}],"
+        ++ "\"stop_reason\":\"end_turn\",\"stop_sequence\":null,"
+        ++ "\"usage\":{\"input_tokens\":12,\"output_tokens\":5,"
+        ++ "\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":200}}"
+    expected =
+      Response
+        [TextBlock "Hello", TextBlock " there"]
+        EndTurn
+        (Usage 12 5 200 100)
+        "claude-sonnet-5-5"
+    test.ensureEqual (decodeText body) (Right expected)
+
+{{
+An error body decodes to a `Left` naming the error type and message, and a body
+without content is a `Left` too.
+}}
+test> suswa.model.anthropic.tests.decodeText.errors = 
+  test.verify do
+    use Text ++
+    use test ensureEqual
+    err =
+      "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"},"
+        ++ "\"request_id\":\"req_1\"}"
+    ensureEqual
+      (decodeText err) (Left "anthropic error overloaded_error: Overloaded")
+    ensureEqual
+      (decodeText "{\"id\":\"x\"}")
+      (Left "anthropic response: no content array")
+    ensureEqual
+      (decodeText
+        "{\"content\":[{\"type\":\"tool_use\",\"name\":\"zoom\"}],\"usage\":{}}")
+      (Left "anthropic response: a tool_use block lacks its id or name")
+
+{{
+The other stop reasons: `max_tokens` is `MaxTokens`, and `refusal`,
+`pause_turn` and `stop_sequence` are `StopOther` with their names.
+}}
+test> suswa.model.anthropic.tests.decodeText.stops = test.verify do
+  use test ensureEqual
+  stopOf : Text ->{Exception} StopReason
+  stopOf name =
+    use Text ++
+    body = "{\"content\":[],\"stop_reason\":\"" ++ name ++ "\",\"usage\":{}}"
+    match decodeText body with
+      Right r -> Response.stop r
+      Left e  -> raiseGeneric e ()
+  ensureEqual (stopOf "max_tokens") MaxTokens
+  ensureEqual (stopOf "refusal") (StopOther "refusal")
+  ensureEqual (stopOf "pause_turn") (StopOther "pause_turn")
+  ensureEqual (stopOf "stop_sequence") (StopOther "stop_sequence")
+
+{{
+Decoding a tool call: a `thinking` block is kept as an opaque block, a server
+tool block is skipped, a `tool_use` block is kept with its input, and the stop
+reason is the tool use. The usage fields that are absent or null are 0.
+}}
+test> suswa.model.anthropic.tests.decodeText.toolUse = 
+  test.verify do
+    use Json fromText
+    use Text ++
+    body =
+      "{\"model\":\"m\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\",\"signature\":\"s\"},"
+        ++ "{\"type\":\"text\",\"text\":\"Looking\"},"
+        ++ "{\"type\":\"server_tool_use\",\"id\":\"x\",\"name\":\"web_search\",\"input\":{}},"
+        ++ "{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"zoom\",\"input\":{\"id\":\"abc\"}}],"
+        ++ "\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4,\"cache_read_input_tokens\":null}}"
+    expected =
+      Response
+        [ Opaque
+            (fromText
+              "{\"type\":\"thinking\",\"thinking\":\"hmm\",\"signature\":\"s\"}")
+        , TextBlock "Looking"
+        , ToolUse "toolu_1" "zoom" (fromText "{\"id\":\"abc\"}")
+        ]
+        StopToolUse
+        (Usage 3 4 0 0)
+        "m"
+    test.ensureEqual (decodeText body) (Right expected)
+
+test> suswa.model.anthropic.tests.effort = 
+  test.verify do
+    use Text contains
+    req =
+      Request
+        "s" [model.Message.Message model.Role.User [TextBlock "hi"]] [] 10
+    body e =
+      Json.toText
+        (anthropic.encodeRequest
+          (effort.set e (anthropic.Config.default "k")) req)
+    ensure
+      (contains "\"output_config\":{\"effort\":\"low\"}" (body (Some "low")))
+    ensure (Boolean.not (contains "output_config" (body None)))
+
+{{
+Golden check of the request body: model, max_tokens, the system block with
+`cache_control`, the tool as `{name, description, input_schema}`, `tool_use`
+and `tool_result` blocks with `is_error` only on the error, and `cache_control`
+on the last block of the last message and nowhere else.
+}}
+test> suswa.model.anthropic.tests.encodeGolden = 
+  test.verify do
+    use Text ++
+    cfg = anthropic.Config.default fakeKey
+    req = sampleRequest()
+    expected =
+      "{\"model\":\"claude-sonnet-5-5\",\"max_tokens\":100,"
+        ++ "\"system\":[{\"type\":\"text\",\"text\":\"SYS\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}],"
+        ++ "\"tools\":[{\"name\":\"zoom\",\"description\":\"Zoom\",\"input_schema\":{\"type\":\"object\"}}],"
+        ++ "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]},"
+        ++ "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"zoom\",\"input\":{\"id\":\"x\"}}]},"
+        ++ "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"boom\",\"is_error\":true},"
+        ++ "{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"content\":\"ok\",\"cache_control\":{\"type\":\"ephemeral\"}}]}]}"
+    test.ensureEqual (Json.toText (anthropic.encodeRequest cfg req)) expected
+
+{{
+Without a system prompt, tools or messages, the `system` and `tools` fields are
+left out, and a model from the config is used.
+}}
+test> suswa.model.anthropic.tests.encodeMinimal = 
+  test.verify do
+    cfg = Config.model.set "other-model" (anthropic.Config.default "k")
+    req = Request "" [] [] 7
+    test.ensureEqual
+      (Json.toText (anthropic.encodeRequest cfg req))
+      "{\"model\":\"other-model\",\"max_tokens\":7,\"messages\":[]}"
+
+{{
+A fake API key used by the tests. It is distinctive, so a leak is easy to spot.
+}}
+suswa.model.anthropic.tests.fakeKey : Text
+suswa.model.anthropic.tests.fakeKey = "sk-ant-TESTKEY-0123456789"
+
+{{
+The request: the API version header is `2026-10-21`, the key goes in
+`x-api-key`, and the body has none of the sampling parameters that version
+rejects.
+}}
+test> suswa.model.anthropic.tests.headers = test.verify do
+  use Boolean not
+  use Text contains
+  use test ensureEqual
+  cfg = anthropic.Config.default fakeKey
+  body = Json.toText (anthropic.encodeRequest cfg sampleRequest())
+  req = anthropic.internal.mkRequest cfg (Text.toUtf8 body)
+  hs = HttpRequest.headers req
+  ensureEqual (getValues "anthropic-version" hs) ["2026-10-21"]
+  ensureEqual (getValues "x-api-key" hs) [fakeKey]
+  ensureEqual (getValues "content-type" hs) ["application/json"]
+  ensure (contains "temperature" body |> not)
+  ensure (contains "top_p" body |> not)
+  ensure (contains "thinking" body |> not)
+
+{{
+A connection failure (nothing listens on port 1) is retried up to `maxAttempts`
+and then raises a message that says how many attempts were made and does not
+contain the API key. It waits one second between the two attempts.
+}}
+suswa.model.anthropic.tests.io.connectionFailure : '{IO, Exception} [Result]
+suswa.model.anthropic.tests.io.connectionFailure =
+  do
+    test.verify do
+      use Text indexOf
+      key = fakeKey
+      cfg =
+        anthropic.Config.baseUrl.set
+          "http://127.0.0.1:1"
+          (maxAttempts.set 2 (anthropic.Config.default key))
+      req =
+        Request "" [model.Message.Message model.Role.User [TextBlock "x"]] [] 8
+      msg = match catch do anthropic.run cfg do Model.complete req with
+        Left f  -> Failure.message f
+        Right _ -> "NO ERROR"
+      ensure (isSome (indexOf "request failed after 2 attempts" msg))
+      ensure (isNone (indexOf key msg))
+
+{{
+Live smoke test against the Anthropic API. It runs only when
+`ANTHROPIC_API_KEY` is set (and not empty); otherwise it passes with a note
+saying it was skipped. It sends one tiny request with no tools and checks for a
+text answer, a normal stop and output tokens. `maxTokens` is generous because
+the model's thinking counts toward it. Run it with `io.test`.
+}}
+suswa.model.anthropic.tests.io.smoke : '{IO, Exception} [Result]
+suswa.model.anthropic.tests.io.smoke =
+  do
+    match getEnv.impl "ANTHROPIC_API_KEY" with
+      Right key| Text.size key Nat.> 0  ->
+        test.verify do
+          use Nat >
+          cfg = anthropic.Config.default key
+          msg =
+            model.Message.Message
+              model.Role.User [TextBlock "Reply with one word: pong"]
+          req = Request "You are a test endpoint." [msg] [] 2048
+          resp = anthropic.run cfg do Model.complete req
+          ensure (Usage.output (Response.usage resp) > 0)
+          ensure
+            (List.any
+              (cases
+                TextBlock _ -> true
+                _           -> false) (Response.content resp))
+      _ -> [Ok "skipped: ANTHROPIC_API_KEY is not set"]
+
+{{
+The error message for a failed call has the status and the body cut to 1000
+characters, and never the API key, even when the server echoes it back in the
+body. The encoded body has no key either.
+}}
+test> suswa.model.anthropic.tests.keyNeverInErrors = 
+  test.verify do
+    use Boolean not
+    use Nat +
+    use Text ++ size toUtf8
+    use test ensureEqual
+    key = fakeKey
+    cfg = anthropic.Config.default key
+    has : Text -> Text -> Boolean
+    has needle hay = isSome (Text.indexOf needle hay)
+    echoed =
+      toUtf8
+        ("{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key "
+          ++ key
+          ++ "\"}}")
+    msg = errorMessage cfg 401 echoed
+    ensure (has "HTTP 401" msg)
+    ensure (has "authentication_error" msg)
+    ensure (has "[redacted]" msg)
+    ensure (not (has key msg))
+    big = toUtf8 (Text.repeat 5000 "x")
+    long = errorMessage cfg 500 big
+    ensureEqual (size long) (size "anthropic: HTTP 500: " + 1000 + 3)
+    ensure (not (has key (redact cfg ("failed for " ++ key ++ " twice"))))
+    ensureEqual
+      (errorMessage cfg 400 (toUtf8 "bad")) "anthropic: HTTP 400: bad"
+    req = sampleRequest()
+    ensure (not (has key (Json.toText (anthropic.encodeRequest cfg req))))
+
+{{
+What the API would reject is not sent: blank text blocks (such as the empty
+reply of a model that only thought) are dropped, a message left empty goes with
+them, consecutive same-role messages are merged, tool results come first in a
+user message, and the cache breakpoint lands on the last block that is left.
+}}
+test> suswa.model.anthropic.tests.normalize = 
+  test.verify do
+    use Block ToolResult
+    use anthropic.internal normalize
+    use model.Message Message
+    use model.Role Assistant User
+    use test ensureEqual
+    msgs =
+      [ Message User [TextBlock ""]
+      , Message User [TextBlock "a"]
+      , Message Assistant [TextBlock "  \n"]
+      , Message Assistant [TextBlock "b"]
+      , Message User [TextBlock "c", ToolResult "t1" "r" false]
+      , Message Assistant []
+      ]
+    expected =
+      [ Message User [TextBlock "a"]
+      , Message Assistant [TextBlock "b"]
+      , Message User [ToolResult "t1" "r" false, TextBlock "c"]
+      ]
+    ensureEqual (normalize msgs) expected
+    ensureEqual (normalize []) []
+    cfg = anthropic.Config.default fakeKey
+    req = Request "" [Message User [TextBlock "x", TextBlock ""]] [] 5
+    ensureEqual
+      (Json.toText (anthropic.encodeRequest cfg req))
+      "{\"model\":\"claude-sonnet-5-5\",\"max_tokens\":5,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\",\"cache_control\":{\"type\":\"ephemeral\"}}]}]}"
+
+{{
+A `redacted_thinking` block decodes to `Opaque` as well and encodes back
+verbatim.
+}}
+test> suswa.model.anthropic.tests.redactedThinking = 
+  test.verify do
+    use Json fromText
+    use Text ++
+    use test ensureEqual
+    red =
+      "{\"type\":\"redacted_thinking\",\"data\":\"EmwKAhgBEgy3va3pzix/LafPsn4a\"}"
+    body =
+      "{\"model\":\"m\",\"content\":["
+        ++ red
+        ++ ",{\"type\":\"text\",\"text\":\"Hi\"}],"
+        ++ "\"stop_reason\":\"end_turn\",\"usage\":{}}"
+    expected =
+      Response
+        [Opaque (fromText red), TextBlock "Hi"] EndTurn (Usage 0 0 0 0) "m"
+    ensureEqual (decodeText body) (Right expected)
+    ensureEqual (Json.toText (encodeBlock true (Opaque (fromText red)))) red
+
+{{
+An empty API key has nothing to hide, so `redact` leaves the text alone
+(replacing the empty text would mangle it).
+}}
+test> suswa.model.anthropic.tests.redactEmpty = test.verify do
+  cfg = anthropic.Config.default ""
+  test.ensureEqual (redact cfg "abc") "abc"
+
+{{
+Round trip: every kind of block, encoded and then read back as a response
+block, gives the same block for text and tool calls. A tool result encodes with
+`tool_use_id`, `content` and `is_error` exactly when it is an error.
+}}
+test> suswa.model.anthropic.tests.roundTrip = 
+  test.verify do
+    use Block ToolResult
+    use Json Text
+    use anthropic.internal field
+    use test ensureEqual
+    blocks =
+      [ TextBlock "a b"
+      , ToolUse "t9" "note" (Json.fromText "{\"text\":\"x\\ny\",\"n\":[1,2]}")
+      ]
+    back = 
+      toEither do List.flatMap (b -> decodeBlock (encodeBlock false b)) blocks
+    ensureEqual back (Right blocks)
+    bad = encodeBlock false (ToolResult "t9" "failed" true)
+    good = encodeBlock false (ToolResult "t9" "fine" false)
+    ensureEqual (field "tool_use_id" bad) (Some (Text "t9"))
+    ensureEqual (field "content" bad) (Some (Text "failed"))
+    ensureEqual (field "is_error" bad) (Some (Boolean true))
+    ensureEqual (field "is_error" good) None
+    ensureEqual (field "type" good) (Some (Text "tool_result"))
+
+{{
+A request used by the encoding tests: a system prompt, one tool, and three
+messages (a user text, an assistant tool call, and a user message with an error
+result and an ok result).
+}}
+suswa.model.anthropic.tests.sampleRequest : '{Exception} model.Request
+suswa.model.anthropic.tests.sampleRequest = do
+  use Block ToolResult
+  use Json fromText
+  use model.Message Message
+  use model.Role User
+  schema = fromText "{\"type\":\"object\"}"
+  input = fromText "{\"id\":\"x\"}"
+  m1 = Message User [TextBlock "hi"]
+  m2 = Message model.Role.Assistant [ToolUse "t1" "zoom" input]
+  m3 = Message User [ToolResult "t1" "boom" true, ToolResult "t2" "ok" false]
+  Request "SYS" [m1, m2, m3] [ToolSpec "zoom" "Zoom" schema] 100
+
+{{
+A streamed Messages API reply decodes to the same response as one sent whole.
+Without its last event it isn't a reply.
+}}
+test> suswa.model.anthropic.tests.streamed = 
+  test.verify do
+    use Json fromText
+    use anthropic.internal reader
+    use test ensureEqual
+    use tests feed
+    js =
+      [ fromText "{\"type\":\"ping\"}"
+      , fromText
+          "{\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"M\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":7,\"output_tokens\":0}}}"
+      , fromText
+          "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"s\"}}"
+      , fromText
+          "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Need\"}}"
+      , fromText
+          "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\" a note\"}}"
+      , fromText
+          "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"ig\"}}"
+      , fromText "{\"type\":\"content_block_stop\",\"index\":0}"
+      , fromText
+          "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"
+      , fromText
+          "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Gr\\u00fc\\u00dfe, \"}}"
+      , fromText
+          "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\\"Ida\\\"\"}}"
+      , fromText "{\"type\":\"content_block_stop\",\"index\":1}"
+      , fromText
+          "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"note\",\"input\":{}}}"
+      , fromText
+          "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"text\\\":\"}}"
+      , fromText
+          "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"x\\\"}\"}}"
+      , fromText "{\"type\":\"content_block_stop\",\"index\":2}"
+      , fromText
+          "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}"
+      , fromText "{\"type\":\"message_stop\"}"
+      ]
+    (body, heard) = feed reader js
+    ensureEqual heard tests.heard
+    ensureEqual
+      (Optional.map anthropic.decodeResponse body)
+      (Some
+        (Right
+          (Response
+            [ Opaque
+                (fromText
+                  "{\"type\":\"thinking\",\"thinking\":\"Need a note\",\"signature\":\"sig\"}")
+            , TextBlock "Grüße, \"Ida\""
+            , ToolUse "c1" "note" (fromText "{\"text\":\"x\"}")
+            ]
+            StopToolUse
+            (Usage 7 5 0 0)
+            "M")))
+    ensureEqual (Tuple.at1 (feed reader (List.dropEnd 1 js))) None
+
+{{
+An error in the middle of a stream is an error, and tool input that was cut off
+is an empty object.
+}}
+test> suswa.model.anthropic.tests.streamProblems = 
+  test.verify do
+    use Json fromText
+    use test ensureEqual
+    decode js =
+      Optional.map
+        anthropic.decodeResponse
+        (Tuple.at1 (tests.feed anthropic.internal.reader js))
+    start =
+      fromText "{\"type\":\"message_start\",\"message\":{\"content\":[]}}"
+    ensureEqual
+      (decode
+        [ start
+        , fromText
+            "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}"
+        ])
+      (Some (Left "anthropic error overloaded_error: busy"))
+    cut =
+      decode
+        [ start
+        , fromText
+            "{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"note\",\"input\":{}}}"
+        , fromText
+            "{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"te\"}}"
+        , fromText
+            "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}"
+        , fromText "{\"type\":\"message_stop\"}"
+        ]
+    ensureEqual
+      cut
+      (Some
+        (Right
+          (Response
+            [ToolUse "a" "note" (Json.object [])] MaxTokens (Usage 0 0 0 0) "")))
+
+{{
+A response body with a `thinking` block (with its `signature`), a text block
+and a tool call.
+}}
+suswa.model.anthropic.tests.thinkingBody : Text
+suswa.model.anthropic.tests.thinkingBody =
+  use Text ++
+  "{\"model\":\"m\",\"content\":["
+    ++ thinkingText
+    ++ ",{\"type\":\"text\",\"text\":\"Looking\"},"
+    ++ "{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"zoom\",\"input\":{\"id\":\"abc\"}}],"
+    ++ "\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}"
+
+{{
+Decoding keeps a `thinking` block as `Opaque` holding the block's whole JSON
+object, in its place before the text and the tool call.
+}}
+test> suswa.model.anthropic.tests.thinkingDecode = 
+  test.verify do
+    use Json fromText
+    expected =
+      Response
+        [ Opaque (fromText thinkingText)
+        , TextBlock "Looking"
+        , ToolUse "toolu_1" "zoom" (fromText "{\"id\":\"abc\"}")
+        ]
+        StopToolUse
+        (Usage 3 4 0 0)
+        "m"
+    test.ensureEqual (decodeText thinkingBody) (Right expected)
+
+{{
+Re-encoding an assistant message that carries a decoded `thinking` block writes
+the thinking JSON back identically (as text and as a value), with no
+`cache_control` on it.
+}}
+test> suswa.model.anthropic.tests.thinkingReencode = 
+  test.verify do
+    use anthropic.internal field
+    use model.Message Message
+    use model.Role User
+    use test ensureEqual raiseFailure
+    content = match decodeText thinkingBody with
+      Right r -> Response.content r
+      other   -> raiseFailure "expected a decoded response" other
+    msgs =
+      [ Message User [TextBlock "hi"]
+      , Message model.Role.Assistant content
+      , Message User [Block.ToolResult "toolu_1" "ok" false]
+      ]
+    js = encodeMessages msgs
+    blocks = match List.at 1 js |> Optional.flatMap (field "content") with
+      Some (Array bs) -> bs
+      other           -> raiseFailure "expected the assistant content" other
+    match blocks with
+      first +: _ ->
+        ensureEqual (Json.toText first) thinkingText
+        ensureEqual first (Json.fromText thinkingText)
+        ensureEqual (field "cache_control" first) None
+      []         -> raiseFailure "no blocks" ()
+
+{{
+A `thinking` block as the API returns it, as compact JSON text: used by the
+tests of opaque blocks.
+}}
+suswa.model.anthropic.tests.thinkingText : Text
+suswa.model.anthropic.tests.thinkingText =
+  "{\"type\":\"thinking\",\"thinking\":\"Let me think.\",\"signature\":\"EqQBCkYIBxgC+sig==\"}"
+
+{{
+One model call, with retries.
+}}
+suswa.model.openai.call :
+  openai.Config -> model.Request ->{IO, Exception} Response
+suswa.model.openai.call cfg req =
+  body = Text.toUtf8 (Json.toText (openai.encodeRequest cfg req))
+  openai.internal.attempt
+    internal.transport cfg (openai.internal.mkRequest cfg body) 1
+
+{{
+Decodes a chat completion. Reasoning becomes an opaque block, which
+`openai.encodeRequest` sends back. As in the Messages API, the usage counts
+cached prompt tokens apart from the input.
+}}
+suswa.model.openai.decodeResponse : Json -> Either Text Response
+suswa.model.openai.decodeResponse j = toEither do openai.internal.decodeThrow j
+
+{{
+The JSON body of a `POST /v1/chat/completions` call. The system prompt is the
+first message. Cache marks are dropped: such servers cache prefixes themselves.
+}}
+suswa.model.openai.encodeRequest : openai.Config -> model.Request -> Json
+suswa.model.openai.encodeRequest cfg req =
+  use Json array object text
+  use List ++
+  server = Config.server cfg
+  sys = Request.system req
+  system =
+    if Text.isEmpty sys then []
+    else [object [("role", text "system"), ("content", text sys)]]
+  msgs =
+    List.flatMap
+      openai.internal.encodeMessage
+      (anthropic.internal.normalize (Request.messages req))
+  tools = Request.tools req
+  toolsField =
+    if List.isEmpty tools then []
+    else [("tools", array (List.map openai.internal.encodeTool tools))]
+  effortField = match Config.effort server with
+    Some e -> [("reasoning_effort", text e)]
+    None   -> []
+  object
+    ([ ("model", text (Config.model server))
+    , ("max_tokens", Json.nat (Request.maxTokens req))
+    ]
+      ++ effortField
+      ++ Config.sampling cfg
+      ++ toolsField
+      ++ [("messages", array (system ++ msgs))])
+
+{{
+Sends the request with `send` until it succeeds, fails for good or
+`maxAttempts` tries were made. `n` is the number of this try, from 1. The key
+is never in an error.
+}}
+suswa.model.openai.internal.attempt :
+  (Duration
+   -> HttpRequest
+   ->{IO, Exception} Either Text (Nat, Optional Nat, Bytes))
+  -> openai.Config
+  -> HttpRequest
+  -> Nat
+  ->{IO, Exception} Response
+suswa.model.openai.internal.attempt send cfg req n =
+  use Nat < ==
+  use Text ++
+  server = Config.server cfg
+  bad : Text ->{Exception} a
+  bad why = raiseGeneric (redact server ("model server: " ++ why)) ()
+  again : Optional Nat ->{IO, Exception} Response
+  again wait =
+    use Nat +
+    sleepMicroseconds (backoffMicros n wait)
+    suswa.model.openai.internal.attempt send cfg req (n + 1)
+  more = n < maxAttempts server
+  match send (callTimeout server) req with
+    Left why -> if more then again None else bad ("request failed: " ++ why)
+    Right (status, wait, body) ->
+      shown = match fromUtf8.impl body with
+        Right t -> t
+        Left _  -> "(not text)"
+      if status == 200 then
+        match openai.decodeResponse (Json.fromText shown) with
+          Right r -> r
+          Left e  -> bad e
+      else
+        if more && retryable status then again wait
+        else bad ("HTTP " ++ Nat.toText status ++ ": " ++ Text.take 1000 shown)
+
+{{
+A tool call of an assistant message. The API wants the arguments as JSON text.
+}}
+suswa.model.openai.internal.callJson : Block -> Optional Json
+suswa.model.openai.internal.callJson = cases
+  ToolUse id name input ->
+    use Json object text
+    fn = object [("name", text name), ("arguments", text (Json.toText input))]
+    Some
+      (object [("id", text id), ("type", text "function"), ("function", fn)])
+  _ -> None
+
+{{
+Decodes a tool call. Arguments that aren't a JSON object become an empty one,
+so the tool's own error tells the model what is missing.
+}}
+suswa.model.openai.internal.decodeCall : Json ->{Throw Text} Block
+suswa.model.openai.internal.decodeCall j =
+  use Json object
+  fn = Optional.getOrElse (object []) (anthropic.internal.field "function" j)
+  input =
+    match Optional.map (t -> catchFromText t) (textField "arguments" fn) with
+      Some (Right (Object fs)) -> Object fs
+      _                        -> object []
+  match (textField "id" j, textField "name" fn) with
+    (Some id, Some name) -> ToolUse id name input
+    _ -> throw "chat completion: a tool call lacks its id or name"
+
+suswa.model.openai.internal.decodeStop : Optional Text -> StopReason
+suswa.model.openai.internal.decodeStop = cases
+  Some "stop"       -> EndTurn
+  Some "tool_calls" -> StopToolUse
+  Some "length"     -> MaxTokens
+  Some other        -> StopOther other
+  None              -> StopOther ""
+
+suswa.model.openai.internal.decodeThrow : Json ->{Throw Text} Response
+suswa.model.openai.internal.decodeThrow j =
+  use Boolean not
+  use Json object
+  use Nat -
+  use Optional getOrElse
+  use Text isEmpty
+  use anthropic.internal field
+  choice =
+    match field "choices" j with
+      Some (Array (c +: _)) -> c
+      _ ->
+        use Text ++
+        err = getOrElse (object []) (field "error" j)
+        throw
+          ("chat completion: "
+            ++ getOrElse "no choices" (textField "message" err))
+  msg = match field "message" choice with
+    Some m -> m
+    None   -> throw "chat completion: no message"
+  reasoning =
+    match Optional.orElse
+      (textField "reasoning_content" msg) (textField "reasoning" msg) with
+      Some t| not (isEmpty t)  ->
+        [ Opaque
+            (object [("type", Json.text reasoningType), ("text", Json.text t)])
+        ]
+      _ -> []
+  text = match textField "content" msg with
+    Some t | not (isEmpty t) -> [TextBlock t]
+    _      -> []
+  calls = match field "tool_calls" msg with
+    Some (Array cs) -> List.map decodeCall cs
+    _               -> []
+  u = getOrElse (object []) (field "usage" j)
+  cached =
+    natField
+      "cached_tokens" (getOrElse (object []) (field "prompt_tokens_details" u))
+  Response
+    (reasoning List.++ text List.++ calls)
+    (openai.internal.decodeStop (textField "finish_reason" choice))
+    (Usage
+      (natField "prompt_tokens" u - cached)
+      (natField "completion_tokens" u)
+      cached
+      0)
+    (getOrElse "" (textField "model" j))
+
+{{
+One message as chat completions messages. A user message becomes one `tool`
+message per tool result, then its text, or a list of parts if there are
+pictures ({openai.internal.parts}). An assistant message keeps its reasoning
+(`reasoning_content`), so the model sees it again within a tool loop. Opaque
+blocks of other providers are left out.
+}}
+suswa.model.openai.internal.encodeMessage : model.Message -> [Json]
+suswa.model.openai.internal.encodeMessage m =
+  use Json array object text
+  use List ++ filterMap
+  use Text join
+  blocks = Message.content m
+  body = join "\n" (filterMap textOf blocks)
+  match Message.role m with
+    model.Role.User ->
+      pictured = List.any isImage blocks
+      content = if pictured then array (internal.parts blocks) else text body
+      said =
+        if Text.isEmpty body && Boolean.not pictured then []
+        else [object [("role", text "user"), ("content", content)]]
+      filterMap resultMessage blocks ++ said
+    model.Role.Assistant ->
+      use List isEmpty
+      calls = filterMap callJson blocks
+      thoughts = filterMap reasoningOf blocks
+      reasoning =
+        if isEmpty thoughts then []
+        else [("reasoning_content", text (join "\n" thoughts))]
+      callField = if isEmpty calls then [] else [("tool_calls", array calls)]
+      [ object
+          ([("role", text "assistant"), ("content", text body)]
+            ++ reasoning
+            ++ callField)
+      ]
+
+suswa.model.openai.internal.encodeTool : ToolSpec -> Json
+suswa.model.openai.internal.encodeTool t =
+  use Json object text
+  fn =
+    object
+      [ ("name", text (ToolSpec.name t))
+      , ("description", text (ToolSpec.description t))
+      , ("parameters", ToolSpec.inputSchema t)
+      ]
+  object [("type", text "function"), ("function", fn)]
+
+suswa.model.openai.internal.isImage : Block -> Boolean
+suswa.model.openai.internal.isImage = cases
+  ImageBlock _ _ -> true
+  _              -> false
+
+suswa.model.openai.internal.mkRequest :
+  openai.Config -> Bytes ->{Exception} HttpRequest
+suswa.model.openai.internal.mkRequest cfg body =
+  use Text ++
+  server = Config.server cfg
+  uri = URI.parse (anthropic.Config.baseUrl server ++ "/v1/chat/completions")
+  HttpRequest.post uri (Body body)
+    |> setHeader "authorization" ["Bearer " ++ apiKey server]
+    |> setHeader "content-type" ["application/json"]
+    |> setHeader "Accept-Encoding" ["identity"]
+
+{{
+Add a piece of a tool call to the calls so far. The first piece of a call has
+its ID and name; its arguments may come in several pieces.
+}}
+suswa.model.openai.internal.Partial.addCall : [Json] -> Json -> [Json]
+suswa.model.openai.internal.Partial.addCall calls piece =
+  use Json object
+  use List :+
+  use Optional getOrElse
+  use anthropic.internal field
+  index =
+    getOrElse (List.size calls) (Optional.flatMap asNat (field "index" piece))
+  match List.at index calls with
+    None -> calls :+ piece
+    Some old ->
+      fn = getOrElse (object []) (field "function" piece)
+      more = getOrElse "" (textField "arguments" fn)
+      oldFn = getOrElse (object []) (field "function" old)
+      replace
+        index
+        (setField "function" (extendField "arguments" more oldFn) old)
+        calls
+
+suswa.model.openai.internal.Partial.empty : openai.internal.Partial
+suswa.model.openai.internal.Partial.empty =
+  openai.internal.Partial.Partial
+    "" "" [] None (Json.text "") (Json.object []) false None
+
+{{
+Take in one event of the stream. Returns the piece of text it brought, if any.
+}}
+suswa.model.openai.internal.Partial.step :
+  Json -> openai.internal.Partial -> (openai.internal.Partial, Optional Delta)
+suswa.model.openai.internal.Partial.step j p =
+  use Json text
+  use Optional getOrElse
+  use Partial reasoning.modify
+  use Text ++
+  use anthropic.internal field
+  use openai.internal.Partial ended.set
+  if j === text "[DONE]" then (ended.set true p, None)
+  else
+    if isSome (field "error" j) then
+      (ended.set true (openai.internal.Partial.problem.set (Some j) p), None)
+    else
+      p1 = match field "model" j with
+        Some m -> Partial.model.set m p
+        None   -> p
+      p2 = match field "usage" j with
+        Some (Object u) -> Partial.usage.set (Object u) p1
+        _               -> p1
+      match field "choices" j with
+        Some (Array (choice +: _)) ->
+          p3 = match textField "finish_reason" choice with
+            Some why -> Partial.finish.set (Some (text why)) p2
+            None     -> p2
+          d = getOrElse (Json.object []) (field "delta" choice)
+          p4 =
+            match field "tool_calls" d with
+              Some (Array cs) ->
+                Partial.calls.modify (old -> List.foldLeft addCall old cs) p3
+              _ -> p3
+          said k =
+            Optional.filter (t -> Boolean.not (Text.isEmpty t)) (textField k d)
+          thought =
+            Optional.orElse (said "reasoning_content") (said "reasoning")
+          match (thought, said "content") with
+            (Some t, None) ->
+              (reasoning.modify (r -> r ++ t) p4, Some (ReasoningDelta t))
+            (more, Some t) ->
+              ( Partial.content.modify
+                  (c -> c ++ t)
+                  (reasoning.modify (r -> r ++ getOrElse "" more) p4)
+              , Some (TextDelta t)
+              )
+            (None, None) -> (p4, None)
+        _ -> (p2, None)
+
+{{
+The body the API would have sent without streaming, once the stream has ended.
+}}
+suswa.model.openai.internal.Partial.toJson :
+  openai.internal.Partial -> Optional Json
+suswa.model.openai.internal.Partial.toJson p =
+  use Json array object text
+  use Optional getOrElse
+  message =
+    object
+      [ ("role", text "assistant")
+      , ("content", text (Partial.content p))
+      , ("reasoning_content", text (Partial.reasoning p))
+      , ("tool_calls", array (Partial.calls p))
+      ]
+  whole =
+    object
+      [ ("model", Partial.model p)
+      , ( "choices"
+        , array
+            [ object
+                [ ("message", message)
+                , ("finish_reason", getOrElse Json.null (Partial.finish p))
+                ]
+            ]
+        )
+      , ("usage", Partial.usage p)
+      ]
+  if openai.internal.Partial.ended p then
+    Some (getOrElse whole (openai.internal.Partial.problem p))
+  else None
+
+{{
+A user message's text and pictures as content parts, in order. A picture is a
+data URI. Servers put the parts together without anything in between, so a line
+break goes between two texts, as in a message without pictures.
+}}
+suswa.model.openai.internal.parts : [Block] -> [Json]
+suswa.model.openai.internal.parts blocks =
+  use Json object text
+  use List :+
+  use Text ++
+  step : ([Json], Boolean) -> Block -> ([Json], Boolean)
+  step acc b =
+    (out, afterText) = acc
+    match b with
+      ImageBlock kind data ->
+        url = "data:" ++ kind ++ ";base64," ++ data
+        part =
+          object
+            [ ("type", text "image_url")
+            , ("image_url", object [("url", text url)])
+            ]
+        (out :+ part, false)
+      _ ->
+        match textOf b with
+          None   -> acc
+          Some t ->
+            said = if afterText then "\n" ++ t else t
+            part = object [("type", text "text"), ("text", text said)]
+            (out :+ part, true)
+  Tuple.at1 (List.foldLeft step ([], false) blocks)
+
+suswa.model.openai.internal.reader : Reader openai.internal.Partial
+suswa.model.openai.internal.reader =
+  Reader
+    openai.internal.Partial.empty
+    openai.internal.Partial.step
+    openai.internal.Partial.toJson
+
+suswa.model.openai.internal.reasoningOf : Block -> Optional Text
+suswa.model.openai.internal.reasoningOf = cases
+  Opaque j ->
+    if textField "type" j === Some reasoningType then textField "text" j
+    else None
+  _ -> None
+
+{{
+The type name of the opaque block that carries a reply's reasoning.
+}}
+suswa.model.openai.internal.reasoningType : Text
+suswa.model.openai.internal.reasoningType = "reasoning_content"
+
+{{
+A tool result as a message of its own. The API has no error flag, so an error
+starts with "error: ".
+}}
+suswa.model.openai.internal.resultMessage : Block -> Optional Json
+suswa.model.openai.internal.resultMessage = cases
+  Block.ToolResult id t isErr ->
+    use Json text
+    use Text ++
+    shown = if isErr then "error: " ++ t else t
+    Some
+      (Json.object
+        [ ("role", text "tool")
+        , ("tool_call_id", text id)
+        , ("content", text shown)
+        ])
+  _ -> None
+
+suswa.model.openai.internal.textOf : Block -> Optional Text
+suswa.model.openai.internal.textOf = cases
+  TextBlock t  -> Some t
+  CachedText t -> Some t
+  _            -> None
+
+{{
+One model call that reports the answer while the model writes it, like
+`anthropic.stream`. A server may hold text back: `muse-inference` streams the
+reasoning, but sends the text in one piece when the request offers tools.
+}}
+suswa.model.openai.stream :
+  openai.Config
+  -> (Delta ->{IO, Exception} ())
+  -> model.Request
+  ->{IO, Exception} Response
+suswa.model.openai.stream cfg hear req =
+  use Json boolean
+  counts = Json.object [("include_usage", boolean true)]
+  j =
+    openai.encodeRequest cfg req
+      |> setField "stream" (boolean true)
+      |> setField "stream_options" counts
+  openai.internal.attempt
+    (sse.transport openai.internal.reader hear)
+    cfg
+    (openai.internal.mkRequest cfg (Text.toUtf8 (Json.toText j)))
+    1
+
+suswa.model.openai.tests.config : Nat -> Text -> openai.Config
+suswa.model.openai.tests.config tries url =
+  openai.Config.Config
+    (anthropic.Config.Config
+      "KEY-1" "m" url tries (Duration.seconds +5) (Some "low"))
+    [("temperature", Number "1.0")]
+
+{{
+Replies: reasoning, text and calls in order, stop reasons, cached tokens apart
+from the input, and arguments that aren't a JSON object.
+}}
+test> suswa.model.openai.tests.decodes = 
+  test.verify do
+    use Json fromText
+    use Text join
+    use test ensureEqual
+    reply : Text -> Text -> Text
+    reply msg finish =
+      join
+        ""
+        [ "{\"model\":\"g\",\"choices\":[{\"message\":"
+        , msg
+        , ",\"finish_reason\":\""
+        , finish
+        , "\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":8}}}"
+        ]
+    decode : Text ->{Exception} Either Text Response
+    decode t = openai.decodeResponse (fromText t)
+    callOf args =
+      join
+        ""
+        [ "{\"content\":null,\"reasoning_content\":\"hmm\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"reply\",\"arguments\":\""
+        , args
+        , "\"}}]}"
+        ]
+    thought =
+      Opaque (fromText "{\"type\":\"reasoning_content\",\"text\":\"hmm\"}")
+    usage = Usage 2 3 8 0
+    input = fromText "{\"text\":\"hi\"}"
+    ensureEqual
+      (decode (reply "{\"content\":\"hello\"}" "stop"))
+      (Right (Response [TextBlock "hello"] EndTurn usage "g"))
+    ensureEqual
+      (decode (reply (callOf "{\\\"text\\\":\\\"hi\\\"}") "tool_calls"))
+      (Right
+        (Response [thought, ToolUse "c1" "reply" input] StopToolUse usage "g"))
+    ensureEqual
+      (decode (reply (callOf "{oops") "length"))
+      (Right
+        (Response
+          [thought, ToolUse "c1" "reply" (Json.object [])] MaxTokens usage "g"))
+    ensureEqual
+      (decode "{\"error\":{\"message\":\"too long\"}}")
+      (Left "chat completion: too long")
+
+{{
+A whole request: effort and sampling, the system prompt as the first message,
+tools, reasoning and arguments of an earlier round, and one `tool` message per
+result before the user's text.
+}}
+test> suswa.model.openai.tests.encodes = 
+  test.verify do
+    use Block ToolResult
+    use Json fromText
+    use Text join
+    use model.Message Message
+    use model.Role User
+    input = fromText "{\"id\":\"x\"}"
+    thought =
+      Opaque (fromText "{\"type\":\"reasoning_content\",\"text\":\"hmm\"}")
+    foreign = Opaque (fromText "{\"type\":\"thinking\",\"thinking\":\"z\"}")
+    results =
+      [ TextBlock "go on"
+      , ToolResult "t1" "boom" true
+      , ToolResult "t2" "ok" false
+      ]
+    msgs =
+      [ Message User [CachedText "hi", TextBlock "there"]
+      , Message
+          model.Role.Assistant
+          [ thought
+          , foreign
+          , ToolUse "t1" "zoom" input
+          , ToolUse "t2" "zoom" input
+          ]
+      , Message User results
+      ]
+    tool = ToolSpec "zoom" "Zoom" (fromText "{\"type\":\"object\"}")
+    got =
+      openai.encodeRequest
+        (openai.tests.config 1 "http://h") (Request "SYS" msgs [tool] 100)
+    call id =
+      join
+        ""
+        [ "{\"id\":\""
+        , id
+        , "\",\"type\":\"function\",\"function\":{\"name\":\"zoom\",\"arguments\":\"{\\\"id\\\":\\\"x\\\"}\"}}"
+        ]
+    expected =
+      join
+        ""
+        [ "{\"model\":\"m\",\"max_tokens\":100,\"reasoning_effort\":\"low\",\"temperature\":1.0,"
+        , "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"zoom\",\"description\":\"Zoom\",\"parameters\":{\"type\":\"object\"}}}],"
+        , "\"messages\":[{\"role\":\"system\",\"content\":\"SYS\"},"
+        , "{\"role\":\"user\",\"content\":\"hi\\nthere\"},"
+        , "{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"hmm\",\"tool_calls\":["
+        , call "t1"
+        , ","
+        , call "t2"
+        , "]},"
+        , "{\"role\":\"tool\",\"tool_call_id\":\"t1\",\"content\":\"error: boom\"},"
+        , "{\"role\":\"tool\",\"tool_call_id\":\"t2\",\"content\":\"ok\"},"
+        , "{\"role\":\"user\",\"content\":\"go on\"}]}"
+        ]
+    test.ensureEqual got (fromText expected)
+
+{{
+A refused connection fails after the last try, and the error has no key.
+}}
+suswa.model.openai.tests.io.refused : '{IO} [Result]
+suswa.model.openai.tests.io.refused =
+  do
+    test.verify do
+      use Failure message
+      req =
+        Request
+          "" [model.Message.Message model.Role.User [TextBlock "hi"]] [] 5
+      match catch do
+        openai.call (openai.tests.config 1 "http://127.0.0.1:1") req with
+        Right _ -> test.raiseFailure "expected a failure" ()
+        Left f  ->
+          ensure (startsWith "model server: request failed" (message f))
+          ensure (Boolean.not (Text.contains "KEY-1" (message f)))
+
+{{
+Pictures in both APIs, in place between the texts.
+}}
+test> suswa.model.openai.tests.pictures = 
+  test.verify do
+    use Json toText
+    use test ensureEqual
+    m =
+      model.Message.Message
+        model.Role.User
+        [ TextBlock "a"
+        , TextBlock "b"
+        , ImageBlock "image/png" "QUJD"
+        , TextBlock "c"
+        ]
+    ensureEqual
+      (List.map toText (openai.internal.encodeMessage m))
+      [ "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"text\",\"text\":\"\\nb\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}},{\"type\":\"text\",\"text\":\"c\"}]}"
+      ]
+    ensureEqual
+      (toText (encodeBlock false (ImageBlock "image/png" "QUJD")))
+      "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}}"
+
+{{
+Where the request goes and how it is authorised.
+}}
+test> suswa.model.openai.tests.request = 
+  test.verify do
+    use test ensureEqual
+    req =
+      openai.internal.mkRequest
+        (openai.tests.config 1 "http://127.0.0.1:8000") Bytes.empty
+    ensureEqual
+      (getValues "authorization" (HttpRequest.headers req)) ["Bearer KEY-1"]
+    ensureEqual
+      (URI.toText (HttpRequest.uri req))
+      "http://127.0.0.1:8000/v1/chat/completions"
+
+{{
+A streamed chat completion decodes to the same response as one sent whole, with
+a tool call that comes in pieces and a second one. Without `[DONE]` it isn't a
+reply, and an error event is an error.
+}}
+test> suswa.model.openai.tests.streamed = 
+  test.verify do
+    use Json fromText text
+    use Optional map
+    use Tuple at1
+    use openai decodeResponse
+    use openai.internal reader
+    use test ensureEqual
+    use tests feed
+    js =
+      [ fromText
+          "{\"model\":\"M\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}"
+      , fromText
+          "{\"model\":\"M\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Need\"}}]}"
+      , fromText
+          "{\"model\":\"M\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\" a note\"}}]}"
+      , fromText
+          "{\"model\":\"M\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Gr\\u00fc\\u00dfe, \"}}]}"
+      , fromText
+          "{\"model\":\"M\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\\"Ida\\\"\"}}]}"
+      , fromText
+          "{\"model\":\"M\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"note\",\"arguments\":\"{\\\"text\\\":\"}}]}}]}"
+      , fromText
+          "{\"model\":\"M\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"x\\\"}\"}}]}}]}"
+      , fromText
+          "{\"model\":\"M\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"zoom\",\"arguments\":\"{\\\"id\\\":\\\"y\\\"}\"}}]}}]}"
+      , fromText
+          "{\"model\":\"M\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
+      , fromText
+          "{\"model\":\"M\",\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":5}}"
+      , text "[DONE]"
+      ]
+    (body, heard) = feed reader js
+    ensureEqual heard tests.heard
+    ensureEqual
+      (map decodeResponse body)
+      (Some
+        (Right
+          (Response
+            [ Opaque
+                (Json.object
+                  [("type", text reasoningType), ("text", text "Need a note")])
+            , TextBlock "Grüße, \"Ida\""
+            , ToolUse "c1" "note" (fromText "{\"text\":\"x\"}")
+            , ToolUse "c2" "zoom" (fromText "{\"id\":\"y\"}")
+            ]
+            StopToolUse
+            (Usage 7 5 0 0)
+            "M")))
+    ensureEqual (at1 (feed reader (List.dropEnd 1 js))) None
+    ensureEqual
+      (map
+        decodeResponse
+        (at1
+          (feed reader [fromText "{\"error\":{\"message\":\"out of memory\"}}"])))
+      (Some (Left "chat completion: out of memory"))
+
+{{
+Split the bytes of an event stream into the events of its complete lines and
+the bytes after the last line end. Each `data:` line is one JSON event, which
+is how model servers write them, and the closing `[DONE]` of chat completions
+becomes that text. Other lines (`event:`, comments, blank ones) are skipped.
+}}
+suswa.model.sse.events : Bytes ->{Exception} ([Json], Bytes)
+suswa.model.sse.events bytes =
+  use List :+
+  go acc bs = match Bytes.indexOf 0xs0a bs with
+    None   -> (acc, bs)
+    Some i ->
+      line = fromUtf8 (Bytes.take i bs)
+      rest = Bytes.drop (Nat.increment i) bs
+      if startsWith "data:" line then
+        data = trim (Text.drop 5 line)
+        j = if data === "[DONE]" then Json.text data else Json.fromText data
+        go (acc :+ j) rest
+      else go acc rest
+  go [] bytes
+
+{{
+The text of field `k` with `more` added to it.
+}}
+suswa.model.sse.extendField : Text -> Text -> Json -> Json
+suswa.model.sse.extendField k more j =
+  use Text ++
+  old = Optional.getOrElse "" (textField k j)
+  setField k (Json.text (old ++ more)) j
+
+{{
+An object with field `k` set to `v`: replaced in place, or added at the end.
+}}
+suswa.model.sse.setField : Text -> Json -> Json -> Json
+suswa.model.sse.setField k v = cases
+  Object fs ->
+    if List.any (f -> Tuple.at1 f === k) fs then
+      Object (List.map (f -> (if Tuple.at1 f === k then (k, v) else f)) fs)
+    else Object (fs List.:+ (k, v))
+  other -> other
+
+{{
+Events come out of complete lines only, wherever the bytes are cut, also inside
+a character.
+}}
+test> suswa.model.sse.tests.events = 
+  test.verify do
+    use Json text
+    use sse events
+    use test ensureEqual
+    bytes =
+      Text.toUtf8
+        "event: a\r\ndata: \"ü\"\r\n\r\n: hi\ndata:[1]\n\ndata: [DONE]\n\n"
+    whole = [text "ü", Json.array [Json.nat 1], text "[DONE]"]
+    ensureEqual (events bytes) (whole, Bytes.empty)
+    n = Each.range 0 (Bytes.size bytes)
+    (js1, rest) = events (Bytes.take n bytes)
+    (js2, _) = events (rest Bytes.++ Bytes.drop n bytes)
+    ensureEqual (js1 List.++ js2) whole
+
+{{
+Feed a stream's events to a reader: the body it puts together, and the pieces
+of text it reports.
+}}
+suswa.model.sse.tests.feed : Reader s -> [Json] -> (Optional Json, [Delta])
+suswa.model.sse.tests.feed reader js =
+  use List ++
+  go acc j =
+    (s, ds) = acc
+    (s2, d) = Reader.step reader j s
+    (s2, ds ++ Optional.toList d)
+  (s, ds) = List.foldLeft go (Reader.start reader, []) js
+  (Reader.finish reader s, ds)
+
+suswa.model.sse.tests.heard : [Delta]
+suswa.model.sse.tests.heard =
+  [ ReasoningDelta "Need"
+  , ReasoningDelta " a note"
+  , TextDelta "Grüße, "
+  , TextDelta "\"Ida\""
+  ]
+
+{{
+Like `anthropic.internal.transport`, but reads a reply that is an event stream
+as it arrives: `hear` gets each piece of text, and the body returned is the one
+the server would have sent without streaming. Any other reply (an error, or a
+server that doesn't stream) is returned as it is.
+
+A failure before the stream has begun is a `Left`, so the call can be tried
+again. After that it raises: a second try would report the same text twice. A
+stream that stops before its last event raises too.
+}}
+suswa.model.sse.transport :
+  Reader s
+  -> (Delta ->{IO, Exception} ())
+  -> Duration
+  -> HttpRequest
+  ->{IO, Exception} Either Text (Nat, Optional Nat, Bytes)
+suswa.model.sse.transport reader hear limit req =
+  use Body decodeBody toBytes
+  use Decode remainder
+  use Failure message
+  use List foldLeft
+  use Reader finish start
+  use Status code
+  use sse events
+  begun = IO.ref false
+  uri = HttpRequest.uri req
+  take acc j =
+    (s2, d) = Reader.step reader j acc
+    Optional.foreach hear d
+    s2
+  readChunks s rest =
+    use Bytes ++
+    size = Decode.until 0xs0d0a decodeChunkSize
+    if size === 0 then s
+    else
+      chunk = Decode.nextBytes size
+      literalBytes_ 0xs0d0a
+      (js, rest2) = events (rest ++ chunk)
+      s2 = foldLeft take s js
+      if isSome (finish reader s2) then s2 else readChunks s2 rest2
+  exchange conn = 
+    withConnection conn do
+      use Bytes ++
+      Stream.emit (HttpRequest.encode NoProxy req)
+      head = HttpResponse.decode true
+      hs = HttpResponse.headers head
+      status = code (HttpResponse.status head)
+      streams =
+        List.any (startsWith "text/event-stream") (getValues "Content-Type" hs)
+      if status === 200 && streams then
+        Ref.write begun true
+        last =
+          if isChunked hs then readChunks (start reader) Bytes.empty
+          else
+            (body, _) = decodeBody (do Body remainder()) hs
+            (js, _) = events (toBytes body ++ 0xs0a)
+            foldLeft take (start reader) js
+        match finish reader last with
+          Some j -> (status, None, Text.toUtf8 (Json.toText j))
+          None   -> raiseGeneric "the stream stopped before its end" ()
+      else
+        (body, _) = decodeBody (do Body remainder()) hs
+        (status, retryAfter head, toBytes body)
+  r = 
+    catch do
+      Threads.run do
+        timeout limit do
+          match configuredHandler.connect
+            client.Config.default (URI.scheme uri) (URI.authority uri) with
+            Left res ->
+              ( code (HttpResponse.status res)
+              , retryAfter res
+              , toBytes (HttpResponse.body res)
+              )
+            Right (ComparableConnection _ conn) ->
+              finalizer (_ -> Connection.close conn)
+              exchange conn
+  match r with
+    Right x -> Right x
+    Left f ->
+      if Ref.read begun then
+        raiseGeneric ("the reply broke off: " Text.++ message f) ()
+      else Left (message f)
+
+---- Anything below this line is ignored by Unison.
+

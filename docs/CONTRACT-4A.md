@@ -7,6 +7,10 @@ tags: [harness, anthropic]
 
 # Phase 4A contract: the VPS harness (option A)
 
+suswa now runs as the [local service](CONTRACT-4L.md). This harness is the
+earlier, hosted shape. It still builds and is tested, and the local service
+shares its turn loop.
+
 The shared types are in `suswa.model`: `Role`, `Block`, `Message`, `ToolSpec`,
 `Request`, `StopReason`, `Usage`, `Response` and the ability `Model`. The
 Worker side is the one of `CONTRACT-4G.md`.
@@ -22,18 +26,6 @@ Worker side is the one of `CONTRACT-4G.md`.
 
 The first three don't reference each other's code. They meet only through the
 shared types and the signatures below.
-
-## Parts
-
-| Part | UCM branch | Namespace |
-|---|---|---|
-| Anthropic `Model` handler | `suswa/p4a-model` | `suswa.model.anthropic` |
-| Turn loop | `suswa/p4a-loop` | `suswa.harness.loop` |
-| Webhook server and per-chat dispatch | `suswa/p4a-server` | `suswa.harness.server` |
-| Wiring: config, handlers, `suswa.harness.main` | orchestrator, after merging | `suswa.harness` |
-
-None of the three parts references another's code. They meet only through
-the types on `main` and the signatures below.
 
 ## Flow
 
@@ -123,9 +115,7 @@ suswa.model.anthropic.run : Config -> '{g, Model} a ->{g, IO, Exception} a
 ```
 
 - The Messages API: `POST <baseUrl>/v1/messages` with headers `x-api-key`,
-  `anthropic-version: 2023-06-01` and `content-type: application/json`.
-  Before writing code, load the `claude-api` skill for the current request
-  and response format, and follow it.
+  `anthropic-version: 2026-10-21` and `content-type: application/json`.
 - Prompt caching: `cache_control: {"type": "ephemeral", "ttl": "1h"}` on the
   system block and on every `CachedText` block, and `{"type": "ephemeral"}`
   (5 minutes) on the last block of the last message, so each round of a turn
@@ -139,7 +129,7 @@ suswa.model.anthropic.run : Config -> '{g, Model} a ->{g, IO, Exception} a
   `maxAttempts` in all. Any other non-200 raises at once with the status and
   the error body (truncated to 1000 characters). The API key never appears in
   a message.
-- No streaming: `@unison/http` buffers the whole body.
+- The harness doesn't stream. `anthropic.stream` is for the local service.
 - Tests: pure round trips on canned JSON (a text answer, a tool use, an
   error body, unknown block types skipped). An `io.test` smoke test runs only
   when `ANTHROPIC_API_KEY` is set, and otherwise passes with a note.
@@ -199,7 +189,8 @@ two chats' turns `put` the same new object at once. `suswa.model.Block`
 gained `Opaque Json`, a raw provider block such as a thinking block, which is
 passed back verbatim. Tool results over 20000 characters are cut, and
 `LoopConfig.default.maxTokens` is 8192, because thinking counts toward it.
-`fake/e2e-harness.sh` runs the compiled harness end to end
-against fakes. It logs the
+Summaries are jobs that the Worker runs on Workers AI
+(`TurnConfig.default`). `fake/e2e-harness.sh` runs the compiled harness end to
+end against fakes. It logs the
 outcome, rounds and usage. Later, not in 4A: the shell tool (as
 `agentmem-tools`) and delegating to Grok routines.

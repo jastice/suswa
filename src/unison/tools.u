@@ -1,0 +1,465 @@
+{{
+A call of a tool that {Acts}, made in an earlier try of a turn: the tool, its
+arguments, and its result. `Left` is an error, and `None` means that the try
+stopped before the result was known, so it may have happened or not.
+}}
+type suswa.tools.Action
+  = Action {input: Json, result: Optional (Either Text Text), tool: Text}
+
+{{
+What a call of a tool does. `Reads`: nothing that matters if it happens again.
+`Acts`: it changes something, so {{ docLink (docEmbedTermLink do tools.run) }}
+records it and doesn't repeat it when a turn is started again.
+}}
+type suswa.tools.Effect
+  = Acts
+  | Reads
+
+{{
+The record of the calls that act. `earlier` are those of the earlier tries of
+this turn, oldest first. `start tool input` records that a call begins, before
+it runs, and returns the function that records its result.
+}}
+type suswa.tools.Journal g
+  = Journal
+      {earlier: [Action], start: Text -> Json ->{g} Either Text Text ->{g} ()}
+
+{{
+A tool the model may call.
+
+* `spec`: what the model is told about it.
+* `effect`: whether a call changes anything.
+* `most`: the longest result in characters. A longer one is cut. `None` for a
+  tool that limits its results itself.
+* `run`: does the work, from the JSON arguments. A failure it raises becomes an
+  error result for the model.
+}}
+type suswa.tools.Tool g
+  = Tool
+      { effect: Effect,
+        most: Optional Nat,
+        run: Json
+      ->{g, Exception} Text,
+        spec: ToolSpec}
+
+{{
+The tools a turn has besides those for its own memory.
+
+* `offered`: what the model is told about them.
+* `earlier`: the calls that earlier tries of this turn made.
+* `call name input` runs a tool. `Left` says for the model what went wrong.
+}}
+ability suswa.tools.Tools where
+  call : Text -> Json ->{Tools} Either Text Text
+  earlier : {Tools} [Action]
+  offered : {Tools} [ToolSpec]
+
+{{
+What the model is told about the calls of earlier tries. `None` if there are
+none.
+}}
+suswa.tools.earlierText : [Action] -> Optional Text
+suswa.tools.earlierText = cases
+  [] -> None
+  actions ->
+    use Nat >
+    use Text ++
+    short n t = if Text.size t > n then Text.take n t ++ "…" else t
+    one = cases
+      Action a ->
+        result =
+          match a@result with
+            Some (Right t) -> "done: " ++ short 500 t
+            Some (Left e) -> "failed: " ++ short 500 e
+            None ->
+              "stopped before the result was known; it may have happened or not"
+        "- "
+          ++ a@tool
+          ++ " "
+          ++ short 500 (Json.toText a@input)
+          ++ "\n  "
+          ++ result
+    Some
+      ("[You already worked on these messages and were interrupted before you could answer. These tool calls were made then. What is done stays done: don't do it a second time, and go on from there.]\n"
+        ++ Text.join "\n" (List.map one actions))
+
+{{
+One call: the result, and which of the `earlier` actions are still unmatched.
+Each of them answers one call with the same arguments. After that, such a call
+runs.
+}}
+suswa.tools.internal.callOne :
+  Journal {g}
+  -> [tools.Tool {g}]
+  -> [Action]
+  -> Text
+  -> Json
+  ->{g} (Either Text Text, [Action])
+suswa.tools.internal.callOne journal ts left name input =
+  use List find
+  use Text ++
+  use Tool perform
+  same = cases Action a -> a@tool === name && internal.sameInput a@input input
+  match find (t -> tools.Tool.name t === name) ts with
+    None ->
+      ( Left
+          ("unknown tool: " ++ name ++ ". Call only the tools you were given.")
+      , left
+      )
+    Some tool ->
+      (tools.Tool.Tool t) = tool
+      match t@effect with
+        Reads -> (perform tool input, left)
+        Acts  ->
+          match find same left with
+            Some a -> (replay a, deleteFirst same left)
+            None   ->
+              (Journal j) = journal
+              begin = j@start
+              finish = begin name input
+              r = perform tool input
+              finish r
+              (r, left)
+
+{{
+An optional whole number from 1. A number written as a text counts too, since
+models mix them up. One above `most` counts as `most`.
+}}
+suswa.tools.internal.natArg : Text -> Nat -> Nat -> Json ->{Exception} Nat
+suswa.tools.internal.natArg k dflt most input =
+  use Nat > fromText
+  use Text ++
+  written = match optionalArg k input with
+    None               -> Some dflt
+    Some (Number t)    -> fromText t
+    Some (Json.Text t) -> fromText (trim t)
+    Some _             -> None
+  match written with
+    Some n| n > 0  -> Nat.min most n
+    _ ->
+      internal.failWith
+        ("the argument \"" ++ k ++ "\" must be a whole number from 1")
+
+{{
+An optional argument: `None` if it is missing, null or an empty text.
+}}
+suswa.tools.internal.optionalArg : Text -> Json -> Optional Json
+suswa.tools.internal.optionalArg k = cases
+  Object fs ->
+    match mcp.internal.field k fs with
+      Some Null          -> None
+      Some (Json.Text t) | Text.isEmpty (trim t) -> None
+      v                  -> v
+  _         -> None
+
+{{
+What a call gives that an earlier try already made: its result, without running
+it again.
+}}
+suswa.tools.internal.replay : Action -> Either Text Text
+suswa.tools.internal.replay = cases
+  Action a ->
+    match a@result with
+      Some (Right t) ->
+        Right
+          ("[Not run again: an earlier try of this turn already did this. Its result was:]\n"
+            Text.++ t)
+      Some (Left e) ->
+        Left
+          ("An earlier try of this turn already did this, and it failed: "
+            Text.++ e
+            Text.++ "\nIt was not run again. If you call it once more, it runs.")
+      None ->
+        Left
+          "An earlier try of this turn started this and was stopped before the result was known, so it may have happened or not. It was not run again. Check whether it happened. If you call it once more, it runs."
+
+{{
+Whether two calls have the same arguments. The order of an object's fields
+doesn't matter.
+}}
+suswa.tools.internal.sameInput : Json -> Json -> Boolean
+suswa.tools.internal.sameInput a b =
+  use List map
+  sorted = cases
+    Object fs ->
+      Json.object (sortBy Tuple.at1 (map (cases (k, v) -> (k, sorted v)) fs))
+    Array vs -> Json.array (map sorted vs)
+    v -> v
+  sorted a === sorted b
+
+{{
+The JSON schema of a tool's input: for each argument its name, JSON type,
+description and whether it is required.
+}}
+suswa.tools.internal.schemaOf : [(Text, Text, Text, Boolean)] -> Json
+suswa.tools.internal.schemaOf args =
+  use Json object text
+  property = cases
+    (key, kind, desc, _) ->
+      (key, object [("type", text kind), ("description", text desc)])
+  needed = cases
+    (key, _, _, true) -> Some (text key)
+    _                 -> None
+  object
+    [ ("type", text "object")
+    , ("properties", object (List.map property args))
+    , ("required", Json.array (List.filterMap needed args))
+    ]
+
+suswa.tools.internal.textArg : Text -> Json ->{Exception} Text
+suswa.tools.internal.textArg k j =
+  use Text ++
+  use internal failWith
+  fields = match j with
+    Object fs -> fs
+    _         -> failWith "the tool input must be a JSON object"
+  match mcp.internal.field k fields with
+    Some (Json.Text s) -> s
+    Some _ -> failWith ("the argument \"" ++ k ++ "\" must be a string")
+    None -> failWith ("the argument \"" ++ k ++ "\" is missing")
+
+{{
+No record: nothing is known of earlier tries, and nothing is kept.
+}}
+suswa.tools.Journal.none : Journal {g}
+suswa.tools.Journal.none =
+  finish : Either Text Text ->{g} ()
+  finish _ = ()
+  begin : Text -> Json ->{g} Either Text Text ->{g} ()
+  begin _ _ = finish
+  Journal {earlier: [], start: begin}
+
+{{
+No tools.
+}}
+suswa.tools.none : '{g, Tools} a ->{g} a
+suswa.tools.none thunk = tools.run Journal.none [] thunk
+
+{{
+Answer {type Tools} with a list of tools.
+
+A call of a tool that {Acts} is recorded in the journal before it runs, and its
+result after. When a turn is started again, the first call that is the same as
+one of an earlier try isn't run: the model gets the recorded result, or is told
+that it isn't known. A failure of the journal itself ends the turn, so nothing
+acts without a record.
+}}
+suswa.tools.run : Journal {g} -> [tools.Tool {g}] -> '{g, Tools} a ->{g} a
+suswa.tools.run journal ts thunk =
+  (Journal j) = journal
+  handle thunk() with tools.run.handler journal ts j@earlier
+
+suswa.tools.run.handler :
+  Journal {g}
+  -> [tools.Tool {g}]
+  -> [Action]
+  -> abilities.Request {Tools} a
+  ->{g} a
+suswa.tools.run.handler journal ts left = cases
+  { a }                               -> a
+  { offered -> resume }               ->
+    r = List.map (cases tools.Tool.Tool t -> t@spec) ts
+    handle resume r with suswa.tools.run.handler journal ts left
+  { earlier -> resume }               ->
+    (Journal j) = journal
+    r = j@earlier
+    handle resume r with suswa.tools.run.handler journal ts left
+  { Tools.call name input -> resume } ->
+    (r, left2) = callOne journal ts left name input
+    handle resume r with suswa.tools.run.handler journal ts left2
+
+{{
+The results of calls, and what happened meanwhile.
+}}
+suswa.tools.tests.calls :
+  [Action] -> [(Text, Text)] -> ([Either Text Text], [Text])
+suswa.tools.tests.calls before cs =
+  use tests tool
+  ts = [tool "act" Acts None, tool "look" Reads (Some 6)]
+  one = cases (name, arg) -> Tools.call name (testing.arg "text" arg)
+  go = do tools.run (tests.journal before) ts do List.map one cs
+  (log, results) = toListWithResult go
+  (results, log)
+
+test> suswa.tools.tests.cuts = test.verify do
+  (results, _) = tests.calls [] [("look", "abcdef")]
+  test.ensureEqual results [Right "did ab\n[result cut at 6 characters]"]
+
+{{
+A journal that emits what it is told, after the given earlier actions.
+}}
+suswa.tools.tests.journal : [Action] -> Journal {g, Stream Text}
+suswa.tools.tests.journal before =
+  use Stream emit
+  use Text ++
+  finish : Either Text Text ->{g, Stream Text} ()
+  finish = cases
+    Right t -> emit ("end " ++ t)
+    Left e  -> emit ("end failed " ++ e)
+  begin :
+    Text -> Json ->{g, Stream Text} Either Text Text ->{g, Stream Text} ()
+  begin name input =
+    emit ("start " ++ name)
+    finish
+  Journal {earlier: before, start: begin}
+
+{{
+An action is recorded before it runs and after. Reading isn't recorded.
+}}
+test> suswa.tools.tests.records = 
+  test.verify do
+    use test ensureEqual
+    (results, log) =
+      tests.calls
+        []
+        [ ("act", "a")
+        , ("act", "a")
+        , ("act", "bad")
+        , ("look", "b")
+        , ("no", "c")
+        ]
+    ensureEqual
+      log
+      [ "start act"
+      , "run a"
+      , "end did a"
+      , "start act"
+      , "run a"
+      , "end did a"
+      , "start act"
+      , "run bad"
+      , "end failed broken"
+      , "run b"
+      ]
+    ensureEqual
+      results
+      [ Right "did a"
+      , Right "did a"
+      , Left "broken"
+      , Right "did b"
+      , Left "unknown tool: no. Call only the tools you were given."
+      ]
+
+{{
+Each action of an earlier try answers one call like it, without running it.
+}}
+test> suswa.tools.tests.repeats = 
+  test.verify do
+    use Either isLeft
+    use Text contains
+    use test ensureEqual
+    old arg r = Action {input: testing.arg "text" arg, result: r, tool: "act"}
+    before =
+      [old "a" (Some (Right "did a")), old "b" None, old "c" (Some (Left "x"))]
+    (results, log) =
+      tests.calls
+        before
+        [ ("act", "b")
+        , ("act", "a")
+        , ("act", "c")
+        , ("look", "a")
+        , ("act", "a")
+        , ("act", "b")
+        , ("act", "c")
+        ]
+    says t = cases
+      Right r -> contains t r
+      Left e  -> contains t e
+    ensureEqual
+      log
+      [ "run a"
+      , "start act"
+      , "run a"
+      , "end did a"
+      , "start act"
+      , "run b"
+      , "end did b"
+      , "start act"
+      , "run c"
+      , "end did c"
+      ]
+    match results with
+      [b, a, c, _, a2, b2, c2] ->
+        ensure (says "may have happened" b && isLeft b)
+        ensure (says "did a" a && says "Not run again" a && isRight a)
+        ensure (says "it failed: x" c && isLeft c)
+        ensureEqual [a2, b2, c2] [Right "did a", Right "did b", Right "did c"]
+      _                        -> raiseGeneric "wrong number of results" ()
+    match earlierText before with
+      None   -> raiseGeneric "nothing said about earlier tries" ()
+      Some t ->
+        ensure (contains "done: did a" t)
+        ensure (contains "failed: x" t)
+        ensure (contains "it may have happened or not" t)
+    ensureEqual (earlierText []) None
+
+test> suswa.tools.tests.sameInput = 
+  test.verify do
+    use test ensureEqual
+    j t = match tryFromText t with
+      Right v -> v
+      Left _  -> Json.text "unreadable"
+    same a b = internal.sameInput (j a) (j b)
+    ensureEqual
+      (same
+        "{\"a\":1,\"b\":{\"c\":[1,2],\"d\":\"x\"}}"
+        "{\"b\":{\"d\":\"x\",\"c\":[1,2]},\"a\":1}")
+      true
+    ensureEqual (same "{\"a\":[1,2]}" "{\"a\":[2,1]}") false
+    ensureEqual (same "{\"a\":1}" "{\"a\":\"1\"}") false
+
+{{
+A tool for tests: it emits what it does.
+}}
+suswa.tools.tests.tool :
+  Text -> Effect -> Optional Nat -> tools.Tool {g, Stream Text}
+suswa.tools.tests.tool name effect most =
+  run input =
+    use Text ++
+    arg = textArg "text" input
+    Stream.emit ("run " ++ arg)
+    if arg === "bad" then internal.failWith "broken" else "did " ++ arg
+  tools.Tool.Tool
+    { effect: effect,
+      most: most,
+      run: run,
+      spec: ToolSpec name "" (Json.object [])}
+
+suswa.tools.Tool.name : tools.Tool {g} -> Text
+suswa.tools.Tool.name = cases tools.Tool.Tool t -> ToolSpec.name t@spec
+
+{{
+Run a tool on its arguments, whatever its effect, and cut its result.
+}}
+suswa.tools.Tool.perform : tools.Tool {g} -> Json ->{g} Either Text Text
+suswa.tools.Tool.perform tool input =
+  use Nat >
+  use Text ++
+  (tools.Tool.Tool t) = tool
+  f = t@run
+  cut text =
+    match t@most with
+      Some n| Text.size text > n  ->
+        Text.take n text
+          ++ "\n[result cut at "
+          ++ Nat.toText n
+          ++ " characters]"
+      _ -> text
+  match catch do f input with
+    Right text -> Right (cut text)
+    Left e     -> Left (cut (Failure.message e))
+
+{{
+A tool that needs only {type IO}, for use among tools that need more.
+}}
+suswa.tools.Tool.widen :
+  tools.Tool {IO, Exception} -> tools.Tool {g, IO, Exception}
+suswa.tools.Tool.widen = cases
+  tools.Tool.Tool t ->
+    f = t@run
+    go : Json ->{g, IO, Exception} Text
+    go input = f input
+    tools.Tool.Tool {effect: t@effect, most: t@most, run: go, spec: t@spec}
+
+---- Anything below this line is ignored by Unison.
+

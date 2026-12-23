@@ -1,0 +1,889 @@
+{{
+Looking things up in the codebase that code for {type Codebase} is compiled
+against.
+
+* `find query`: the definitions that match a name, or a type if the query
+  starts with `:`. Each is a name with its signature.
+* `view names`: the source of definitions, their names separated by spaces.
+* `docs name`: the documentation of a definition.
+* `typecheck source`: `Right` with the signatures of the definitions in the
+  source, or `Left` with what is wrong.
+}}
+ability suswa.code.Codebase where
+  find : Text ->{Codebase} [Text]
+  typecheck : Text ->{Codebase} Either Text Text
+  view : Text ->{Codebase} Text
+  docs : Text ->{Codebase} Text
+
+{{
+What a running snippet asks of the turn it belongs to, with where the answer
+goes, or how the snippet ended.
+}}
+type suswa.code.internal.Event
+  = Checked Text (MVar (Either Text Text))
+  | Ended (Either Failure Text)
+  | Found Text (MVar [Text])
+  | Opened DocId Nat (MVar (Either Text Page))
+  | Searched (Optional Text) Text Nat (MVar (Either Text [Hit]))
+  | Viewed Text (MVar Text)
+  | Documented Text (MVar Text)
+
+{{
+Limits of a running snippet: how long it may compute, not counting the time its
+requests take, and how many requests it may make.
+}}
+type suswa.code.Limits
+  = Limits {millis: Nat, requests: Nat}
+
+{{
+Where suswa gets what it needs to compile Unison code: the file of a codebase
+(its `unison.sqlite3`) and the UCM program. The codebase is only copied. Both
+come with the build: UCM is the one that Bazel pins and ships with each
+program. A version that is swapped in brings its own.
+}}
+type suswa.code.Ucm
+  = Ucm {codebase: Text, program: Text}
+
+{{
+Compiles the source of a snippet, whose `main` is what runs. `Left` with what
+is wrong with it.
+}}
+suswa.code.compile :
+  Ucm
+  -> Text
+  ->{IO, Exception} Either Text ('{Exception, Knowledge, Codebase} Text)
+suswa.code.compile ucm source =
+  use Text ++
+  defines l = startsWith "main " l || startsWith "main:" l
+  if Boolean.not (List.any defines (Text.lines source)) then
+    Left
+      "The source has no definition called main. Write main : '{Knowledge, Codebase, Exception} Text"
+  else
+    whole = source ++ "\n\nsuswaEmitSnippet = suswa.code.internal.emit main\n"
+    (result, answers) =
+      session
+        ucm compileSeconds whole ["load source.u", "run suswaEmitSnippet"]
+    if Bytes.isEmpty result then
+      match answers with
+        first +: rest ->
+          match internal.checked first with
+            Left why -> Left (why ++ adviceText source ++ hints ucm source why)
+            Right _ ->
+              Left
+                ("It can't be run. "
+                  ++ Text.join "\n" rest
+                  ++ "\nDon't write lines that start with --- or namespace.")
+        [] -> Left "UCM said nothing"
+    else Right (code.internal.load result)
+
+{{
+Runs a snippet in a thread of its own and answers its requests here, with the
+caller's {type Codebase} and {type Knowledge}. If it goes over a limit, the
+thread is killed. That stops a loop that never ends, which `Threads.timeout`
+can't, and no request is ever cut off in the middle, because none runs in that
+thread.
+}}
+suswa.code.execute :
+  Limits
+  -> '{Exception, Knowledge, Codebase} Text
+  ->{IO, Exception, Knowledge, Codebase} Text
+suswa.code.execute limits snippet =
+  use Exception raise
+  use Nat >=
+  (Limits most) = limits
+  events : MVar Event
+  events = MVar.newEmpty()
+  thread = concurrent.fork do internal.perform events snippet
+  stop : Failure ->{IO, Exception, Knowledge, Codebase} Text
+  stop e =
+    concurrent.kill thread
+    raise e
+  say why = stop (Generic.failure why ())
+  answer :
+    MVar a
+    -> '{IO, Exception, Knowledge, Codebase} a
+    ->{IO, Exception, Knowledge, Codebase} ()
+  answer to work = match catch work with
+    Right a -> MVar.put to a
+    Left e  ->
+      _ = stop e
+      ()
+  wait : Nat ->{IO, Exception} Optional Event
+  wait end = match MVar.tryTake events with
+    Some e -> Some e
+    None   ->
+      if nowMillis() >= end then None
+      else
+        concurrent.sleep (milliseconds +2)
+        wait end
+  go : Nat -> Nat ->{IO, Exception, Knowledge, Codebase} Text
+  go left asked =
+    use Nat + - / toText
+    use Text ++
+    start = nowMillis()
+    event = wait (start + left)
+    rest = left - (nowMillis() - start)
+    next to work =
+      if asked >= most@requests then
+        say
+          ("stopped: it made more than "
+            ++ toText most@requests
+            ++ " requests")
+      else
+        answer to work
+        go rest (asked + 1)
+    match event with
+      None ->
+        say
+          ("stopped: it computed for longer than "
+            ++ toText (most@millis / 1000)
+            ++ " s")
+      Some (Ended (Right t)) -> t
+      Some (Ended (Left e)) -> raise e
+      Some (Searched source query limit to) ->
+        next to do Knowledge.search source query limit
+      Some (Opened doc page to) -> next to do Knowledge.read doc page
+      Some (Found query to) -> next to do Codebase.find query
+      Some (Viewed names to) -> next to do Codebase.view names
+      Some (Documented name to) -> next to do docs name
+      Some (Checked source to) -> next to do Codebase.typecheck source
+  go most@millis 0
+
+{{
+What the model is told about writing code. The example is compiled by
+`local/e2e_test.py code`.
+}}
+suswa.code.instructions : Text
+suswa.code.instructions =
+  Text.join
+    "\n"
+    [ "You can write and run Unison programs with the run tool. It is your default way to do work: to calculate, count, sort or compare, to work with dates and text, and to look up several things and combine them. Don't calculate in your head. A program can do many steps in one call, so prefer one program over many calls. It can only use the abilities below. There are no files, no network and no clock."
+    , ""
+    , "Unison isn't Haskell or Python. Two complete programs:"
+    , ""
+    , "```unison"
+    , "main : '{Knowledge, Exception} Text"
+    , "main = do"
+    , "  use Text ++"
+    , "  look query = match Knowledge.search None query 3 with"
+    , "    Right hits -> List.map (h -> Hit.heading h ++ \": \" ++ Hit.snippet h) hits"
+    , "    Left why -> [why]"
+    , "  found = List.flatMap look [\"passport\", \"visa\"]"
+    , "  total = Nat.sum (List.map Text.size found)"
+    , "  Text.join \"\\n\" found ++ \"\\nCharacters: \" ++ Nat.toText total"
+    , "```"
+    , ""
+    , "```unison"
+    , "isSquare : Nat -> Boolean"
+    , "isSquare n = List.any (r -> r * r === n) (List.range 0 (n + 1))"
+    , ""
+    , "main : '{Exception} Text"
+    , "main = do"
+    , "  squares = List.filter isSquare (List.range 1 100)"
+    , "  \"There are \" ++ Nat.toText (List.size squares) ++ \" squares, sum \" ++ Nat.toText (Nat.sum squares)"
+    , "```"
+    , ""
+    , "Rules:"
+    , "- A lambda has no backslash: x -> x + 1, with two arguments acc x -> acc + x, and for a tuple cases (a, b) -> a + b."
+    , "- main = do, also if there is only one line, then indented lines. The last line is the result and must be a Text: use Nat.toText, Int.toText, Float.toText, and Text.join \"\\n\" for a list of texts."
+    , "- No let, in, where, return or <-. Write local definitions as lines before the result. if always has an else."
+    , "- A character is ?a, not 'a'. 5 is a Nat, +5 and -5 are Int, 5.0 is a Float. Convert with Nat.toFloat and Nat.toInt. Subtracting Nats stops at 0."
+    , "- Equality is ===, not is Boolean.not, a remainder is Nat.mod a b. If an operator is ambiguous, name its type: a Nat.+ b, a Text.++ b, a List.++ b."
+    , "- match x with, then one indented case per line, without |: Some a -> ... and None -> ..."
+    , "- An operator can't be given one argument: x -> x === y, not (=== y). The parts of a tuple are Tuple.at1 t and Tuple.at2 t. Instead of show there is toDebugText."
+    , "- List.range from to leaves out the last number. x +: xs adds in front, xs :+ x at the end."
+    , "- Useful: List.map, List.filter, List.flatMap, List.foldLeft f start list, List.sort, List.sortBy, List.size, List.at index list, List.count, List.distinct, Nat.sum, Nat.pow, Float.pow, Float.sqrt, Float.roundTo digits x, Text.size, Text.split ?, text, Text.lines, Text.words, Text.contains part text, Text.toLowercase, Text.toCharList, Map.fromList, Map.get key map, LocalDate +2026 1 31, LocalDate.dayOfWeek d, and a LocalDate.- b for the days between two dates (an Int). List.at and Map.get give an Optional."
+    , "- If you don't know a name, look for it with Codebase.find in a program of its own. If a program doesn't compile, read the error, fix it and call run again."
+    , ""
+    , "The abilities:"
+    , "  Knowledge.search : Optional Text -> Text -> Nat ->{Knowledge} Either Text [Hit]   (source or None, query, limit)"
+    , "  Knowledge.read : DocId -> Nat ->{Knowledge} Either Text Page   (page number, from 1)"
+    , "  Hit.id : Hit -> DocId, Hit.heading and Hit.snippet : Hit -> Text, Hit.page : Hit -> Nat, Page.text : Page -> Text, Page.pages : Page -> Nat"
+    , "  Codebase.find : Text ->{Codebase} [Text]   (by name, or by type: Codebase.find \": [a] -> Nat\")"
+    , "  Codebase.view and Codebase.docs : Text ->{Codebase} Text   (source or documentation of a name)"
+    , "  Codebase.typecheck : Text ->{Codebase} Either Text Text"
+    ]
+
+{{
+What to say about habits from other languages in a source that doesn't compile.
+UCM's error doesn't name them.
+}}
+suswa.code.internal.advice : Text -> [Text]
+suswa.code.internal.advice source =
+  use List any drop zip
+  use Text ++
+  lines = List.map withoutTexts (Text.lines source)
+  uses parts =
+    any (l -> any (p -> Text.contains p (" " ++ l ++ " ")) parts) lines
+  quoted l =
+    cs = toCharList l
+    any
+      (cases (a, (_, c)) -> a === ?\' && c === ?\')
+      (zip cs (zip (drop 1 cs) (drop 2 cs)))
+  List.filterMap
+    (cases (yes, t) -> if yes then Some t else None)
+    [ ( uses ["\\"]
+      , "A lambda has no backslash: write x -> x + 1, or acc x -> acc + x."
+      )
+    , ( any quoted lines
+      , "A character is written ?a, not 'a'. A space is ?\\s."
+      )
+    , ( uses [" let ", " in ", " where "]
+      , "There is no let, in or where. Write local definitions as lines before the result."
+      )
+    , (uses [" :: "], "A type is given with one colon.")
+    , ( uses ["(=== ", "(== ", "(+ ", "(* ", "(> ", "(< "]
+      , "An operator can't be given one argument: write x -> x === y, not (=== y)."
+      )
+    , ( uses [" | _", " | Some", " | None", " | ("]
+      , "Each case of a match goes on an indented line of its own, without |."
+      )
+    , ( uses [" show ", "(show ", " fst ", "(fst ", " snd ", "(snd "]
+      , "There is no show, fst or snd: use toDebugText for a value of any type, and Tuple.at1 and Tuple.at2."
+      )
+    , ( uses [" return ", " <- "]
+      , "There is no return and no <-. A line in a do block is x = f y."
+      )
+    ]
+
+suswa.code.internal.adviceText : Text -> Text
+suswa.code.internal.adviceText source = match internal.advice source with
+  [] -> ""
+  ts -> "\n\nThis isn't Unison:\n" Text.++ Text.join "\n" ts
+
+{{
+What UCM said to each command of a session: the parts of its output after each
+prompt.
+}}
+suswa.code.internal.answers : Text -> [Text]
+suswa.code.internal.answers log =
+  use Text ++
+  parts = splitOnText "\nscratch/main> " ("\n" ++ log)
+  List.map tidy (List.dropEnd 1 (List.drop 1 parts))
+
+{{
+A request that is safe to give to UCM as the rest of a command: on one line,
+and not an option.
+}}
+suswa.code.internal.argument : Text ->{Exception} Text
+suswa.code.internal.argument t =
+  use Boolean not
+  use List any
+  use Nat <
+  use internal failWith
+  words = List.filter (w -> not (Text.isEmpty w)) (Text.split ?\s t)
+  odd c = Char.toNat c < 32 || c === ?`
+  if any odd (toCharList t) then failWith "ask with one line of plain text"
+  else
+    if List.isEmpty words then failWith "the query is empty"
+    else
+      if any (startsWith "-") words && not (startsWith ":" (trim t)) then
+        failWith "options aren't allowed"
+      else Text.join " " words
+
+{{
+UCM's answer to `load`: `Right` with the signatures, or `Left` with the errors.
+}}
+suswa.code.internal.checked : Text -> Either Text Text
+suswa.code.internal.checked answer =
+  use Boolean not
+  use List filter
+  use Text contains join lines
+  body =
+    tidy
+      (join
+        "\n"
+        (filter
+          (l -> not (startsWith "Loading changes detected" (trim l)))
+          (lines answer)))
+  if
+    contains "to apply these changes to your codebase" body
+      || contains "No changes found" body then
+    Right
+      (tidy
+        (join
+          "\n"
+          (filter (l -> not (startsWith "Run `update`" (trim l))) (lines body))))
+  else
+    Left
+      (if Text.isEmpty body then "there is no definition in the source"
+      else body)
+
+{{
+How long the compiler may take, in seconds.
+}}
+suswa.code.internal.compileSeconds : Nat
+suswa.code.internal.compileSeconds = 30
+
+{{
+What a snippet and the service that runs it have to agree on. {Value.load}
+doesn't check types, and the codebase can be from another build.
+}}
+suswa.code.internal.contract : [Link.Type]
+suswa.code.internal.contract =
+  [ typeLink Codebase
+  , typeLink Knowledge
+  , typeLink Hit
+  , typeLink Page
+  , typeLink DocId
+  ]
+
+{{
+Runs in the compiler's session: writes the snippet with the code of all it uses
+to the file `result`. The type of its argument is what a snippet may do. An
+ability that isn't in it is a type error.
+}}
+suswa.code.internal.emit :
+  '{Exception, Knowledge, Codebase} Text -> '{IO, Exception} ()
+suswa.code.internal.emit snippet = do
+  use Value value
+  v = value snippet
+  pack = cases (l, c) -> (l, Code.serialize 3 c)
+  codes = List.map pack (closure (Value.dependencies v))
+  whole = value (internal.contract, codes, Value.serialize 5 v)
+  writeFile (FilePath "result") (Value.serialize 5 whole)
+
+{{
+The lines of `source.u` that UCM's error text points to.
+}}
+suswa.code.internal.errorLines : Text -> [Nat]
+suswa.code.internal.errorLines why =
+  use Nat fromText
+  shown l = match splitOnText " | " l with
+    n +: (_ +: _) -> fromText (trim n)
+    _             -> None
+  placed l = match splitOnText "source.u:" l with
+    _ +: (at +: _) -> fromText (Text.takeWhile isDigit at)
+    _              -> None
+  distinct
+    (List.filterMap
+      (l -> Optional.orElse (placed l) (shown l)) (Text.lines why))
+
+{{
+The definitions in UCM's answer to `find.all`, a line for each. Long signatures
+are spread over several lines there.
+}}
+suswa.code.internal.found : Text -> [Text]
+suswa.code.internal.found answer =
+  use Boolean not
+  use List :+
+  use Text ++
+  numbered l =
+    match splitOnText ". " l with
+      n +: rest| isSome (Nat.fromText n) && not (List.isEmpty rest)  ->
+        Some (trim (Text.join ". " rest))
+      _ -> None
+  add acc l =
+    match numbered (trim l) with
+      Some entry -> acc :+ entry
+      None ->
+        match List.unsnoc acc with
+          Some (init, last)| not (Text.isEmpty (trim l))  ->
+            init :+ (last ++ " " ++ trim l)
+          _ -> acc
+  List.foldLeft add [] (Text.lines answer)
+
+{{
+Signatures that may help with an error: of the names on the lines it is about.
+Empty if there are none.
+}}
+suswa.code.internal.hints : Ucm -> Text -> Text ->{IO, Exception} Text
+suswa.code.internal.hints ucm source why =
+  use List +: isEmpty take
+  use Text ++
+  names = take 8 (namesAt source (errorLines why))
+  look =
+    do
+      use List filter
+      use Text contains
+      last n = Optional.getOrElse n (List.last (Text.split ?. n))
+      (_, answers) =
+        session ucm 30 "" (List.map (n -> "find.all " ++ last n) names)
+      exact = cases
+        (name, answer) ->
+          isIt entry = match splitOnText " : " entry with
+            full +: _ -> full === name || endsWith ("." ++ name) full
+            []        -> false
+          odd =
+            [".tests.", ".doc :", ".examples.", ".internal.", ".deprecated"]
+          plain e =
+            contains " : " e && Boolean.not (List.any (o -> contains o e) odd)
+          all = filter plain (found answer)
+          best = filter isIt all
+          take 4 (if isEmpty best then all else best)
+      distinct (List.flatMap exact (List.zip names answers))
+  if isEmpty names then ""
+  else
+    match catch look with
+      Right (e +: es) ->
+        "\n\nSignatures of names on these lines:\n" ++ Text.join "\n" (e +: es)
+      _ -> ""
+
+{{
+Loads what {{ docLink (docEmbedTermLink do internal.emit) }} wrote into this
+process.
+
+The type of a snippet isn't enough to trust it, because
+`unsafe.coerceAbilities` gets around it, and code in the compiler's session
+could have written the file itself. So before anything of it runs, each
+definition's hash has to be that of its code, and nothing that the snippet uses
+may be one of the runtime's operations with side effects, such as {type IO} and
+calls of C functions.
+}}
+suswa.code.internal.load :
+  Bytes ->{IO, Exception} '{Exception, Knowledge, Codebase} Text
+suswa.code.internal.load bytes =
+  use Link Term
+  use List map
+  use Text ++
+  use Value load
+  no why = raiseGeneric why ()
+  names ls = Text.join ", " (map Term.toText ls)
+  loaded : Either [Term] a ->{Exception} a
+  loaded = cases
+    Right a -> a
+    Left ls -> no ("code is missing: " ++ names ls)
+  parts : ([Link.Type], [(Term, Bytes)], Bytes)
+  parts = loaded (load (Value.deserialize bytes))
+  (contract, packed, value) = parts
+  if contract === internal.contract then ()
+  else
+    no
+      "the codebase is from another version of suswa. The service needs a restart or a swap"
+  codes = map (cases (l, b) -> (l, Code.deserialize b)) packed
+  match validateLinks codes with
+    Right [] -> ()
+    Right ls -> no ("code with a wrong hash: " ++ names ls)
+    Left ls  -> no ("code is missing: " ++ names ls)
+  match cache_ codes with
+    [] -> ()
+    ls -> no ("code is missing: " ++ names ls)
+  v = Value.deserialize value
+  match validateSandboxed [] v with
+    Right [] -> ()
+    Right ls ->
+      no
+        ("refused, because it uses operations that a snippet may not: "
+          ++ names ls)
+    Left ls -> no ("code is missing: " ++ names ls)
+  loaded (load v)
+
+{{
+The names used on some lines of a source, without the ones it defines, types
+and keywords.
+}}
+suswa.code.internal.namesAt : Text -> [Nat] -> [Text]
+suswa.code.internal.namesAt source numbers =
+  use Boolean not
+  use List filter flatMap
+  use Nat >
+  isPart c = isAlphaNum c || c === ?. || c === ?_ || c === ?\'
+  words l =
+    filter
+      (w -> Text.size w > 2)
+      (Text.split ?\s (Text.map (c -> (if isPart c then c else ?\s)) l))
+  lines = Text.lines source
+  first l = Text.takeWhile isPart l
+  own = List.map first lines
+  keywords =
+    [ "main"
+    , "use"
+    , "match"
+    , "with"
+    , "cases"
+    , "then"
+    , "else"
+    , "handle"
+    , "where"
+    , "type"
+    , "ability"
+    , "true"
+    , "false"
+    , "let"
+    , "termLink"
+    , "typeLink"
+    ]
+  isType w =
+    not (Text.contains "." w) && List.any isUpper (List.take 1 (toCharList w))
+  known w =
+    isType w || List.contains w own || List.contains w keywords
+      || isSome (Nat.fromText w)
+  at n = Optional.toList (List.at (Nat.decrement n) lines)
+  distinct
+    (filter
+      (w -> not (known w))
+      (flatMap (l -> words (withoutTexts l)) (flatMap at numbers)))
+
+{{
+The snippet's thread: runs it, passes its requests on, and reports its end.
+}}
+suswa.code.internal.perform :
+  MVar Event -> '{Exception, Knowledge, Codebase} Text ->{IO} ()
+suswa.code.internal.perform events snippet =
+  run : '{IO, Exception} Text
+  run =
+    do
+      handle handle snippet() with codebase events
+      with perform.knowledge events
+  r = catchAll run
+  _ = put.impl events (Ended r)
+  ()
+
+suswa.code.internal.perform.ask :
+  MVar Event -> (MVar a -> Event) ->{IO, Exception} a
+suswa.code.internal.perform.ask events event =
+  to = MVar.newEmpty()
+  MVar.put events (event to)
+  MVar.take to
+
+suswa.code.internal.perform.codebase :
+  MVar Event -> abilities.Request {Codebase} a ->{IO, Exception} a
+suswa.code.internal.perform.codebase events = cases
+  { a }                              -> a
+  { Codebase.find q -> resume }      ->
+    r = perform.ask events (Found q)
+    handle resume r with suswa.code.internal.perform.codebase events
+  { Codebase.view q -> resume }      ->
+    r = perform.ask events (Viewed q)
+    handle resume r with suswa.code.internal.perform.codebase events
+  { docs q -> resume }               ->
+    r = perform.ask events (Documented q)
+    handle resume r with suswa.code.internal.perform.codebase events
+  { Codebase.typecheck q -> resume } ->
+    r = perform.ask events (Checked q)
+    handle resume r with suswa.code.internal.perform.codebase events
+
+suswa.code.internal.perform.knowledge :
+  MVar Event -> abilities.Request {Knowledge} a ->{IO, Exception} a
+suswa.code.internal.perform.knowledge events = cases
+  { a }                                -> a
+  { Knowledge.search s q n -> resume } ->
+    r = perform.ask events (Searched s q n)
+    handle resume r with suswa.code.internal.perform.knowledge events
+  { Knowledge.read d n -> resume }     ->
+    r = perform.ask events (Opened d n)
+    handle resume r with suswa.code.internal.perform.knowledge events
+
+{{
+The bash script that runs a UCM session on a copy of the codebase. Its
+arguments: UCM, the codebase's file, the seconds the session may take, and the
+commands. Its input is the file `source.u`, which the commands can load. It
+prints the file `result`, if the session wrote one, and to stderr what UCM
+printed, without colours. It exits with 124 if the time was up, and with 125 or
+126 if there was no session.
+
+Typechecking runs the watch expressions in the code, and one of them can do
+anything (see `suswa.code` in CONTRACT-4L.md). So UCM runs in macOS's sandbox:
+no network, no other programs, no writing outside a directory that is removed
+afterwards, and no reading of anyone's files. On another system the script
+refuses to run.
+}}
+suswa.code.internal.script : Text
+suswa.code.internal.script =
+  Text.join
+    "\n"
+    [ "ucm=$1 base=$2 seconds=$3; shift 3"
+    , "umask 077"
+    , "[ -x /usr/bin/sandbox-exec ] || { echo \"there is no sandbox on this system\" >&2; exit 126; }"
+    , "ucm=$(readlink -f \"$ucm\") && base=$(readlink -f \"$base\") || { echo \"UCM or its codebase is missing\" >&2; exit 125; }"
+    , "work=$(mktemp -d \"${TMPDIR:-/tmp}/suswa-code.XXXXXX\") && work=$(cd \"$work\" && pwd -P) || exit 125"
+    , "trap 'rm -rf \"$work\"' EXIT"
+    , "db=$work/box/codebase/.unison/v2"
+    , "mkdir -p \"$db\" \"$work/box/tmp\" && cd \"$work/box\" || exit 125"
+    , "cp -c \"$base\" \"$db/unison.sqlite3\" 2>/dev/null || cp \"$base\" \"$db/unison.sqlite3\" || exit 125"
+    , "chmod u+w \"$db/unison.sqlite3\""
+    , "cat > source.u"
+    , "printf '%s\\n' \"$@\" quit > \"$work/commands\""
+    , "cat > \"$work/profile\" <<'END'"
+    , "(version 1)"
+    , "(allow default)"
+    , "(deny network*)"
+    , "(deny mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd.xpc\"))"
+    , "(deny appleevent-send)"
+    , "(deny signal (target others))"
+    , "(deny process-info* (target others))"
+    , "(deny process-exec)"
+    , "(allow process-exec (literal \"/bin/bash\") (literal \"/usr/bin/env\") (literal \"/usr/bin/dirname\") (literal \"/usr/bin/readlink\") (literal \"/usr/bin/security\") (subpath (param \"UCM\")))"
+    , "(deny file-write*)"
+    , "(allow file-write* (subpath (param \"BOX\")) (literal \"/dev/null\"))"
+    , "(deny file-read-data (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/Library/Keychains\"))"
+    , "(allow file-read-data (subpath (param \"BOX\")) (subpath (param \"UCM\")))"
+    , "END"
+    , "ulimit -c 0; ulimit -f 400000"
+    , "perl -e 'my $t = shift; my $p = fork; if (!$p) { setpgrp(0, 0); exec {$ARGV[0]} @ARGV; exit 127 }"
+    , "  $SIG{ALRM} = sub { kill \"KILL\", -$p; waitpid $p, 0; exit 124 }; alarm $t;"
+    , "  waitpid $p, 0; my $c = $?; kill \"KILL\", -$p; exit($c >> 8 || $c & 127)' \"$seconds\" \\"
+    , "  /usr/bin/env -i HOME=\"$work/box/tmp\" TMPDIR=\"$work/box/tmp\" XDG_CONFIG_HOME=\"$work/box/tmp\" PATH=/usr/bin:/bin TERM=dumb LANG=en_US.UTF-8 \\"
+    , "  /usr/bin/sandbox-exec -D BOX=\"$work/box\" -D UCM=\"$(dirname \"$ucm\")\" -f \"$work/profile\" \\"
+    , "  \"$ucm\" -c \"$work/box/codebase\" --no-file-watch -p scratch/main < \"$work/commands\" > \"$work/log\" 2>&1"
+    , "code=$?"
+    , "if [ -f result ] && [ ! -L result ] && [ \"$(wc -c < result)\" -le 20000000 ]; then cat result; fi"
+    , "exec 1>&-"
+    , "head -c 400000 \"$work/log\" | perl -pe 's/\\e\\[[0-9;?]*[A-Za-z]|[\\x01\\x02]//g' >&2"
+    , "exit $code"
+    ]
+
+{{
+One UCM session of at most `seconds`: the `source` it can load as `source.u`,
+and its commands, each on one line. Returns what the session wrote to the file
+`result` (empty if nothing) and what UCM said to each command. Raises if the
+time was up or there was no session.
+}}
+suswa.code.internal.session :
+  Ucm -> Nat -> Text -> [Text] ->{IO, Exception} (Bytes, [Text])
+suswa.code.internal.session ucm seconds source commands =
+  use Handle close
+  use Nat - toText
+  (Ucm u) = ucm
+  args =
+    ["-c", internal.script, "code", u@program, u@codebase, toText seconds]
+      List.++ commands
+  (inp, out, err, p) = Process.start "/bin/bash" args
+  use Text ++
+  _ = catch do putBytes inp (Text.toUtf8 source)
+  _ = catch do close inp
+  result = getAllBytes out
+  said = getAllBytes err
+  close out
+  close err
+  code = Process.wait p
+  log = match fromUtf8.impl said with
+    Right t -> t
+    Left _  -> ""
+  if code === 124 then
+    raiseGeneric ("it took longer than " ++ toText seconds ++ " s") ()
+  else
+    if code === 0 then (result, internal.answers log)
+    else
+      raiseGeneric
+        ("UCM failed: " ++ Text.take 500 (Text.drop (Text.size log - 500) log))
+        ()
+
+{{
+Text without the empty lines and the spaces that UCM puts around its answers.
+}}
+suswa.code.internal.tidy : Text -> Text
+suswa.code.internal.tidy t =
+  use List dropWhile reverse
+  isBlank l = Text.isEmpty (trim l)
+  lines = dropWhile isBlank (Text.lines t)
+  Text.join "\n" (reverse (dropWhile isBlank (reverse lines)))
+
+{{
+A line without what is between double quotes.
+}}
+suswa.code.internal.withoutTexts : Text -> Text
+suswa.code.internal.withoutTexts line =
+  parts = splitOnText "\"" line
+  Text.join
+    " "
+    (List.map
+      Tuple.at1
+      (List.filter (cases (_, i) -> Nat.isEven i) (List.indexed parts)))
+
+suswa.code.Limits.default : Limits
+suswa.code.Limits.default = Limits {millis: 20000, requests: 200}
+
+test> suswa.code.tests.advice = 
+  test.verify do
+    use test ensureEqual
+    size t = List.size (internal.advice t)
+    ensureEqual
+      (size "main = do\n  List.map (x -> x + 1) [1] |> f' \"let \\\\ in 'a'\"")
+      0
+    ensureEqual (size "f = List.map (\\x -> x) [1]") 1
+    ensureEqual (size "f = c === 'e'") 1
+    ensureEqual (size "f = let x = 1 in x") 1
+    ensureEqual (size "f :: Nat") 1
+    ensureEqual (size "f = List.count (=== w) ws") 1
+    ensureEqual (size "f = match x with Some n -> n | None -> 0") 1
+    ensureEqual (size "f = show (fst p)") 1
+
+test> suswa.code.tests.answers = 
+  test.verify do
+    use internal answers
+    use test ensureEqual
+    log =
+      """
+      banner
+      scratch/main> 
+        1. a.b : Nat
+                 -> Text
+        2. a.c : Nat
+      
+      scratch/main> 
+        gone
+      scratch/main> 
+      """
+    ensureEqual
+      (answers log)
+      ["  1. a.b : Nat\n           -> Text\n  2. a.c : Nat", "  gone"]
+    ensureEqual
+      (List.flatMap found (answers log)) ["a.b : Nat -> Text", "a.c : Nat"]
+    ensureEqual (answers "") []
+
+test> suswa.code.tests.argument = 
+  test.verify do
+    use test ensureEqual
+    ok t = Either.toOptional (catch do internal.argument t)
+    ensureEqual (ok " List.map  Text.size ") (Some "List.map Text.size")
+    ensureEqual (ok ": Text -> [Text]") (Some ": Text -> [Text]")
+    ensureEqual
+      (List.map ok ["", "  ", "a\nrun b", "a\rb", "`x`", "--all x", "a --b"])
+      (List.fill 7 None)
+
+test> suswa.code.tests.checked = 
+  test.verify do
+    use internal checked
+    use test ensureEqual
+    ensureEqual
+      (checked
+        "  Loading changes detected in source.u.\n\n  + a : Nat\n\n  Run `update` to apply these changes to your codebase.")
+      (Right "  + a : Nat")
+    ensureEqual
+      (checked
+        "  Loading changes detected in source.u.\n\n  source.u:1:1\n  bad")
+      (Left "  source.u:1:1\n  bad")
+    ensure (Either.isLeft (checked ""))
+
+test> suswa.code.tests.errorNames = test.verify do
+  use test ensureEqual
+  source =
+    """
+    main = do
+      x = List.sorted [1]
+      helper x "not me" Text.joined
+    helper a b = a
+    """
+  why =
+    """
+      source.u:2:7
+      I couldn't figure out what List.sorted refers to here:
+        2 |   x = List.sorted [1]
+        3 |   helper x
+    """
+  ensureEqual (errorLines why) [2, 3]
+  ensureEqual (namesAt source [2, 3]) ["List.sorted", "Text.joined"]
+  ensureEqual (namesAt source [99]) []
+  ensureEqual (namesAt "f : '{Exception} Text -> Map.Map" [1]) ["Map.Map"]
+
+suswa.code.tests.io.execute : '{IO} [Result]
+suswa.code.tests.io.execute = do
+  test.verify do
+    use Codebase find
+    use Nat + - <
+    use Text ++ join
+    use test ensureEqual
+    limits = Limits {millis: 500, requests: 5}
+    result = outcome limits
+    says part = cases
+      Left e  -> ensure (Text.contains part e)
+      Right t -> test.raiseFailure ("it ended with " ++ t) ()
+    ensureEqual (result do "hi") (Right "hi")
+    ensureEqual (result do join "," (find "a")) (Right "a,a")
+    ensureEqual (result do docs (join "" (find "b"))) (Right "bb")
+    says "mine" (result do raiseGeneric "mine" ())
+    says "no such name" (result do Codebase.view "x")
+    ensure (Either.isLeft (result do bug "broken"))
+    spin : Nat -> Nat
+    spin n = if n === 0 then 0 else spin (n + 1)
+    t0 = nowMillis()
+    says "computed for longer" (result do Nat.toText (spin 1))
+    ensure (nowMillis() - t0 < 5000)
+    many : Nat ->{Codebase} Text
+    many n =
+      _ = docs "x"
+      many (n + 1)
+    says "more than 5 requests" (result do many 0)
+
+{{
+What becomes of a snippet, with stand-ins for what it can ask.
+}}
+suswa.code.tests.outcome :
+  Limits -> '{Exception, Knowledge, Codebase} Text ->{IO} Either Text Text
+suswa.code.tests.outcome limits snippet =
+  answering : abilities.Request {Codebase} a ->{IO, Exception} a
+  answering = cases
+    { a } -> a
+    { Codebase.find q -> resume } ->
+      r = [q, q]
+      handle resume r with answering
+    { Codebase.view _ -> resume } ->
+      r = raiseGeneric "no such name" ()
+      handle resume r with answering
+    { docs q -> resume } -> handle resume q with answering
+    { Codebase.typecheck q -> resume } ->
+      handle resume (Right q) with answering
+  run = do knowledge.none do handle code.execute limits snippet with answering
+  Either.mapLeft Failure.message (catchAll run)
+
+{{
+The tool that runs code. It counts as one that {Reads}, because what a snippet
+can ask for changes nothing.
+}}
+suswa.code.tool : Ucm -> tools.Tool {g, IO, Exception, Knowledge}
+suswa.code.tool ucm =
+  use Text ++
+  go : Json ->{g, IO, Exception, Knowledge} Text
+  go input =
+    match compile ucm (textArg "source" input) with
+      Left why ->
+        internal.failWith ("It doesn't compile, so nothing ran.\n\n" ++ why)
+      Right snippet -> Ucm.run ucm do code.execute Limits.default snippet
+  tools.Tool.Tool {effect: Reads, most: Some 20000, run: go, spec: toolSpec}
+
+suswa.code.toolSpec : ToolSpec
+suswa.code.toolSpec =
+  ToolSpec
+    "run"
+    "Compile and run a Unison program and return its text. Its main has the type '{Knowledge, Codebase, Exception} Text. The result, or the compiler's errors, come back to you."
+    (schemaOf
+      [ ( "source"
+        , "string"
+        , "The complete Unison source, with a definition called main"
+        , true
+        )
+      ])
+
+suswa.code.Ucm.ask : Ucm -> Text -> Text ->{IO, Exception} Text
+suswa.code.Ucm.ask ucm command query =
+  use Text ++
+  (_, answers) = session ucm 30 "" [command ++ " " ++ internal.argument query]
+  Text.join "\n" answers
+
+suswa.code.Ucm.find : Ucm -> Text ->{IO, Exception} [Text]
+suswa.code.Ucm.find ucm query =
+  List.take 60 (found (Ucm.ask ucm "find.all" query))
+
+{{
+Answers {type Codebase} from UCM sessions, each on a fresh copy of the
+codebase. A query that UCM can't take, or a session that fails, raises.
+}}
+suswa.code.Ucm.run :
+  Ucm -> '{g, IO, Exception, Codebase} a ->{g, IO, Exception} a
+suswa.code.Ucm.run ucm thunk = handle thunk() with Ucm.run.handler ucm
+
+suswa.code.Ucm.run.handler :
+  Ucm -> abilities.Request {Codebase} a ->{IO, Exception} a
+suswa.code.Ucm.run.handler ucm = cases
+  { a }                                   -> a
+  { Codebase.find q -> resume }           ->
+    r = Ucm.find ucm q
+    handle resume r with suswa.code.Ucm.run.handler ucm
+  { Codebase.view names -> resume }       ->
+    r = Ucm.ask ucm "view" names
+    handle resume r with suswa.code.Ucm.run.handler ucm
+  { docs name -> resume }                 ->
+    r = Ucm.ask ucm "docs" name
+    handle resume r with suswa.code.Ucm.run.handler ucm
+  { Codebase.typecheck source -> resume } ->
+    r = Ucm.typecheck ucm source
+    handle resume r with suswa.code.Ucm.run.handler ucm
+
+suswa.code.Ucm.typecheck : Ucm -> Text ->{IO, Exception} Either Text Text
+suswa.code.Ucm.typecheck ucm source =
+  (_, answers) = session ucm compileSeconds source ["load source.u"]
+  internal.checked (Text.join "\n" answers)
+
+---- Anything below this line is ignored by Unison.
+

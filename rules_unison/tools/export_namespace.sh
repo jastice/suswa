@@ -10,8 +10,11 @@ declare -F die > /dev/null || { printf 'rules_unison: common.sh not found from %
 
 usage() {
   cat >&2 <<'EOF'
-usage: export_namespace.sh --ucm UCM --codebase DB|SLICE.usync --namespace NS [--namespace NS ...] --out OUT.u
+usage: export_namespace.sh --ucm UCM --codebase DB|SLICE.usync --namespace NS --out DIR
                            [--project PROJECT] [--branch BRANCH]
+
+Writes DIR/CHILD.u for each child namespace NS.CHILD, and the definitions that
+sit directly in NS to DIR/<last segment of NS>.u.
 EOF
   exit 2
 }
@@ -21,13 +24,13 @@ DB=""
 OUT=""
 PROJECT=""
 BRANCH="main"
-NAMESPACES=()
+NAMESPACE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --ucm) UCM="$2"; shift 2 ;;
     --codebase) DB="$2"; shift 2 ;;
-    --namespace) NAMESPACES+=("$2"); shift 2 ;;
+    --namespace) NAMESPACE="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --project) PROJECT="$2"; shift 2 ;;
     --branch) BRANCH="$2"; shift 2 ;;
@@ -35,7 +38,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "${DB}" && -n "${OUT}" && "${#NAMESPACES[@]}" -gt 0 ]] || usage
+[[ -n "${DB}" && -n "${OUT}" && -n "${NAMESPACE}" ]] || usage
 
 [[ "${UCM}" != */* ]] || UCM="$(abs_path "${UCM}")"  # We cd below.
 OUT_ABS="$(abs_path "${OUT}")"
@@ -45,18 +48,47 @@ open_codebase "${DB_ABS}" "${WORK}/codebase"
 
 {
   context_commands
-  printf 'edit.namespace %s\n' "${NAMESPACES[*]}"
+  printf 'ls %s\n' "${NAMESPACE}"
   printf 'quit\n'
-} > "${WORK}/export.commands"
+} > "${WORK}/ls.commands"
+run_ucm "${WORK}/codebase" "${WORK}/ls.commands" "${WORK}/ls.output"
+# Numbered entries: `name.` is a namespace, `name` a term or type.
+strip_output < "${WORK}/ls.output" \
+  | awk '/^[[:space:]]*[0-9]+\.[[:space:]]/ { print $2 }' > "${WORK}/entries"
 
-# edit.namespace writes scratch.u into the current directory.
-mkdir -p "${WORK}/out"
-(cd "${WORK}/out" && run_ucm "${WORK}/codebase" "${WORK}/export.commands" "${WORK}/export.output")
+# export_file FILE COMMAND: write what `edit` COMMAND prints to DIR/FILE.u.
+# Each file gets its own UCM run, since `edit` adds to an existing scratch.u.
+export_file() {
+  local dir="${WORK}/files/$1"
+  [[ ! -e "${OUT_ABS}/$1.u" ]] || die "two exports would be named $1.u"
+  mkdir -p "${dir}"
+  {
+    context_commands
+    printf '%s\n' "$2"
+    printf 'quit\n'
+  } > "${dir}/commands"
+  (cd "${dir}" && run_ucm "${WORK}/codebase" "${dir}/commands" "${dir}/output")
+  if [[ ! -s "${dir}/scratch.u" ]]; then
+    cat "${dir}/output" >&2
+    die "export produced no definitions for: $2"
+  fi
+  cp "${dir}/scratch.u" "${OUT_ABS}/$1.u"
+}
 
-if [[ ! -s "${WORK}/out/scratch.u" ]]; then
-  cat "${WORK}/export.output" >&2
-  die "export produced no definitions for: ${NAMESPACES[*]}"
+mkdir -p "${OUT_ABS}"
+direct=()
+while IFS= read -r entry; do
+  if [[ "${entry}" == *. ]]; then
+    export_file "${entry%.}" "edit.namespace ${NAMESPACE}.${entry%.}"
+  else
+    direct+=("${NAMESPACE}.${entry}")
+  fi
+done < "${WORK}/entries"
+if [[ "${#direct[@]}" -gt 0 ]]; then
+  export_file "${NAMESPACE##*.}" "edit ${direct[*]}"
 fi
 
-mkdir -p "$(dirname "${OUT_ABS}")"
-cp "${WORK}/out/scratch.u" "${OUT_ABS}"
+compgen -G "${OUT_ABS}/*.u" > /dev/null || {
+  cat "${WORK}/ls.output" >&2
+  die "export produced no definitions for: ${NAMESPACE}"
+}

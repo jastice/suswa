@@ -4,10 +4,13 @@ The Worker, its bucket and its queue keep the project's old name, agentmem. Its
 token secret is now `SUSWA_TOKEN`; a Worker deployed before the rename needs it
 set again.
 
-One Cloudflare Worker between Telegram, R2 and the Grok Bot routine. The exact
-HTTP contract is `../CONTRACT-4G.md`; this Worker keeps no memory logic.
+Part of the hosted shape of suswa, not of the
+[local service](../docs/CONTRACT-4L.md). One Cloudflare Worker between Telegram,
+R2 and the [harness](../docs/CONTRACT-4A.md). The exact HTTP contract is
+[CONTRACT-4G](../docs/CONTRACT-4G.md); this Worker keeps no memory logic. The
+`GROK_WEBHOOK_*` secrets point at the harness.
 
-- `/telegram`: Telegram webhook -> content filter -> per-chat Durable Object (`ChatRoom`) -> turn webhook to the routine.
+- `/telegram`: Telegram webhook -> content filter -> per-chat Durable Object (`ChatRoom`) -> turn webhook to the harness.
 - `/mem`: git-object store in R2 (`objects/<sha1>`), refs with compare-and-set in the `RefStore` Durable Object.
 - `/chat`: read the open turn, close it (the Worker sends the reply to Telegram).
 - `/jobs`: summary jobs in, results out; a Queue consumer runs Workers AI.
@@ -26,8 +29,8 @@ npx wrangler queues create agentmem-jobs
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET   # any random string; also given to setWebhook below
 npx wrangler secret put TELEGRAM_BOT_TOKEN        # from BotFather
 npx wrangler secret put SUSWA_TOKEN            # bearer token for every non-Telegram route
-npx wrangler secret put GROK_WEBHOOK_URL          # the routine's webhook URL
-npx wrangler secret put GROK_WEBHOOK_KEY          # the routine's webhook key
+npx wrangler secret put GROK_WEBHOOK_URL          # the harness's /turn URL
+npx wrangler secret put GROK_WEBHOOK_KEY          # the harness's HARNESS_WEBHOOK_KEY
 
 npx wrangler deploy
 ```
@@ -45,10 +48,10 @@ curl -sS "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
   -d 'allowed_updates=["message"]'
 ```
 
-The routine webhook body is `{turnId, chat, head, attempt, truncated, messages:[{from, text}]}`
+The webhook body is `{turnId, chat, head, attempt, truncated, messages:[{from, text}]}`
 with no memory, and at most `WEBHOOK_BODY_CHARS` characters of JSON: the Worker
 shortens message texts (newest first, to at least 200 characters), then drops the
-oldest messages, and sets `truncated`. The run fetches the full turn from
+oldest messages, and sets `truncated`. The harness fetches the full turn from
 `GET /chat/<id>/turn`.
 
 ## Local run and tests

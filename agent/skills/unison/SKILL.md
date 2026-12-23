@@ -91,7 +91,7 @@ over memory.
   FFI callbacks, and fixes `TVar.state`. Move a project to it with `upgrade`,
   not by hand.
 - After changing a project, run `bazel run //:src_update` to
-  refresh the reviewable `src/suswa.u` export.
+  refresh the text export in `src/unison/`.
 - Validate with `bazel test //...` (Unison tests + export freshness).
 - Git merges of the codebase go through UCM (`tools/git/merge-codebase.sh`);
   run `tools/git/install.sh` once per clone.

@@ -1,0 +1,3135 @@
+{{
+Limits and instructions of a run. `instructions` is the system prompt,
+`maxRounds` the most model calls in a turn, `maxTokens` the output cap of each.
+With `replyTool` the model answers by calling the `reply` tool. Without it that
+tool isn't offered, and the answer is the text of the response that calls no
+tool. Model servers can stream such an answer, where they hold a tool call back
+until it is complete.
+}}
+type suswa.harness.loop.LoopConfig
+  = { instructions : Text,
+      maxRounds : Nat,
+      maxTokens : Nat,
+      replyTool : Boolean }
+
+{{
+How a run of {runTurn} ended. `NoTurn`: the Worker has no open turn.
+`AlreadyAnswered turn`: the turn's messages were answered before, and `begin`
+closed it. `Replied turn head rounds usage`: the turn was answered and closed;
+`head` is the agent head after the reply (what `turn.reply` returns), `rounds`
+the number of model calls and `usage` their summed token counts.
+}}
+type suswa.harness.loop.TurnOutcome
+  = AlreadyAnswered TurnId
+  | NoTurn
+  | Replied TurnId ObjectId Nat Usage
+
+{{
+Settings of the webhook server. `host` is the address to bind (use `127.0.0.1`:
+only the Cloudflare Tunnel on the same machine connects), `port` the TCP port,
+and `webhookKey` the secret the Worker sends as `Authorization: Bearer <key>`.
+An empty key rejects every request.
+}}
+type suswa.harness.server.Config
+  = { host : Text, port : Nat, webhookKey : Text }
+
+{{
+Runs a turn handler per chat, off the caller's thread.
+
+* At most one handler runs per chat at a time.
+* A `dispatch` for a chat that is running sets a "run again" mark holding the
+  newest turn id; the handler runs once more when the current run ends, so
+  several dispatches in the meantime fold into one rerun.
+* Different chats run in parallel.
+* A handler that raises is logged to stderr and the chat is released as usual.
+
+`chats` holds one entry per running chat: `None` while nothing is waiting,
+`Some turn` when a rerun is due.
+}}
+type suswa.harness.server.Dispatcher
+  = { chats : Ref {IO} (Map Int (Optional TurnId)),
+      handler : ChatId -> TurnId ->{IO, Exception} () }
+
+{{
+What the server does with a request: answer it, or answer 200 and dispatch a
+turn.
+}}
+type suswa.harness.server.RouteDecision
+  = Dispatch ChatId TurnId
+  | Reply HttpResponse
+
+{{
+Everything `suswa.harness.main` needs, read once at start:
+
+* `remote`: where the Worker is and the token (`SUSWA_URL`, `SUSWA_TOKEN`);
+* `anthropic`: the Messages API key and model (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_MODEL`);
+* `server`: host, port and the key of the webhook (`HARNESS_PORT`,
+  `HARNESS_WEBHOOK_KEY`);
+* `stateDir`: the directory for the harness's local state (`SUSWA_STATE`);
+* `turnTimeout`: how long one turn may run before it is cut off
+  (`HARNESS_TURN_TIMEOUT_SECONDS`).
+
+The fields hold secrets (the token and the keys), so never print a whole
+`Settings`. Read one with {{
+docLink (docEmbedTermLink do harness.Settings.parse) }} or
+{{ docLink (docEmbedTermLink do harness.Settings.fromEnv) }}.
+}}
+type suswa.harness.Settings
+  = { remote : remote.Config,
+      anthropic : anthropic.Config,
+      server : harness.server.Config,
+      stateDir : Text,
+      turnTimeout : Duration }
+
+{{
+A fake of the Anthropic Messages API for the harness check. Each turn: a call
+whose last message has no tool result is answered with a thinking block and a
+`note` call, the next one with a `reply` call. `seen` gets each request's
+headers and body.
+}}
+suswa.harness.e2e.anthropic :
+  Ref {IO} [([(Text, Text)], Json)] ->{IO, Exception} Nat
+suswa.harness.e2e.anthropic seen =
+  use Json nat object
+  use List :+
+  use Nat +
+  use Text ++
+  use json at items
+  use ref atomically
+  turns = IO.ref 0
+  testing.serve
+    (req conn ->
+      let
+        body = json.parse (Req.body req)
+        _ = atomically seen (rs -> (rs :+ (Req.headers req, body), ()))
+        last = List.last (items (at ["messages"] body))
+        content = items (at ["content"] (Optional.getOrElse Null last))
+        result = List.any (b -> str (at ["type"] b) === "tool_result") content
+        turn =
+          if result then Ref.read turns
+          else atomically turns (n -> (n + 1, n + 1))
+        n = Nat.toText turn
+        call id name text =
+          object
+            [ ("type", Json.text "tool_use")
+            , ("id", Json.text (id ++ n))
+            , ("name", Json.text name)
+            , ("input", object [("text", Json.text text)])
+            ]
+        blocks =
+          if result then [call "tu_reply_" "reply" ("Hello Ann, reply " ++ n)]
+          else
+            [ object
+                [ ("type", Json.text "thinking")
+                , ("thinking", Json.text "")
+                , ("signature", Json.text ("sig-" ++ n))
+                ]
+            , call
+                "tu_note_" "note" ("fact from turn " ++ n ++ ": Ann likes tea")
+            ]
+        usage =
+          object
+            [ ("input_tokens", nat 100)
+            , ("output_tokens", nat 10)
+            , ("cache_read_input_tokens", nat 50)
+            , ("cache_creation_input_tokens", nat 5)
+            ]
+        respondJson
+          conn
+          200
+          (object
+            [ ("id", Json.text "msg")
+            , ("type", Json.text "message")
+            , ("role", Json.text "assistant")
+            , ("model", at ["model"] body)
+            , ("content", Json.array blocks)
+            , ("stop_reason", Json.text "tool_use")
+            , ("usage", usage)
+            ]))
+
+{{
+The checks of {harness.e2e.main} on the four requests of two turns.
+}}
+suswa.harness.e2e.checkRequests : [([(Text, Text)], Json)] ->{Exception} ()
+suswa.harness.e2e.checkRequests seen =
+  use List head size
+  use Optional getOrElse
+  use Text ++ contains
+  check = testing.check
+  at = json.at
+  items = json.items
+  str = json.str
+  check
+    (size seen === 4)
+    ("expected 4 model calls, not " ++ Nat.toText (size seen))
+  check
+    (List.all
+      (r ->
+        testing.header "anthropic-version" (Tuple.at1 r) === Some "2026-10-21")
+      seen)
+    "api version"
+  body i = getOrElse Null (Optional.map Tuple.at2 (List.at i seen))
+  echoed i signature =
+    said =
+      List.filter
+        (m -> str (at ["role"] m) === "assistant")
+        (items (at ["messages"] (body i)))
+    first = head (items (at ["content"] (getOrElse Null (List.last said))))
+    check
+      (Optional.map
+        (b ->
+          ( str (at ["type"] b)
+          , str (at ["thinking"] b)
+          , str (at ["signature"] b)
+          ))
+        first
+        === Some ("thinking", "", signature))
+      "thinking block not echoed verbatim"
+  echoed 1 "sig-1"
+  echoed 3 "sig-2"
+  opening = getOrElse Null (head (items (at ["messages"] (body 2))))
+  text =
+    match at ["content"] opening with
+      Json.Text t -> t
+      blocks ->
+        Text.join " " (List.map (b -> str (at ["text"] b)) (items blocks))
+  check
+    (contains "Ann likes tea" text
+      && contains "reply 1" text)
+    "turn 2 does not see turn 1's memory"
+  check
+    (contains "cache_control" (Json.toText (at ["system"] (body 0))))
+    "no cache_control on system"
+
+{{
+End-to-end check of the compiled harness against the fake Worker and a fake
+Anthropic API, all on this machine: two turns of one chat, each a `note` (with
+a thinking block) then a `reply`. The argument is the harness's launcher.
+}}
+suswa.harness.e2e.main : '{IO, Exception} ()
+suswa.harness.e2e.main =
+  do
+    use Bytes empty
+    use Resp status
+    use Text ++
+    use json parse
+    use testing http until
+    check = testing.check
+    at = json.at
+    items = json.items
+    str = json.str
+    harness = match getArgs() with
+      [path] -> path
+      _      -> raiseGeneric "usage: harness-e2e <harness>" ()
+    testing.withDir
+      (dir ->
+        let
+          log = dir ++ "/harness.log"
+          seen = IO.ref []
+          worker = worker.start "tok"
+          model = e2e.anthropic seen
+          port = tests.freePort()
+          url p = "http://127.0.0.1:" ++ Nat.toText p
+          proc =
+            spawn
+              log
+              [ ("SUSWA_URL", url worker)
+              , ("SUSWA_TOKEN", "tok")
+              , ("ANTHROPIC_API_KEY", "sk-fake")
+              , ("ANTHROPIC_BASE_URL", url model ++ "/")
+              , ("HARNESS_WEBHOOK_KEY", "hook")
+              , ("HARNESS_PORT", Nat.toText port)
+              , ("SUSWA_STATE", dir ++ "/state")
+              ]
+              [harness]
+          context _ = "--- harness log\n" ++ testing.tail 4000 log
+          get p path = parse (Resp.body (http p "GET" path [] empty))
+          post p path headers body =
+            http p "POST" path headers (Text.toUtf8 body)
+          replies _ =
+            List.map
+              (r -> str (at ["text"] r))
+              (items (at ["replies"] (get worker "/_test/replies")))
+          turn n text =
+            use Json nat object
+            use Nat + >=
+            i = Nat.toText n
+            message =
+              object
+                [ ("updateId", nat n)
+                , ("messageId", nat n)
+                , ("from", Json.text "Ann")
+                , ("date", nat (1700000000 + n))
+                , ("text", Json.text text)
+                ]
+            opened =
+              post
+                worker
+                "/_test/turn"
+                []
+                (Json.toText
+                  (object
+                    [ ("chat", Number "-100")
+                    , ("messages", Json.array [message])
+                    ]))
+            tid = str (at ["turnId"] (parse (Resp.body opened)))
+            hook =
+              post
+                port
+                "/turn"
+                [("Authorization", "Bearer hook")]
+                ("{\"turnId\":\""
+                  ++ tid
+                  ++ "\",\"chat\":-100,\"head\":null,\"attempt\":1,\"truncated\":false,\"messages\":[]}")
+            printLine
+              ("turn "
+                ++ i
+                ++ " opened: "
+                ++ tid
+                ++ "; webhook: "
+                ++ Nat.toText (status hook))
+            until 30 ("reply " ++ i) context do List.size replies() >= n
+          checks _ =
+            until 20 "the harness to listen" context do
+              status (http port "GET" "/health" [] empty) === 200
+            refused =
+              post
+                port
+                "/turn"
+                [("Authorization", "Bearer nope")]
+                "{\"chat\":-100,\"turnId\":\"x\"}"
+            check
+              (status refused === 401)
+              ("a bad key got " ++ Nat.toText (status refused))
+            turn 1 "hi there"
+            turn 2 "what do I like?"
+            check
+              (replies() === ["Hello Ann, reply 1", "Hello Ann, reply 2"])
+              ("replies were " ++ Text.join "|" replies())
+            chat = get worker "/_test/chat/-100"
+            check (at ["turn"] chat === Null) "a turn is still open"
+            check
+              (List.isEmpty (items (at ["inbox"] chat)))
+              "the inbox is not empty"
+            check (at ["head"] chat !== Null) "no head is set"
+            checkRequests (Ref.read seen)
+            printLine context()
+            printLine "OK"
+          result = catch checks
+          Proc.kill proc
+          match result with
+            Right _ -> ()
+            Left e  -> Exception.raise e)
+
+{{
+The webhook handler: runs one turn of `chat` with {runTurn} (default loop and
+turn settings) over the Anthropic handler, the Worker's relay and the chat's
+own local object cache ({Settings.chatCacheDir}), and logs one line ({turnLog})
+to stderr. `turnId` is the webhook's turn, for the log only.
+
+The whole turn runs under the {type harness.Settings}'s `turnTimeout`. A
+timeout raises, so the dispatcher logs it and the Worker's retry, which finds
+the turn still open, runs it again. Any other failure propagates too.
+
+Each chat gets its own {type remote.Cache} directory rather than one shared
+one, because the dispatcher runs different chats at the same time and a shared
+cache is not safe then: two `put`s of the same new object write its pending
+marker at once, and the second `writeFile` fails with "resource busy (file is
+locked)", which would fail a turn. The dispatcher runs at most one turn per
+chat, so a chat's own directory has one user at a time. The cost is that
+objects are not shared between chats (each chat's first turn fetches what it
+needs from the Worker).
+}}
+suswa.harness.handleTurn :
+  harness.Settings -> ChatId -> TurnId ->{IO, Exception} ()
+suswa.harness.handleTurn s chat turnId =
+  use Text ++ ==
+  cache = Cache.open (remote s) (chatCacheDir s chat)
+  run : '{IO, Exception, Random, Threads} TurnOutcome
+  run =
+    do
+      timeout (turnTimeout s) do
+        runCached cache do
+          remote.runRelay (remote s) do
+            anthropic.run (Settings.anthropic s) do
+              runTurn LoopConfig.default TurnConfig.default chat
+  outcome =
+    match catch do Threads.run run with
+      Right o -> o
+      Left f ->
+        if Failure.message f == "timeout" then
+          raiseGeneric
+            ("the turn timed out after "
+              ++ Duration.toText (turnTimeout s)
+              ++ "; the Worker will retry it")
+            ()
+        else Exception.raise f
+  logLine (turnLog chat turnId outcome)
+
+{{
+The system prompt: how to read the memory text and the three tools. Keep it
+short.
+}}
+suswa.harness.loop.defaultInstructions : Text
+suswa.harness.loop.defaultInstructions =
+  lines =
+    [ "You are the assistant of a Telegram chat. The chat may be a group with several senders; each message says who wrote it."
+    , "Your memory of the chat is in the first message: a view of the conversation so far, with this turn's new messages at the end."
+    , "It is a list of one-line summaries, id|text, that starts with how to read it. To see what is under a line, call zoom with its id. What a line only hints at, open before you rely on it."
+    , "Use note for facts worth keeping across turns, such as names, preferences and decisions. Notes appear in later views."
+    , "Answer exactly once, by calling reply with your answer. That ends the turn. Write plain text for Telegram: short, no Markdown headings or tables."
+    ]
+  Text.join "\n\n" lines
+
+suswa.harness.loop.internal.addUsage : Usage -> Usage -> Usage
+suswa.harness.loop.internal.addUsage a b =
+  use Nat +
+  use Usage input output
+  Usage
+    (input a + input b)
+    (output a + output b)
+    (cacheRead a + cacheRead b)
+    (cacheWrite a + cacheWrite b)
+
+suswa.harness.loop.internal.asCall : Block -> Optional (Text, Text, Json)
+suswa.harness.loop.internal.asCall = cases
+  ToolUse i n j -> Some (i, n, j)
+  _             -> None
+
+suswa.harness.loop.internal.asText : Block -> Optional Text
+suswa.harness.loop.internal.asText = cases
+  TextBlock s -> Some s
+  _           -> None
+
+{{
+Runs one tool call and returns its result block, and the new agent head when
+the call was a `reply` that closed the turn. Tools that aren't the loop's own
+go to {type Tools}. Failures of a tool become an error result, except the
+failure of `turn.reply` itself, which propagates.
+}}
+suswa.harness.loop.internal.callTool :
+  TurnConfig
+  -> ChatId
+  -> TurnId
+  -> (Text, Text, Json)
+  ->{MemStore, Exception, Relay, Tools} (Block, Optional ObjectId)
+suswa.harness.loop.internal.callTool tcfg chat t = cases
+  (id, name, input) ->
+    if name Text.== "reply" then
+      match catch do textArg "text" input with
+        Left f ->
+          ( Block.ToolResult id (internal.nonEmpty (Failure.message f)) true
+          , None
+          )
+        Right txt ->
+          if Text.isEmpty (trim txt) then
+            ( Block.ToolResult
+                id
+                "the reply text is empty; call reply again with your answer"
+                true
+            , None
+            )
+          else
+            use Text ++
+            h = turn.reply tcfg chat (Some t) txt
+            ( Block.ToolResult id ("replied " ++ ObjectId.toHex h) false
+            , Some h
+            )
+    else
+      use Block ToolResult
+      use internal nonEmpty
+      own =
+        List.find (x -> tools.Tool.name x === name) (memoryTools tcfg chat t)
+      r = match own with
+        Some tool -> Tool.perform tool input
+        None      -> Tools.call name input
+      match r with
+        Right out -> (ToolResult id (nonEmpty out) false, None)
+        Left why  -> (ToolResult id (nonEmpty why) true, None)
+
+{{
+Cuts a tool result longer than {{ docLink (docEmbedTermLink do maxResultChars)
+}} characters to that length and adds a line saying it was cut and that zooming
+into a child ID shows more. A shorter result is returned unchanged. The result
+goes back to the model in every later round, so a big `zoom` would be resent
+each time.
+}}
+suswa.harness.loop.internal.capResult : Text -> Text
+suswa.harness.loop.internal.capResult t =
+  use Nat >
+  use Text ++
+  if Text.size t > maxResultChars then
+    Text.take maxResultChars t
+      ++ "\n[result cut at "
+      ++ Nat.toText maxResultChars
+      ++ " characters; zoom into a child ID to see more]"
+  else t
+
+{{
+What the model is told after a response that the output limit cut off.
+}}
+suswa.harness.loop.internal.cutText : LoopConfig -> Text
+suswa.harness.loop.internal.cutText lc =
+  use Text ++
+  "Your last response was cut off by the output limit, so it was not used and nothing was sent to the chat. Answer again more briefly"
+    ++ (if replyTool lc then ", and finish by calling reply." else ".")
+
+{{
+The longest a tool result may be, in characters: 20000. Longer results are cut
+by {{ docLink (docEmbedTermLink do capResult) }}.
+}}
+suswa.harness.loop.internal.maxResultChars : Nat
+suswa.harness.loop.internal.maxResultChars = 20000
+
+{{
+The first message of a turn as model blocks: the view's prompt blocks in order,
+each a {CachedText} where the view puts a cache breakpoint (see
+{type ViewPrompt}: the system text, the base, the last collapsed entry, the
+last entry), then one text block with this turn's missing messages and the
+footer. Everything that changes every turn (the turn ID, the head, the counts)
+is in that last block, after every breakpoint, so the next turn's request
+repeats this one's view blocks byte for byte up to its breakpoints and reads
+them from the prompt cache. The handler keeps at most four breakpoints in all.
+}}
+suswa.harness.loop.internal.memoryBlocks : TurnMemory -> [Block]
+suswa.harness.loop.internal.memoryBlocks m =
+  use List :+
+  use Text ++
+  List.map viewBlock (ViewPrompt.blocks (TurnMemory.prompt m))
+    :+ TextBlock (TurnMemory.missing m ++ footer m)
+
+{{
+The tools for the agent's own memory in a turn. A note is part of the turn's
+memory, not an action in the world, so it isn't recorded as one.
+}}
+suswa.harness.loop.internal.memoryTools :
+  TurnConfig -> ChatId -> TurnId -> [tools.Tool {g, MemStore, Relay}]
+suswa.harness.loop.internal.memoryTools tcfg chat t =
+  use tools.Tool Tool
+  look input = capResult (turn.zoom tcfg chat (textArg "id" input))
+  keep input =
+    use Text ++
+    h = turn.note tcfg chat (Some t) (textArg "text" input)
+    "noted " ++ ObjectId.toHex h
+  zoom = Tool {effect: Reads, most: None, run: look, spec: toolSpecs.zoom}
+  note = Tool {effect: Reads, most: None, run: keep, spec: toolSpecs.note}
+  [zoom, note]
+
+suswa.harness.loop.internal.nonEmpty : Text -> Text
+suswa.harness.loop.internal.nonEmpty s =
+  if Text.isEmpty (trim s) then "(no output)" else s
+
+suswa.harness.loop.internal.notRun : Block -> Optional Block
+suswa.harness.loop.internal.notRun = cases
+  ToolUse i _ _ ->
+    Some
+      (Block.ToolResult
+        i "not run: the response was cut off by the output limit" true)
+  _ -> None
+
+suswa.harness.loop.internal.nudge :
+  LoopConfig -> [model.Message] -> [model.Message]
+suswa.harness.loop.internal.nudge lc msgs = nudgeWith (nudgeText lc) msgs
+
+{{
+What the model is told after a response with neither text nor a tool call.
+}}
+suswa.harness.loop.internal.nudgeText : LoopConfig -> Text
+suswa.harness.loop.internal.nudgeText lc =
+  if replyTool lc then
+    "You did not call the reply tool. Call reply now with your answer to the chat."
+  else "Your response had no text. Write your answer to the chat now."
+
+suswa.harness.loop.internal.nudgeWith :
+  Text -> [model.Message] -> [model.Message]
+suswa.harness.loop.internal.nudgeWith txt msgs =
+  use List :+
+  use model.Message Message
+  ask = TextBlock txt
+  match List.unsnoc msgs with
+    Some (init, last) ->
+      init :+ Message (Message.role last) (Message.content last :+ ask)
+    None -> [Message model.Role.User [ask]]
+
+suswa.harness.loop.internal.rounds :
+  LoopConfig
+  -> TurnConfig
+  -> ChatId
+  -> TurnId
+  -> [model.Message]
+  -> Nat
+  -> Usage
+  ->{MemStore, Exception, Model, Relay, Tools} TurnOutcome
+suswa.harness.loop.internal.rounds lc tcfg chat t msgs n usage =
+  use List :+ filterMap
+  use Nat + >=
+  use internal cutText
+  use model.Message Message
+  use model.Role Assistant User
+  if n >= maxRounds lc then
+    loop.internal.fail
+      ("harness: no reply after "
+        Text.++ Nat.toText n
+        Text.++ " rounds; the turn stays open for a retry")
+  else
+    use List ++
+    req =
+      Request
+        (LoopConfig.instructions lc)
+        msgs
+        (toolSpecs lc offered)
+        (LoopConfig.maxTokens lc)
+    resp = Model.complete req
+    usage2 = addUsage usage (Response.usage resp)
+    content = Response.content resp
+    calls = filterMap asCall content
+    text = trim (Text.join "\n" (filterMap loop.internal.asText content))
+    next ms =
+      suswa.harness.loop.internal.rounds lc tcfg chat t ms (n + 1) usage2
+    if Response.stop resp === MaxTokens then
+      if List.isEmpty calls
+        && Text.isEmpty text then next (nudgeWith (cutText lc) msgs)
+      else
+        results = filterMap notRun content
+        next
+          (msgs
+            ++ [ Message Assistant content
+            , Message User (results :+ TextBlock (cutText lc))
+            ])
+    else
+      match calls with
+        [] ->
+          if Text.isEmpty text then next (nudge lc msgs)
+          else
+            h = turn.reply tcfg chat (Some t) text
+            Replied t h (n + 1) usage2
+        _ ->
+          (results, done) = runCalls tcfg chat t calls []
+          match done with
+            Some h -> Replied t h (n + 1) usage2
+            None ->
+              next (msgs ++ [Message Assistant content, Message User results])
+
+suswa.harness.loop.internal.runCalls :
+  TurnConfig
+  -> ChatId
+  -> TurnId
+  -> [(Text, Text, Json)]
+  -> [Block]
+  ->{MemStore, Exception, Relay, Tools} ([Block], Optional ObjectId)
+suswa.harness.loop.internal.runCalls tcfg chat t calls acc =
+  match calls with
+    [] -> (acc, None)
+    c +: rest ->
+      (blk, done) = loop.internal.callTool tcfg chat t c
+      match done with
+        Some _ -> (acc List.:+ blk, done)
+        None ->
+          suswa.harness.loop.internal.runCalls
+            tcfg chat t rest (acc List.:+ blk)
+
+suswa.harness.loop.internal.schema : Text -> Text -> Json
+suswa.harness.loop.internal.schema key desc =
+  schemaOf [(key, "string", desc, true)]
+
+{{
+A block of the view as a model block: a {CachedText} where the view puts a
+cache breakpoint.
+}}
+suswa.harness.loop.internal.viewBlock : PromptBlock -> Block
+suswa.harness.loop.internal.viewBlock b =
+  t = PromptBlock.text b
+  if PromptBlock.cache b then CachedText t else TextBlock t
+
+{{
+The defaults: {defaultInstructions}, 12 rounds, 8192 output tokens per call
+(adaptive thinking counts toward the cap, so 4096 was too tight).
+}}
+suswa.harness.loop.LoopConfig.default : LoopConfig
+suswa.harness.loop.LoopConfig.default =
+  LoopConfig defaultInstructions 12 8192 true
+
+{{
+The part of the next turn's first request that is known before it: the
+instructions, the tools and the memory's lines, up to the first message whose
+line isn't written yet. That part only grows at its end until lines are merged.
+So a server that keeps read prompts has read it when the turn comes, if it gets
+this request before. The answer is of no use, so it is one token long. `others`
+are the tools besides those for the memory, as the turn offers them. `None` for
+a chat without a memory.
+}}
+suswa.harness.loop.memoryRequest :
+  LoopConfig
+  -> TurnConfig
+  -> ChatId
+  -> [ToolSpec]
+  ->{MemStore, Exception} Optional model.Request
+suswa.harness.loop.memoryRequest lc tcfg chat others =
+  use Nat +
+  h = Head.load tcfg chat
+  if isNone (Head.id h) then None
+  else
+    v = buildTurnView tcfg (Head.state h) (sinceView (Head.record h)) false
+    (lines, _) =
+      splitAge ViewEntry.rendering (ViewManifest.entries (manifest v))
+    known =
+      List.take (List.size lines + 1) (ViewPrompt.blocks (TurnView.prompt v))
+    msg = model.Message.Message model.Role.User (List.map viewBlock known)
+    Some (Request (LoopConfig.instructions lc) [msg] (toolSpecs lc others) 1)
+
+{{
+Run one turn of a chat: `begin` the Worker's open turn, then call the model
+with the `zoom`, `note` and `reply` tools ({toolSpecs}) until `reply` closes
+the turn. See `CONTRACT-4A.md`.
+
+* Without an open turn: `NoTurn`. A turn `begin` finds answered:
+  `AlreadyAnswered`.
+* A tool that raises, an unknown tool or a malformed input (also an empty
+  `reply` text) gives a `ToolResult` with `isError` and the failure message;
+  the loop goes on. A failure of `turn.reply` itself (the Worker refusing the
+  close) is not turned into a result: it propagates, the turn stays open, and
+  the Worker's retry finds the recorded reply (`begin` gives `Answered`). After
+  a successful `reply` no other call of the same response runs.
+* A tool's result text over 20000 characters is cut to 20000, with a line
+  saying it was cut and that zooming into a child ID shows more.
+* The assistant content of each round goes back to the model unchanged (opaque
+  provider blocks, such as thinking blocks, included), then one user message
+  with the results first (and any text after them).
+* A response with no tool call and some text: that text is the reply. With no
+  text (also when it holds only opaque blocks): the loop adds a user message
+  asking for `reply` (to the last user message, so roles still alternate), and
+  the empty response is not kept.
+* A response cut off at `maxTokens` is never used: no tool call runs (each gets
+  an error result) and its text is not sent; the model is asked to answer again
+  more briefly and to call `reply`.
+* After `maxRounds` model calls (nudges and cut-off responses count) without a
+  reply it raises; the turn stays open.
+}}
+suswa.harness.loop.runTurn :
+  LoopConfig
+  -> TurnConfig
+  -> ChatId
+  ->{MemStore, Exception, Model, Relay} TurnOutcome
+suswa.harness.loop.runTurn lc tcfg chat = 
+  tools.none do runTurnWith lc tcfg chat
+
+{{
+{{ docLink (docEmbedTermLink do runTurn) }}, with more tools, answered by the
+caller's handler of {type Tools}. If earlier tries of the turn made calls that
+act, the model is told so after its memory.
+}}
+suswa.harness.loop.runTurnWith :
+  LoopConfig
+  -> TurnConfig
+  -> ChatId
+  ->{MemStore, Exception, Model, Relay, Tools} TurnOutcome
+suswa.harness.loop.runTurnWith lc tcfg chat = match begin tcfg chat with
+  NoOpenTurn      -> NoTurn
+  Answered t _ _  -> AlreadyAnswered t
+  Began t _ _ mem ->
+    use List ++
+    before = match earlierText earlier with
+      Some text -> [TextBlock text]
+      None      -> []
+    first = model.Message.Message model.Role.User (memoryBlocks mem ++ before)
+    rounds lc tcfg chat t [first] 0 (Usage 0 0 0 0)
+
+{{
+A JSON object with one string field.
+}}
+suswa.harness.loop.testing.arg : Text -> Text -> Json
+suswa.harness.loop.testing.arg k v = Json.object [(k, Json.text v)]
+
+{{
+Run the loop against the scripted `responses`, catching a failure of the turn.
+}}
+suswa.harness.loop.testing.drive :
+  LoopConfig
+  -> TurnConfig
+  -> [Response]
+  -> '{MemStore, Relay} Either Failure (TurnOutcome, [model.Request])
+suswa.harness.loop.testing.drive lc tcfg responses =
+  driveWith lc tcfg (runModel.pick responses)
+
+{{
+Like {{ docLink (docEmbedTermLink do drive) }}, with every close refused by the
+Worker.
+}}
+suswa.harness.loop.testing.driveRefusingClose :
+  LoopConfig
+  -> TurnConfig
+  -> [Response]
+  -> '{MemStore, Relay} Either Failure (TurnOutcome, [model.Request])
+suswa.harness.loop.testing.driveRefusingClose lc tcfg responses =
+  do
+    catch do
+      runModelWith (runModel.pick responses) do
+        refuseClose do runTurn lc tcfg testing.chat
+
+{{
+Run the loop with the model call `n` answered by `f n request`, catching a
+failure of the turn.
+}}
+suswa.harness.loop.testing.driveWith :
+  LoopConfig
+  -> TurnConfig
+  -> (Nat -> model.Request ->{Exception} Response)
+  -> '{MemStore, Relay} Either Failure (TurnOutcome, [model.Request])
+suswa.harness.loop.testing.driveWith lc tcfg f =
+  do catch do runModelWith f do runTurn lc tcfg testing.chat
+
+{{
+The text of the first block of the first message of a request (the begin text).
+}}
+suswa.harness.loop.testing.firstText : model.Request -> Text
+suswa.harness.loop.testing.firstText req = match Request.messages req with
+  m +: _ ->
+    text = cases
+      TextBlock t  -> Some t
+      CachedText t -> Some t
+      _            -> None
+    Text.join "" (List.filterMap text (Message.content m))
+  _      -> ""
+
+{{
+The relay with one open turn `t1` holding the message "hello" from Alice.
+}}
+suswa.harness.loop.testing.helloRelay : FakeRelay
+suswa.harness.loop.testing.helloRelay =
+  withTurn testing.chat (turnOf "t1" [testing.msg 1 "hello"]) FakeRelay.empty
+
+{{
+The blocks of the last message of a request.
+}}
+suswa.harness.loop.testing.lastBlocks : model.Request -> [Block]
+suswa.harness.loop.testing.lastBlocks req =
+  match List.last (Request.messages req) with
+    Some m -> Message.content m
+    None   -> []
+
+{{
+Pass every `Relay` operation on, except that `closeTurn` raises: the Worker
+refusing the close (Telegram down). The close is not applied.
+}}
+suswa.harness.loop.testing.refuseClose :
+  '{g, Relay} a ->{g, Exception, Relay} a
+suswa.harness.loop.testing.refuseClose thunk =
+  handle thunk() with refuseClose.handler
+
+suswa.harness.loop.testing.refuseClose.handler :
+  abilities.Request {Relay} a ->{Exception, Relay} a
+suswa.harness.loop.testing.refuseClose.handler = cases
+  { a } -> a
+  { closeTurn _ _ _ _ _ -> _ } -> raiseGeneric "fake relay: close refused" ()
+  { Relay.openTurn c -> resume } ->
+    r = Relay.openTurn c
+    handle resume r with suswa.harness.loop.testing.refuseClose.handler
+  { Relay.postJobs js -> resume } ->
+    r = Relay.postJobs js
+    handle resume r with suswa.harness.loop.testing.refuseClose.handler
+  { jobResults ks -> resume } ->
+    r = jobResults ks
+    handle resume r with suswa.harness.loop.testing.refuseClose.handler
+
+{{
+Scripted `Model` handler: call `n` gets `responses` at index `n`; running out
+raises. Returns the thunk's result and every request seen, in order.
+}}
+suswa.harness.loop.testing.runModel :
+  [Response] -> '{g, Exception, Model} a ->{g, Exception} (a, [model.Request])
+suswa.harness.loop.testing.runModel responses thunk =
+  runModelWith (runModel.pick responses) thunk
+
+suswa.harness.loop.testing.runModel.pick :
+  [Response] -> Nat -> model.Request ->{Exception} Response
+suswa.harness.loop.testing.runModel.pick rs n _ =
+  match List.at n rs with
+    Some r -> r
+    None ->
+      raiseGeneric
+        ("fake model: no response scripted for call "
+          Text.++ Nat.toText (n Nat.+ 1))
+        ()
+
+{{
+Scripted `Model` handler: call `n` (from 0) is answered by `f n request`.
+Returns the thunk's result and every request the handler saw, in order. `f` may
+raise (through `g`) to refuse a call.
+}}
+suswa.harness.loop.testing.runModelWith :
+  (Nat -> model.Request ->{g} Response)
+  -> '{g, Model} a
+  ->{g} (a, [model.Request])
+suswa.harness.loop.testing.runModelWith f thunk =
+  handle thunk() with runModelWith.handler f [] 0
+
+suswa.harness.loop.testing.runModelWith.handler :
+  (Nat -> model.Request ->{g} Response)
+  -> [model.Request]
+  -> Nat
+  -> abilities.Request {Model} a
+  ->{g} (a, [model.Request])
+suswa.harness.loop.testing.runModelWith.handler f seen n = cases
+  { a } -> (a, seen)
+  { Model.complete req -> resume } ->
+    use List :+
+    use Nat +
+    r = f n req
+    handle resume r
+    with
+      suswa.harness.loop.testing.runModelWith.handler f (seen :+ req) (n + 1)
+
+{{
+A response that stops with the given text and no tool call.
+}}
+suswa.harness.loop.testing.say : Text -> Response
+suswa.harness.loop.testing.say t =
+  Response [TextBlock t] EndTurn usage1 "fake-model"
+
+{{
+A tool call block: call ID, tool name, JSON input.
+}}
+suswa.harness.loop.testing.toolCall : Text -> Text -> Json -> Block
+suswa.harness.loop.testing.toolCall id name input = ToolUse id name input
+
+{{
+A response that stops at the output limit, with the given blocks.
+}}
+suswa.harness.loop.testing.truncated : [Block] -> Response
+suswa.harness.loop.testing.truncated blocks =
+  Response blocks MaxTokens usage1 "fake-model"
+
+{{
+Token counts of the responses built by {testing.say} and {useTools}: 100 in, 10
+out.
+}}
+suswa.harness.loop.testing.usage1 : Usage
+suswa.harness.loop.testing.usage1 = Usage 100 10 0 0
+
+{{
+A response that asks for the given tool calls.
+}}
+suswa.harness.loop.testing.useTools : [Block] -> Response
+suswa.harness.loop.testing.useTools blocks =
+  Response blocks StopToolUse usage1 "fake-model"
+
+suswa.harness.loop.tests.allValid : [model.Request] ->{Exception} ()
+suswa.harness.loop.tests.allValid reqs =
+  List.foreach
+    (r -> test.ensureEqual (convViolations (Request.messages r)) []) reqs
+
+test> suswa.harness.loop.tests.alreadyAnswered = 
+  test.verify do
+    use test ensureEqual
+    use testing chat config run
+    ((_, relay1), mem1) =
+      run helloRelay Mem.empty do
+        _ = begin config chat
+        turn.reply config chat None "hi"
+    relay2 =
+      FakeRelay.open.set
+        [(chat, turnOf "t1b" [testing.msg 1 "hello"])] (closes.set [] relay1)
+    ((res, relay3), _) = run relay2 mem1 (drive LoopConfig.default config [])
+    (out, reqs) = expectOk res
+    ensureEqual (out, reqs) (AlreadyAnswered (TurnId "t1b"), [])
+    ensureEqual (List.map Close.reply (closes relay3)) [Some "hi"]
+
+suswa.harness.loop.tests.asResult : Block -> Optional (Text, Text, Boolean)
+suswa.harness.loop.tests.asResult = cases
+  Block.ToolResult i t e -> Some (i, t, e)
+  _                      -> None
+
+test> suswa.harness.loop.tests.badZoomContinues = 
+  test.verify do
+    use test ensureEqual
+    rs =
+      [ useTools [toolCall "c1" "zoom" (arg "id" "not-an-id")]
+      , useTools [toolCall "c2" "reply" (arg "text" "Sorry.")]
+      ]
+    ((res, relay), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    match toolResults (tests.nth 1 reqs) with
+      [("c1", txt, true)] ->
+        ensure (Text.contains "not an ID in the memory" txt)
+      other -> test.raiseFailure "expected one error result" other
+    ensureEqual (List.size (closes relay)) 1
+
+test> suswa.harness.loop.tests.callsAfterReplySkipped = 
+  test.verify do
+    use test ensureEqual
+    rs =
+      [ useTools
+          [ toolCall "a" "note" (arg "text" "before")
+          , toolCall "b" "reply" (arg "text" "Done")
+          , toolCall "c" "note" (arg "text" "after")
+          , toolCall "d" "reply" (arg "text" "twice")
+          ]
+      ]
+    scenario _ =
+      use testing config
+      r = drive LoopConfig.default config rs ()
+      (r, leafTexts config)
+    (((res, texts), relay), _) = testing.run helloRelay Mem.empty scenario
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual (n, List.size reqs) (1, 1)
+    ensureEqual texts ["from: Alice Example\nhello", "note: before", "Done"]
+    ensureEqual (List.map Close.reply (closes relay)) [Some "Done"]
+
+test> suswa.harness.loop.tests.conversationsValid = 
+  test.verify do
+    use test ensureEqual
+    use testing say
+    rs =
+      [ say ""
+      , useTools
+          [ TextBlock "checking"
+          , toolCall "c1" "note" (arg "text" "a fact")
+          , toolCall "c2" "zoom" (arg "id" "nope")
+          ]
+      , say "  "
+      , truncated
+          [ toolCall "c3" "note" (arg "text" "never kept")
+          , toolCall "c4" "reply" (arg "text" "never sent, cut o")
+          ]
+      , truncated [TextBlock "A long answer that is cut o"]
+      , truncated []
+      , useTools [toolCall "c5" "reply" (arg "text" "  ")]
+      , useTools
+          [ toolCall "c6" "frobnicate" (arg "x" "y")
+          , toolCall "c7" "reply" (arg "text" "ok")
+          ]
+      ]
+    scenario _ =
+      use testing config
+      r = drive LoopConfig.default config rs ()
+      (r, leafTexts config)
+    (((res, texts), relay), _) = testing.run helloRelay Mem.empty scenario
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 8
+    labeled "every request is a valid conversation" do allValid reqs
+    labeled "only the final reply was sent, no truncated call ran" do
+      ensureEqual (List.map Close.reply (closes relay)) [Some "ok"]
+      ensureEqual texts ["from: Alice Example\nhello", "note: a fact", "ok"]
+
+suswa.harness.loop.tests.convGo :
+  Optional model.Message -> [model.Message] -> [Text]
+suswa.harness.loop.tests.convGo prev = cases
+  [] -> []
+  m +: rest ->
+    convOne prev m List.++ suswa.harness.loop.tests.convGo (Some m) rest
+
+{{
+What is wrong with a message of a request, given the message before it.
+}}
+suswa.harness.loop.tests.convOne :
+  Optional model.Message -> model.Message -> [Text]
+suswa.harness.loop.tests.convOne prev m =
+  use List ++ filterMap size
+  use Message content
+  blocks = content m
+  role = Message.role m
+  first =
+    match prev with
+      None ->
+        if role === model.Role.User then [] else ["first message is not user"]
+      Some p ->
+        if Message.role p === role then ["roles do not alternate"] else []
+  empty = if List.isEmpty blocks then ["empty message"] else []
+  texts = if List.any emptyText blocks then ["empty text block"] else []
+  pairing =
+    match prev with
+      Some p ->
+        if Message.role p === model.Role.Assistant then
+          uses = filterMap useId (content p)
+          results = filterMap resultId (List.takeWhile isResult blocks)
+          total = size (List.filter isResult blocks)
+          stray =
+            if total === size results then []
+            else ["tool result after other blocks"]
+          (if uses === results then []
+          else ["tool_use ids and tool_result ids differ"])
+            ++ stray
+        else []
+      None -> []
+  first ++ empty ++ texts ++ pairing
+
+{{
+Everything wrong with the conversation of a request for the Anthropic Messages
+API: starts and ends with user, roles alternate, no empty message or text
+block, every `tool_use` answered by the leading `tool_result`s of the next
+message, in order. Empty if it is valid.
+}}
+suswa.harness.loop.tests.convViolations : [model.Message] -> [Text]
+suswa.harness.loop.tests.convViolations msgs =
+  use List ++
+  lastOk =
+    match List.last msgs with
+      Some m ->
+        if Message.role m === model.Role.User then []
+        else ["last message is not user"]
+      None -> ["no messages"]
+  lastOk ++ convGo None msgs
+
+test> suswa.harness.loop.tests.emptyReplyIsToolError = 
+  test.verify do
+    use test ensureEqual
+    rs =
+      [ useTools [toolCall "a" "reply" (arg "text" " \n")]
+      , useTools [toolCall "b" "reply" (arg "text" "Real answer")]
+      ]
+    ((res, relay), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    match toolResults (tests.nth 1 reqs) with
+      [("a", _, true)] -> ()
+      other            -> test.raiseFailure "expected one error result" other
+    ensureEqual (List.map Close.reply (closes relay)) [Some "Real answer"]
+
+suswa.harness.loop.tests.emptyText : Block -> Boolean
+suswa.harness.loop.tests.emptyText = cases
+  TextBlock t  -> Text.isEmpty (trim t)
+  CachedText t -> Text.isEmpty (trim t)
+  _            -> false
+
+test> suswa.harness.loop.tests.emptyTextNudged = 
+  test.verify do
+    use List last map
+    use test ensureEqual raiseFailure
+    rs =
+      [testing.say "", useTools [toolCall "c1" "reply" (arg "text" "Here.")]]
+    ((res, relay), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    msgs = Request.messages (tests.nth 1 reqs)
+    labeled "the nudge joins the last user message, so roles still alternate" do
+      ensureEqual (map Message.role msgs) [model.Role.User]
+      match last msgs with
+        Some m ->
+          match last (Message.content m) with
+            Some (TextBlock ask) -> ensure (Text.contains "reply" ask)
+            other -> raiseFailure "expected the nudge last" other
+        None -> raiseFailure "no message" ()
+    labeled "the turn was answered with the tool's text" do
+      ensureEqual (map Close.reply (closes relay)) [Some "Here."]
+
+test> suswa.harness.loop.tests.emptyToolResultGuarded = test.verify do
+  use internal nonEmpty
+  use test ensureEqual
+  ensureEqual (nonEmpty "") "(no output)"
+  ensureEqual (nonEmpty " \n") "(no output)"
+  ensureEqual (nonEmpty "x") "x"
+
+test> suswa.harness.loop.tests.emptyTwiceThenReply = 
+  test.verify do
+    use List size
+    use Nat +
+    use test ensureEqual
+    use testing say
+    use tests nth
+    rs = [say "", say "", useTools [toolCall "r" "reply" (arg "text" "ok")]]
+    ((res, _), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (out, reqs) = expectOk res
+    (_, _, n, u) = tests.replied out
+    ensureEqual (n, u) (3, Usage 300 30 0 0)
+    allValid reqs
+    ensureEqual
+      (size (lastBlocks (nth 2 reqs))) (size (lastBlocks (nth 0 reqs)) + 2)
+
+suswa.harness.loop.tests.expectOk : Either Failure a ->{Exception} a
+suswa.harness.loop.tests.expectOk = cases
+  Right a -> a
+  Left f  -> Exception.raise f
+
+test> suswa.harness.loop.tests.instructionsText = test.verify do
+  use LoopConfig default
+  t = LoopConfig.instructions default
+  has needle = ensure (Text.contains needle t)
+  has "id|text"
+  has "zoom"
+  has "note"
+  has "reply"
+  has "Telegram"
+  has "group"
+  test.ensureEqual (maxRounds default) 12
+
+suswa.harness.loop.tests.isResult : Block -> Boolean
+suswa.harness.loop.tests.isResult = cases
+  Block.ToolResult _ _ _ -> true
+  _                      -> false
+
+{{
+The tools `search` and `read` in a turn: arguments, results, errors as results,
+several pages at once, and the reading limit.
+}}
+test> suswa.harness.loop.tests.knowledgeTools = 
+  test.verify do
+    use List map
+    use Nat > toText
+    use Source Source
+    use Text ++
+    use test ensureEqual
+    use tests nth
+    find source q n =
+      if q === "nothing" then Right []
+      else
+        Right
+          [ Hit
+              (DocId (Optional.getOrElse "home" source ++ ":a.md"))
+              "Top"
+              2
+              (q ++ "/" ++ toText n)
+          ]
+    open d n =
+      if n > 3 then Left "no such page"
+      else Right (Page d n 3 (Text.repeat 10 (toText n)))
+    sources = [Source "home" "", Source "work" "at work"]
+    text k v = (k, Json.text v)
+    nat k v = (k, Json.nat v)
+    call i name args = toolCall ("c" ++ toText i) name (Json.object args)
+    calls =
+      [ call 1 "search" [text "query" "visa"]
+      , call
+          2
+          "search"
+          [text "query" "visa", text "source" "work", text "limit" "99"]
+      , call 3 "search" [text "query" "nothing", ("source", Null)]
+      , call 4 "search" [nat "limit" 2]
+      , call 5 "read" [text "id" "home:a.md", nat "page" 2, nat "pages" 9]
+      , call 6 "read" [text "id" "home:a.md", nat "page" 0]
+      , call 7 "read" [text "id" "home:a.md", nat "page" 7]
+      , call 8 "read" [text "id" "home:a.md", nat "pages" 3]
+      ]
+    script =
+      [useTools calls, useTools [toolCall "r" "reply" (arg "text" "ok")]]
+    ((res, _), _) =
+      testing.run helloRelay Mem.empty do
+        catch do
+          runModelWith (runModel.pick script) do
+            knowledge.run find open 45 do
+              tools.run Journal.none (knowledge.tools sources) do
+                runTurnWith LoopConfig.default testing.config testing.chat
+    (_, reqs) = expectOk res
+    ensureEqual
+      (map ToolSpec.name (Request.tools (nth 0 reqs)))
+      ["zoom", "note", "search", "read", "reply"]
+    ensureEqual
+      (map (cases (_, t, e) -> (t, e)) (toolResults (nth 1 reqs)))
+      [ ("home:a.md (page 2, section \"Top\")\nvisa/8", false)
+      , ("work:a.md (page 2, section \"Top\")\nvisa/30", false)
+      , ( "Nothing found. Try fewer or other keywords, or another language."
+        , false
+        )
+      , ("the argument \"query\" is missing", true)
+      , ("[home:a.md, pages 2 to 3 of 3]\n\n2222222222\n3333333333", false)
+      , ("the argument \"page\" must be a whole number from 1", true)
+      , ("no such page", true)
+      , ( "[home:a.md, pages 1 to 2 of 3; not more: you have read as much as fits in one turn. Answer with what you have]\n\n1111111111\n2222222222"
+        , false
+        )
+      ]
+
+test> suswa.harness.loop.tests.maxRoundsBoundary = 
+  test.verify do
+    use List size
+    use Mem empty
+    use test ensureEqual raiseFailure
+    use testing config run say
+    lc = maxRounds.set 3 LoopConfig.default
+    zoomBad = useTools [toolCall "z" "zoom" (arg "id" "x")]
+    labeled "a reply on the last allowed call goes through" do
+      rs =
+        [zoomBad, zoomBad, useTools [toolCall "r" "reply" (arg "text" "ok")]]
+      ((res, relay), _) = run helloRelay empty (drive lc config rs)
+      (out, reqs) = expectOk res
+      (_, _, n, _) = tests.replied out
+      ensureEqual (n, size reqs) (3, 3)
+      ensureEqual (size (closes relay)) 1
+    labeled "a fourth call is never made" do
+      rs =
+        [ zoomBad
+        , zoomBad
+        , zoomBad
+        , useTools [toolCall "r" "reply" (arg "text" "ok")]
+        ]
+      ((res, relay), _) = run helloRelay empty (drive lc config rs)
+      match res with
+        Left (Failure _ m _) ->
+          ensure (Text.contains "no reply after 3 rounds" m)
+        Right _ -> raiseFailure "expected a failure" ()
+      ensureEqual (size (closes relay)) 0
+    labeled "nudges count as rounds" do
+      ((res, _), _) =
+        run helloRelay empty (drive lc config [say "", say "", say ""])
+      match res with
+        Left _  -> ()
+        Right _ -> raiseFailure "expected a failure" ()
+
+{{
+The first message of a turn holds the view as one block per prompt block, a
+`CachedText` where the view has a cache breakpoint, and ends with one plain
+block holding the footer. Everything that changes every turn (the turn ID, the
+head) is in that last block, after the breakpoints: the header that `begin`
+gives the Bot is not in the message.
+}}
+test> suswa.harness.loop.tests.memoryFirstMessage = 
+  test.verify do
+    use Boolean not
+    use List size
+    use Nat >=
+    use Text contains
+    use test raiseFailure
+    rs = [useTools [toolCall "c1" "reply" (arg "text" "Hi Alice")]]
+    ((res, _), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (_, reqs) = expectOk res
+    req1 = tests.nth 0 reqs
+    isCached = cases
+      CachedText _ -> true
+      _            -> false
+    blockText = cases
+      TextBlock t  -> t
+      CachedText t -> t
+      _            -> ""
+    match Request.messages req1 with
+      [m] ->
+        bs = Message.content m
+        view = dropLast bs
+        labeled "the view blocks carry breakpoints" do
+          ensure (size (List.filter isCached view) >= 2)
+        labeled "the last block is the footer, without a breakpoint" do
+          match List.last bs with
+            Some (TextBlock t) ->
+              ensure (startsWith "(End of memory: Telegram chat" t)
+              ensure (contains "turn t1" t)
+            other -> raiseFailure "expected a plain last block" other
+        labeled "no view block names the turn or holds the header" do
+          ensure
+            (List.all
+              (b ->
+                not (contains "# suswa memory" (blockText b))
+                  && not (contains "End of memory" (blockText b)))
+              view)
+      ms -> raiseFailure "expected one message" (size ms)
+
+test> suswa.harness.loop.tests.noteThenReply = 
+  test.verify do
+    use test ensureEqual
+    rs =
+      [ useTools [toolCall "c1" "note" (arg "text" "the key is blue")]
+      , useTools [toolCall "c2" "reply" (arg "text" "Noted.")]
+      ]
+    scenario _ =
+      use testing config
+      r = drive LoopConfig.default config rs ()
+      (r, leafTexts config)
+    (((res, texts), _), _) = testing.run helloRelay Mem.empty scenario
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    labeled "the note result carries the new head" do
+      match toolResults (tests.nth 1 reqs) with
+        [("c1", txt, false)] ->
+          ensure (startsWith "noted " txt)
+          ensureEqual (Text.size txt) 46
+        other -> test.raiseFailure "expected one ok note result" other
+    labeled "the note is in memory, between the message and the reply" do
+      ensureEqual
+        texts ["from: Alice Example\nhello", "note: the key is blue", "Noted."]
+
+test> suswa.harness.loop.tests.noTurn = 
+  test.verify do
+    ((res, _), _) =
+      testing.run
+        FakeRelay.empty Mem.empty (drive LoopConfig.default testing.config [])
+    (out, reqs) = expectOk res
+    test.ensureEqual (out, reqs) (NoTurn, [])
+
+suswa.harness.loop.tests.nth : Nat -> [a] ->{Exception} a
+suswa.harness.loop.tests.nth n xs = match List.at n xs with
+  Some x -> x
+  None   -> raiseGeneric "no such element" n
+
+{{
+A response of only an opaque block (the model thought and said nothing) counts
+as empty: it is nudged, the empty response is not kept in the history, and the
+turn is answered by the next round.
+}}
+test> suswa.harness.loop.tests.opaqueOnlyNudged = 
+  test.verify do
+    use List last map
+    use test ensureEqual raiseFailure
+    thought = Response [thinkingBlock] EndTurn usage1 "fake-model"
+    rs = [thought, useTools [toolCall "c1" "reply" (arg "text" "Here.")]]
+    ((res, relay), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    msgs = Request.messages (tests.nth 1 reqs)
+    labeled "the thinking-only response is not in the history" do
+      ensureEqual (map Message.role msgs) [model.Role.User]
+    match last msgs with
+      Some m ->
+        match last (Message.content m) with
+          Some (TextBlock ask) -> ensure (Text.contains "reply" ask)
+          other                -> raiseFailure "expected the nudge last" other
+      None   -> raiseFailure "no message" ()
+    ensureEqual (map Close.reply (closes relay)) [Some "Here."]
+
+test> suswa.harness.loop.tests.raisesAfterMaxRounds = 
+  test.verify do
+    use List size
+    lc = maxRounds.set 3 LoopConfig.default
+    forever _ _ = useTools [toolCall "z" "zoom" (arg "id" "x")]
+    ((res, relay), _) =
+      testing.run helloRelay Mem.empty (driveWith lc testing.config forever)
+    labeled "it raises, naming the number of rounds" do
+      match res with
+        Left (Failure _ m _) ->
+          ensure (Text.contains "no reply after 3 rounds" m)
+        Right _ -> test.raiseFailure "expected a failure" ()
+    labeled "the turn stays open" do
+      test.ensureEqual
+        (size (closes relay), size (FakeRelay.open relay)) (0, 1)
+
+suswa.harness.loop.tests.replied :
+  TurnOutcome ->{Exception} (TurnId, ObjectId, Nat, Usage)
+suswa.harness.loop.tests.replied = cases
+  Replied t h n u -> (t, h, n, u)
+  o               -> raiseGeneric "expected Replied" o
+
+{{
+The first request of a turn carries the system prompt and the default output
+limit: 8192 tokens (adaptive thinking counts toward it).
+}}
+test> suswa.harness.loop.tests.replyCloses = 
+  test.verify do
+    use List map size
+    use LoopConfig default
+    use test ensureEqual
+    rs = [useTools [toolCall "c1" "reply" (arg "text" "Hi Alice")]]
+    ((res, relay), _) =
+      testing.run helloRelay Mem.empty (drive default testing.config rs)
+    (out, reqs) = expectOk res
+    (t, h, n, u) = tests.replied out
+    req1 = tests.nth 0 reqs
+    labeled "the outcome" do
+      ensureEqual (t, n) (TurnId "t1", 1)
+      ensureEqual u (Usage 100 10 0 0)
+    labeled "the Worker saw the close with the reply and the head" do
+      match closes relay with
+        [Close.Close c tid rep _ hd] ->
+          ensureEqual
+            (c, tid, rep, hd) (testing.chat, TurnId "t1", Some "Hi Alice", h)
+        cs -> test.raiseFailure "expected one close" (size cs)
+    labeled "the first request" do
+      ensureEqual (size reqs) 1
+      ensureEqual
+        (map ToolSpec.name (Request.tools req1)) ["zoom", "note", "reply"]
+      ensureEqual
+        (Request.system req1, Request.maxTokens req1)
+        (LoopConfig.instructions default, 8192)
+      ensureEqual (map Message.role (Request.messages req1)) [model.Role.User]
+      ensure (Text.contains "(End of memory: Telegram chat" (firstText req1))
+
+test> suswa.harness.loop.tests.replyFailurePropagates = 
+  test.verify do
+    use List size
+    use LoopConfig default
+    use Mem empty
+    use test ensureEqual
+    use testing config run
+    refused = cases
+      Left (Failure _ m _) -> ensure (Text.contains "close refused" m)
+      Right _ -> test.raiseFailure "expected the close failure to propagate" ()
+    rs1 = [useTools [toolCall "c1" "reply" (arg "text" "Hi")]]
+    ((res1, relay1), mem1) =
+      run helloRelay empty (driveRefusingClose default config rs1)
+    labeled "reply raising is not a tool result: no second model call" do
+      refused res1
+    labeled "the turn stays open" do
+      ensureEqual (size (closes relay1), size (FakeRelay.open relay1)) (0, 1)
+    labeled "the Worker's retry finds the reply recorded and closes with it" do
+      ((res2, relay2), _) = run relay1 mem1 (drive default config [])
+      (out2, reqs2) = expectOk res2
+      ensureEqual (out2, reqs2) (AlreadyAnswered (TurnId "t1"), [])
+      ensureEqual (List.map Close.reply (closes relay2)) [Some "Hi"]
+    labeled "the same when the text is the reply" do
+      ((res3, relay3), _) =
+        run
+          helloRelay
+          empty
+          (driveRefusingClose default config [testing.say "Hello"])
+      refused res3
+      ensureEqual (size (closes relay3)) 0
+
+{{
+A tool result over 20000 characters is cut to 20000 plus a note that says it
+was cut and that a child ID can be zoomed into; a result of exactly 20000 or
+less is untouched.
+}}
+test> suswa.harness.loop.tests.resultCap = test.verify do
+  use Text ++ contains
+  use test ensureEqual
+  ensureEqual (capResult "short") "short"
+  exact = Text.repeat 20000 "x"
+  ensureEqual (capResult exact) exact
+  long = exact ++ "tail"
+  out = capResult long
+  labeled "the first 20000 characters are kept, the rest is gone" do
+    ensure (startsWith exact out)
+    ensure (Boolean.not (contains "tail" out))
+  labeled "a note says it was cut and points at zoom" do
+    note = Text.drop 20000 out
+    ensure (contains "cut" note)
+    ensure (contains "zoom into a child ID" note)
+
+suswa.harness.loop.tests.resultId : Block -> Optional Text
+suswa.harness.loop.tests.resultId = cases
+  Block.ToolResult i _ _ -> Some i
+  _                      -> None
+
+test> suswa.harness.loop.tests.secondRequestCarriesRound = 
+  test.verify do
+    use List map
+    use Request messages
+    use model.Role User
+    use test ensureEqual
+    use tests nth
+    round1 =
+      [ TextBlock "Let me check."
+      , toolCall "c1" "note" (arg "text" "a fact")
+      , toolCall "c2" "zoom" (arg "id" "nope")
+      ]
+    rs = [useTools round1, useTools [toolCall "c3" "reply" (arg "text" "ok")]]
+    ((res, _), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    ensureEqual (List.size (messages (nth 0 reqs))) 1
+    msgs = messages (nth 1 reqs)
+    ensureEqual (map Message.role msgs) [User, model.Role.Assistant, User]
+    ensureEqual (Message.content (nth 1 msgs)) round1
+    results = toolResults (nth 1 reqs)
+    ensureEqual
+      (map (cases (i, _, e) -> (i, e)) results) [("c1", false), ("c2", true)]
+
+{{
+Without the `reply` tool: it isn't offered, text next to a tool call isn't the
+answer, and an empty response is asked for text, not for the tool.
+}}
+test> suswa.harness.loop.tests.textAnswer = 
+  test.verify do
+    use List last map
+    use Text indexOf
+    use test ensureEqual
+    use testing say
+    lc = replyTool.set false LoopConfig.default
+    ensureEqual (map ToolSpec.name (toolSpecs lc [])) ["zoom", "note"]
+    ensure (isNone (indexOf "reply" (nudgeText lc)))
+    ensure (isNone (indexOf "reply" (internal.cutText lc)))
+    noted =
+      Response
+        [ TextBlock "I'll note that first."
+        , ToolUse "c1" "note" (Json.object [("text", Json.text "likes tea")])
+        ]
+        StopToolUse
+        (Usage 1 1 0 0)
+        "m"
+    ((res, relay), _) =
+      testing.run
+        helloRelay
+        Mem.empty
+        (drive lc testing.config [noted, say " ", say "Hello, tea drinker."])
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 3
+    ensureEqual (map Close.reply (closes relay)) [Some "Hello, tea drinker."]
+    match last (Request.messages (tests.nth 2 reqs)) with
+      Some m ->
+        ensureEqual
+          (last (Message.content m)) (Some (TextBlock (nudgeText lc)))
+      None -> test.raiseFailure "no messages" ()
+
+test> suswa.harness.loop.tests.textBecomesReply = 
+  test.verify do
+    use test ensureEqual
+    ((res, relay), _) =
+      testing.run
+        helloRelay
+        Mem.empty
+        (drive
+          LoopConfig.default testing.config [testing.say "  Hello there\n"])
+    (out, reqs) = expectOk res
+    (_, h, n, _) = tests.replied out
+    ensureEqual n 1
+    match closes relay with
+      [Close.Close _ _ rep _ hd] ->
+        ensureEqual (rep, hd) (Some "Hello there", h)
+      cs -> test.raiseFailure "expected one close" (List.size cs)
+
+{{
+A thinking block (opaque) the fake model returns, to check that the loop passes
+it through.
+}}
+suswa.harness.loop.tests.thinkingBlock : Block
+suswa.harness.loop.tests.thinkingBlock =
+  use Json text
+  Opaque
+    (Json.object
+      [ ("type", text "thinking")
+      , ("thinking", text "Let me think.")
+      , ("signature", text "EqQBsig==")
+      ])
+
+{{
+A round whose response is a thinking block plus a tool call: the next request
+carries that assistant message unchanged, the thinking block first and
+unmodified.
+}}
+test> suswa.harness.loop.tests.thinkingPassedBack = 
+  test.verify do
+    use Message content
+    use model.Role User
+    use test ensureEqual
+    use tests nth
+    round1 = [thinkingBlock, toolCall "c1" "note" (arg "text" "a fact")]
+    rs = [useTools round1, useTools [toolCall "c2" "reply" (arg "text" "ok")]]
+    ((res, _), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    msgs = Request.messages (nth 1 reqs)
+    ensureEqual (List.map Message.role msgs) [User, model.Role.Assistant, User]
+    ensureEqual (content (nth 1 msgs)) round1
+    ensureEqual (List.head (content (nth 1 msgs))) (Some thinkingBlock)
+
+suswa.harness.loop.tests.toolResults : model.Request -> [(Text, Text, Boolean)]
+suswa.harness.loop.tests.toolResults req =
+  List.filterMap asResult (lastBlocks req)
+
+test> suswa.harness.loop.tests.truncatedForeverRaises = 
+  test.verify do
+    use List size
+    lc = maxRounds.set 3 LoopConfig.default
+    forever _ _ = truncated [TextBlock "and on and on"]
+    ((res, relay), _) =
+      testing.run helloRelay Mem.empty (driveWith lc testing.config forever)
+    labeled "it raises and nothing was sent" do
+      match res with
+        Left (Failure _ m _) ->
+          ensure (Text.contains "no reply after 3 rounds" m)
+        Right _ -> test.raiseFailure "expected a failure" ()
+      test.ensureEqual
+        (size (closes relay), size (FakeRelay.open relay)) (0, 1)
+
+test> suswa.harness.loop.tests.truncatedTextIsNotSent = 
+  test.verify do
+    use List map
+    use Message content
+    use model.Role User
+    use test ensureEqual
+    use tests nth
+    partial = [TextBlock "The answer is"]
+    rs =
+      [ truncated partial
+      , useTools [toolCall "c1" "reply" (arg "text" "Short.")]
+      ]
+    ((res, relay), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    msgs = Request.messages (nth 1 reqs)
+    labeled "the partial text goes back unchanged, then the model is told" do
+      ensureEqual (map Message.role msgs) [User, model.Role.Assistant, User]
+      ensureEqual (content (nth 1 msgs)) partial
+      match content (nth 2 msgs) with
+        [TextBlock t] -> ensure (Text.contains "cut off" t)
+        other         -> test.raiseFailure "expected the cut-off text" other
+    labeled "the chat got the short answer only" do
+      ensureEqual (map Close.reply (closes relay)) [Some "Short."]
+
+test> suswa.harness.loop.tests.truncatedToolCallsNotRun = 
+  test.verify do
+    use test ensureEqual
+    use tests nth
+    calls =
+      [ toolCall "a" "note" (arg "text" "kept?")
+      , toolCall "b" "reply" (arg "text" "partial rep")
+      ]
+    rs = [truncated calls, useTools [toolCall "c" "reply" (arg "text" "Done")]]
+    scenario _ =
+      use testing config
+      r = drive LoopConfig.default config rs ()
+      (r, leafTexts config)
+    (((res, texts), relay), _) = testing.run helloRelay Mem.empty scenario
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    ensureEqual (Message.content (nth 1 (Request.messages (nth 1 reqs)))) calls
+    match toolResults (nth 1 reqs) with
+      [("a", _, true), ("b", _, true)] -> ()
+      other -> test.raiseFailure "expected two error results" other
+    ensureEqual texts ["from: Alice Example\nhello", "Done"]
+    ensureEqual (List.map Close.reply (closes relay)) [Some "Done"]
+    allValid reqs
+
+test> suswa.harness.loop.tests.unknownToolAndBadInput = 
+  test.verify do
+    use Json object
+    use List map
+    use Text contains
+    use test ensureEqual
+    use tests nth
+    rs =
+      [ useTools
+          [ toolCall "a" "frobnicate" (arg "x" "y")
+          , toolCall "b" "note" (object [])
+          , toolCall "c" "note" (object [("text", Json.boolean true)])
+          , toolCall "d" "zoom" (Json.text "str")
+          ]
+      , useTools [toolCall "e" "reply" (arg "text" "ok")]
+      ]
+    ((res, _), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config rs)
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    results = toolResults (nth 1 reqs)
+    ensureEqual
+      (map (cases (i, _, e) -> (i, e)) results)
+      [("a", true), ("b", true), ("c", true), ("d", true)]
+    texts = map (cases (_, t, _) -> t) results
+    ensure (contains "unknown tool: frobnicate" (nth 0 texts))
+    ensure (contains "\"text\" is missing" (nth 1 texts))
+    ensure (contains "\"text\" must be a string" (nth 2 texts))
+    ensure (contains "must be a JSON object" (nth 3 texts))
+
+test> suswa.harness.loop.tests.usageSummed = 
+  test.verify do
+    use Response.usage set
+    r1 = set (Usage 7 3 5 2) (useTools [toolCall "c1" "zoom" (arg "id" "x")])
+    r2 =
+      set
+        (Usage 100 10 1 0) (useTools [toolCall "c2" "reply" (arg "text" "ok")])
+    ((res, _), _) =
+      testing.run
+        helloRelay Mem.empty (drive LoopConfig.default testing.config [r1, r2])
+    (out, _) = expectOk res
+    (_, _, n, u) = tests.replied out
+    test.ensureEqual (n, u) (2, Usage 107 13 6 2)
+
+suswa.harness.loop.tests.useId : Block -> Optional Text
+suswa.harness.loop.tests.useId = cases
+  ToolUse i _ _ -> Some i
+  _             -> None
+
+suswa.harness.loop.tests.zoomScript :
+  Nat -> model.Request ->{Exception} Response
+suswa.harness.loop.tests.zoomScript n req =
+  match (n, lineIds (firstText req)) with
+    (0, id +: _) -> useTools [toolCall "z1" "zoom" (arg "id" id)]
+    (0, []) -> raiseGeneric "no line id in the begin text" ()
+    _ -> useTools [toolCall "r1" "reply" (arg "text" "Under the mat.")]
+
+test> suswa.harness.loop.tests.zoomThenReply = 
+  test.verify do
+    use test ensureEqual
+    cfg = treeConfig.modify (budget.set 4096) smallConfig
+    (relay, mem) = longChat cfg Set.empty 50
+    relay2 =
+      withTurn
+        testing.chat (turnOf "t50" [testing.msg 51 "where is the key?"]) relay
+    ((res, relay3), _) =
+      testing.run relay2 mem (driveWith LoopConfig.default cfg zoomScript)
+    (out, reqs) = expectOk res
+    (_, _, n, _) = tests.replied out
+    ensureEqual n 2
+    match toolResults (tests.nth 1 reqs) with
+      [("z1", txt, false)] -> ensure (startsWith "[zoom: " txt)
+      other -> test.raiseFailure "expected one ok zoom result" other
+    ensureEqual
+      (Optional.map Close.reply (List.last (closes relay3)))
+      (Some (Some "Under the mat."))
+
+{{
+The tools of the loop: zoom, note, the `others` the caller offers and, if the
+loop is set to use it, reply.
+}}
+suswa.harness.loop.toolSpecs : LoopConfig -> [ToolSpec] -> [ToolSpec]
+suswa.harness.loop.toolSpecs lc others =
+  use List ++
+  [toolSpecs.zoom, toolSpecs.note]
+    ++ others
+    ++ (if replyTool lc then [toolSpecs.reply] else [])
+
+{{
+The `note` tool: keep a fact in memory.
+}}
+suswa.harness.loop.toolSpecs.note : ToolSpec
+suswa.harness.loop.toolSpecs.note =
+  ToolSpec
+    "note"
+    "Keep a fact worth remembering across turns. It shows up in the memory of later turns."
+    (schema "text" "The fact to keep, in one or two sentences")
+
+{{
+The `reply` tool: answer the chat. It ends the turn.
+}}
+suswa.harness.loop.toolSpecs.reply : ToolSpec
+suswa.harness.loop.toolSpecs.reply =
+  ToolSpec
+    "reply"
+    "Answer the chat. Call it exactly once; it ends the turn. Plain text suited to Telegram."
+    (schema "text" "The message to send to the chat")
+
+{{
+The `zoom` tool.
+}}
+suswa.harness.loop.toolSpecs.zoom : ToolSpec
+suswa.harness.loop.toolSpecs.zoom =
+  ToolSpec
+    "zoom"
+    "Open a line of the memory: the two lines it was made from, or the whole message if it stands for one. Pass the id before the | of the line."
+    (schema "id" "The hex digits before the | of the line")
+
+{{
+The VPS harness: reads the {type harness.Settings} from the environment
+({Settings.fromEnv}; a missing or bad setting raises with a message that names
+the variable), creates the cache directory in `<SUSWA_STATE>/cache` (one
+subdirectory per chat, made by {{ docLink (docEmbedTermLink do handleTurn) }}),
+logs a start line (host, port and model; never a key) and serves the webhook
+with {{ docLink (docEmbedTermLink do server.serve) }}, running {{
+docLink (docEmbedTermLink do handleTurn) }} for each turn. It does not return
+unless the server fails.
+}}
+suswa.harness.main : '{IO, Exception} ()
+suswa.harness.main =
+  do
+    use Text ++
+    s = harness.Settings.fromEnv()
+    stateDir = harness.Settings.stateDir s
+    createDirectory (FilePath stateDir)
+    createDirectory (FilePath (stateDir ++ "/cache"))
+    scfg = harness.Settings.server s
+    logLine
+      ("suswa.harness: listening on "
+        ++ Config.host scfg
+        ++ ":"
+        ++ Nat.toText (harness.server.Config.port scfg)
+        ++ ", model "
+        ++ Config.model (Settings.anthropic s)
+        ++ ", worker "
+        ++ remote.Config.baseUrl (remote s)
+        ++ ", state "
+        ++ stateDir)
+    Threads.run do server.serve scfg (handleTurn s)
+
+{{
+True when the request carries exactly one `Authorization: Bearer <key>` header
+for `key`. The comparison is constant time (`Bytes.constantTimeEqual`); an
+empty `key` never matches.
+}}
+suswa.harness.server.authorized : Text -> HttpRequest -> Boolean
+suswa.harness.server.authorized key req =
+  match getValues "Authorization" (HttpRequest.headers req) with
+    [given] ->
+      Boolean.and
+        (Boolean.not (Text.isEmpty key))
+        (constantTimeEqual
+          (Text.toUtf8 given) (Text.toUtf8 ("Bearer " Text.++ key)))
+    _ -> false
+
+{{
+`Config.default key` binds `127.0.0.1:8787` and checks requests against `key`.
+}}
+suswa.harness.server.Config.default : Text -> harness.server.Config
+suswa.harness.server.Config.default key =
+  harness.server.Config.Config "127.0.0.1" 8787 key
+
+{{
+The routing table, as a pure function:
+
+* `GET /health` replies 200 `{"ok":true}`, no auth.
+* `POST /turn` with a wrong or missing key replies 401.
+* `POST /turn` with a good key and a body over `maxBody` bytes replies 413.
+* `POST /turn` with a good key and a body that has an integer `chat` and a text
+  `turnId` is a `Dispatch`; any other body replies 400.
+* everything else replies 404.
+}}
+suswa.harness.server.decide :
+  harness.server.Config -> HttpRequest -> RouteDecision
+suswa.harness.server.decide cfg req =
+  use Nat >
+  use Path / root
+  if Routes.get (root / "health") req then
+    Reply (jsonResponse 200 "OK" "{\"ok\":true}")
+  else
+    if Routes.post (root / "turn") req then
+      if Boolean.not (authorized (webhookKey cfg) req) then
+        Reply (jsonResponse 401 "Unauthorized" "{\"error\":\"unauthorized\"}")
+      else
+        bytes = Body.toBytes (HttpRequest.body req)
+        if Bytes.size bytes > maxBody then
+          Reply
+            (jsonResponse
+              413 "Payload Too Large" "{\"error\":\"body too large\"}")
+        else
+          match parseTurn bytes with
+            Left _ ->
+              Reply (jsonResponse 400 "Bad Request" "{\"error\":\"bad body\"}")
+            Right (chat, turn) -> Dispatch chat turn
+    else Reply (jsonResponse 404 "Not Found" "{\"error\":\"not found\"}")
+
+{{
+The number of chats with a handler running right now.
+}}
+suswa.harness.server.Dispatcher.busy : Dispatcher ->{IO} Nat
+suswa.harness.server.Dispatcher.busy d =
+  Map.size (Ref.read (Dispatcher.chats d))
+
+{{
+Hands `(chat, turn)` to the dispatcher and returns at once. If the chat is idle
+its handler starts on a new thread; if it is running, a rerun with this turn id
+is recorded (replacing any earlier waiting one). The claim is one atomic update
+of `chats`, and the worker's release (see `internal.release`) is one too, so a
+dispatch either sees the chat running (and its mark is picked up by the worker)
+or sees it free (and starts a worker). If the thread cannot be forked, the
+claim is undone and the failure logged, so the chat is not left claimed
+forever.
+}}
+suswa.harness.server.Dispatcher.dispatch :
+  Dispatcher -> ChatId -> TurnId ->{IO} ()
+suswa.harness.server.Dispatcher.dispatch d chat turn =
+  use Dispatcher chats
+  use Text ++
+  use ref atomically
+  (ChatId c) = chat
+  start = atomically (chats d) (claim c turn)
+  if start then
+    match catchAll do
+      concurrent.fork_ do
+        internal.runChat (chats d) (Dispatcher.handler d) chat turn with
+      Right _ -> ()
+      Left f ->
+        atomically (chats d) (m -> (Map.delete c m, ()))
+        logFailure
+          chat
+          turn
+          ("could not start the handler thread: " ++ Failure.message f)
+  else ()
+
+{{
+A dispatcher around a turn handler, with no chat running.
+}}
+suswa.harness.server.Dispatcher.new :
+  (ChatId -> TurnId ->{IO, Exception} ()) ->{IO} Dispatcher
+suswa.harness.server.Dispatcher.new handler =
+  Dispatcher (IO.ref Map.empty) handler
+
+{{
+Marks chat `c` running (`true`), or records `turn` as its pending rerun
+(`false`).
+}}
+suswa.harness.server.internal.claim :
+  Int
+  -> TurnId
+  -> Map Int (Optional TurnId)
+  -> (Map Int (Optional TurnId), Boolean)
+suswa.harness.server.internal.claim c turn m = match Map.get c m with
+  None   -> (Map.insert c None m, true)
+  Some _ -> (Map.insert c (Some turn) m, false)
+
+{{
+A JSON response with the given status line.
+}}
+suswa.harness.server.internal.jsonResponse :
+  Nat -> Text -> Text -> HttpResponse
+suswa.harness.server.internal.jsonResponse code reason body =
+  HttpResponse.ok (Body.fromText body)
+    |> HttpResponse.status.set (Status code reason)
+    |> HttpResponse.addHeader "Content-Type" "application/json"
+
+{{
+Logs a handler failure with its chat and turn. Neither the request body nor the
+key is logged; the turn id and the message are cut to one line of bounded
+length.
+}}
+suswa.harness.server.internal.logFailure : ChatId -> TurnId -> Text ->{IO} ()
+suswa.harness.server.internal.logFailure chat turn msg =
+  use Text ++
+  use internal oneLine
+  (ChatId c, TurnId t) = (chat, turn)
+  logLine
+    ("suswa.harness.server: turn handler failed, chat "
+      ++ Int.toText c
+      ++ " turn "
+      ++ oneLine 100 t
+      ++ ": "
+      ++ oneLine 1000 msg)
+
+{{
+Writes a line to stderr; a failure to write is ignored.
+}}
+suswa.harness.server.internal.logLine : Text ->{IO} ()
+suswa.harness.server.internal.logLine t =
+  use Text ++
+  _ = catchAll do putText stdErr (t ++ "\n")
+  ()
+
+{{
+A log fragment on one line: line breaks become spaces and at most `n`
+characters are kept, so a hostile `turnId` or message cannot forge log lines or
+flood the journal.
+}}
+suswa.harness.server.internal.oneLine : Nat -> Text -> Text
+suswa.harness.server.internal.oneLine n t =
+  Text.take n (replaceAll "\r" " " (replaceAll "\n" " " t))
+
+{{
+Ends a run of chat `c`: returns the pending rerun turn (leaving the chat marked
+running), or frees the chat when none is waiting.
+}}
+suswa.harness.server.internal.release :
+  Int
+  -> Map Int (Optional TurnId)
+  -> (Map Int (Optional TurnId), Optional TurnId)
+suswa.harness.server.internal.release c m = match Map.get c m with
+  Some (Some t) -> (Map.insert c None m, Some t)
+  _             -> (Map.delete c m, None)
+
+{{
+Answers one request: replies per `decide`, and for a `Dispatch` hands the turn
+to the dispatcher (which only forks a thread) and replies 200
+`{"accepted":true}`.
+}}
+suswa.harness.server.internal.respond :
+  harness.server.Config -> Dispatcher -> HttpRequest ->{IO} HttpResponse
+suswa.harness.server.internal.respond cfg d req = match decide cfg req with
+  Reply r            -> r
+  Dispatch chat turn ->
+    Dispatcher.dispatch d chat turn
+    jsonResponse 200 "OK" "{\"accepted\":true}"
+
+{{
+One worker thread's life for a chat: run the handler (catching failures), then
+run again for each pending turn until none is left.
+}}
+suswa.harness.server.internal.runChat :
+  Ref {IO} (Map Int (Optional TurnId))
+  -> (ChatId -> TurnId ->{IO, Exception} ())
+  -> ChatId
+  -> TurnId
+  ->{IO} ()
+suswa.harness.server.internal.runChat chats handler chat turn =
+  match catchAll do handler chat turn with
+    Left f  -> logFailure chat turn (Failure.message f)
+    Right _ -> ()
+  (ChatId c) = chat
+  match ref.atomically chats (internal.release c) with
+    None      -> ()
+    Some next -> suswa.harness.server.internal.runChat chats handler chat next
+
+{{
+The webhook body's `chat` (integer) and `turnId` (text); other fields are
+ignored.
+}}
+suswa.harness.server.internal.turnDecoder : '{Decoder} (ChatId, TurnId)
+suswa.harness.server.internal.turnDecoder =
+  do
+    ( ChatId (object.at! "chat" Decoder.int)
+    , TurnId (object.at! "turnId" Decoder.text)
+    )
+
+{{
+The largest `POST /turn` body accepted, in bytes. The Worker sends about 3.5
+KB; larger bodies get 413. The HTTP library has already read the body by the
+time `decide` sees it, so this bounds what the handler parses, not what the
+socket buffers.
+}}
+suswa.harness.server.maxBody : Nat
+suswa.harness.server.maxBody = 65536
+
+{{
+Reads `(chat, turnId)` from a webhook body, or says why it can't.
+}}
+suswa.harness.server.parseTurn : Bytes -> Either Text (ChatId, TurnId)
+suswa.harness.server.parseTurn bytes = match fromUtf8.impl bytes with
+  Left _  -> Left "body is not UTF-8"
+  Right t -> Either.mapLeft DecodingFailure.toText (tryRun turnDecoder t)
+
+{{
+Runs the webhook server until it fails or the thread is cancelled (it blocks;
+run it inside `Threads.run`). The handler is called as `handler chat turn` on a
+separate thread per chat, at most one at a time per chat, with reruns folded as
+described in {type Dispatcher}. A raising handler is logged to stderr and never
+stops the server. Raises if the port can't be bound.
+}}
+suswa.harness.server.serve :
+  harness.server.Config
+  -> (ChatId -> TurnId ->{IO, Exception} ())
+  ->{IO, Exception, Threads} ()
+suswa.harness.server.serve cfg handler =
+  d = Dispatcher.new handler
+  routes : Routes {IO, Exception, Threads}
+  routes = Routes.default <<< Handler (req -> internal.respond cfg d req)
+  lc =
+    unison_http_16_1_0.server.Config.default
+      |> hostName.set (Some (HostName (Config.host cfg)))
+      |> unison_http_16_1_0.server.Config.port.set
+           (Port.number (harness.server.Config.port cfg))
+  runServer lc (toFunction routes)
+
+suswa.harness.server.tests.append : Ref {IO} [Text] -> Text ->{IO} ()
+suswa.harness.server.tests.append log t =
+  use List ++
+  ref.atomically log (l -> (l ++ [t], ()))
+
+{{
+A request to `http://127.0.0.1:<port><path>` (identity encoding, so bodies are
+plain).
+}}
+suswa.harness.server.tests.call :
+  Nat
+  -> Method
+  -> Text
+  -> [Text]
+  -> Text
+  ->{IO, Exception, Threads} (Nat, Text)
+suswa.harness.server.tests.call port method path auth body =
+  use Text ++
+  uri = URI.parse ("http://127.0.0.1:" ++ Nat.toText port ++ path)
+  base =
+    HttpRequest.post uri (Body.fromText body)
+      |> HttpRequest.method.set method
+      |> setHeader "Accept-Encoding" ["identity"]
+  req = match auth with
+    [] -> base
+    a  -> setHeader "Authorization" a base
+  tests.send req
+
+suswa.harness.server.tests.cfg : harness.server.Config
+suswa.harness.server.tests.cfg = harness.server.Config.default "s3cret"
+
+suswa.harness.server.tests.dispatchOf : RouteDecision -> Optional (Int, Text)
+suswa.harness.server.tests.dispatchOf = cases
+  Dispatch (ChatId c) (TurnId t) -> Some (c, t)
+  Reply _                        -> None
+
+suswa.harness.server.tests.freePort.doc : Doc
+suswa.harness.server.tests.freePort.doc =
+  {{
+  A TCP port that was free a moment ago: bind port 0 on loopback, read the
+  port, close.
+  }}
+
+{{
+A run that raises still gives way to the folded rerun.
+}}
+suswa.harness.server.tests.io.failureThenRerun : '{IO} [Result]
+suswa.harness.server.tests.io.failureThenRerun = do
+  test.verify do
+    use Dispatcher dispatch
+    use Text ==
+    log = IO.ref []
+    started = Promise.new()
+    gate = Promise.new()
+    handler : ChatId -> TurnId ->{IO, Exception} ()
+    handler _ = cases
+      TurnId t ->
+        if t == "t1" then
+          write_ started ()
+          Promise.read gate
+          raiseGeneric "t1 failed" t
+        else tests.append log t
+    d = Dispatcher.new handler
+    chat = ChatId +3
+    dispatch d chat (TurnId "t1")
+    within do Promise.read started
+    dispatch d chat (TurnId "t2")
+    write_ gate ()
+    waitIdle d 5000
+    test.ensureEqual (Ref.read log) ["t2"]
+
+{{
+One chat: a dispatch during a run folds into a single rerun with the newest
+turn, and nothing overlaps.
+}}
+suswa.harness.server.tests.io.foldReruns : '{IO} [Result]
+suswa.harness.server.tests.io.foldReruns =
+  do
+    test.verify do
+      use Dispatcher dispatch
+      use test ensureEqual
+      log = IO.ref []
+      started = Promise.new()
+      gate = Promise.new()
+      done = Promise.new()
+      d = Dispatcher.new (recorder log started gate done)
+      chat = ChatId +1
+      dispatch d chat (TurnId "t1")
+      within do Promise.read started
+      labeled "chat is busy" do ensureEqual (busy d) 1
+      dispatch d chat (TurnId "t2")
+      dispatch d chat (TurnId "t3")
+      dispatch d chat (TurnId "t4")
+      write_ gate ()
+      within do Promise.read done
+      waitIdle d 5000
+      labeled "one rerun with the newest turn, no overlap" do
+        ensureEqual (Ref.read log) ["start t1", "end t1", "start t4", "end t4"]
+      labeled "chat is free afterwards" do ensureEqual (busy d) 0
+
+{{
+A dispatch after the chat went idle starts a fresh run, not a rerun.
+}}
+suswa.harness.server.tests.io.idleThenAgain : '{IO} [Result]
+suswa.harness.server.tests.io.idleThenAgain = do
+  test.verify do
+    use Dispatcher dispatch
+    log = IO.ref []
+    handler : ChatId -> TurnId ->{IO, Exception} ()
+    handler _ = cases TurnId t -> tests.append log t
+    d = Dispatcher.new handler
+    chat = ChatId +7
+    dispatch d chat (TurnId "a")
+    waitIdle d 5000
+    dispatch d chat (TurnId "b")
+    waitIdle d 5000
+    test.ensureEqual (Ref.read log) ["a", "b"]
+
+{{
+Stress for the claim/release race: a quick handler runs while the caller
+dispatches turn ids `0..n` in order as fast as it can. Every dispatch lands
+either while a run is going (and is folded into a rerun) or after the chat was
+freed (and starts a run); if the worker's "nothing pending" check and its
+release were separate steps, the last dispatch could fall in between and never
+run. So the last handled turn must be the last dispatched, and the chat must
+end up free.
+}}
+suswa.harness.server.tests.io.noLostDispatch : '{IO} [Result]
+suswa.harness.server.tests.io.noLostDispatch =
+  do
+    test.verify do
+      use Nat - toText
+      use test ensureEqual
+      rounds = 200
+      last = IO.ref ""
+      handler : ChatId -> TurnId ->{IO, Exception} ()
+      handler _ = cases TurnId t -> Ref.write last t
+      d = Dispatcher.new handler
+      one : Nat ->{IO, Exception} ()
+      one i =
+        use Nat % ==
+        Dispatcher.dispatch d (ChatId +1) (TurnId (toText i))
+        if i % 7 == 0 then sleepMicroseconds 50 else ()
+      List.foreach one (Nat.range 0 rounds)
+      waitIdle d 5000
+      labeled "last dispatched turn was the last handled" do
+        ensureEqual (Ref.read last) (toText (rounds - 1))
+      labeled "chat is free" do ensureEqual (busy d) 0
+
+{{
+Different chats run in parallel: each handler waits for the other to have
+started, which would deadlock (and time out) if they ran one after the other.
+}}
+suswa.harness.server.tests.io.parallelChats : '{IO} [Result]
+suswa.harness.server.tests.io.parallelChats = do
+  test.verify do
+    use Dispatcher dispatch
+    use Int ==
+    use Promise read
+    oneStarted = Promise.new()
+    twoStarted = Promise.new()
+    oneDone = Promise.new()
+    twoDone = Promise.new()
+    handler : ChatId -> TurnId ->{IO, Exception} ()
+    handler = cases
+      ChatId c, _ ->
+        if c == +1 then
+          write_ oneStarted ()
+          read twoStarted
+          write_ oneDone ()
+        else
+          write_ twoStarted ()
+          read oneStarted
+          write_ twoDone ()
+    d = Dispatcher.new handler
+    dispatch d (ChatId +1) (TurnId "x")
+    dispatch d (ChatId +2) (TurnId "y")
+    within do
+      read oneDone
+      read twoDone
+    waitIdle d 5000
+    test.ensureEqual (busy d) 0
+
+{{
+Starts the server on a free port in a thread and drives it with
+`@unison/http`'s client: 200 plus dispatch (positive and negative chat IDs,
+extra body fields ignored), 401 without dispatch, 400 for bad bodies, health,
+404. The server thread is stopped when the `Threads.run` scope ends (and, as a
+backstop, by a 60 second timeout); waiting for a dispatch has a 10 second
+limit, so a lost dispatch fails the test instead of hanging it.
+}}
+suswa.harness.server.tests.io.server : '{IO} [Result]
+suswa.harness.server.tests.io.server =
+  do
+    test.verify do
+      use Duration seconds
+      use Int ==
+      use List at
+      use Optional map
+      use Promise new
+      use Tuple at1
+      use test ensureEqual
+      use tests call
+      port = tests.freePort()
+      log = IO.ref []
+      posOne = new()
+      negOne = new()
+      handler : ChatId -> TurnId ->{IO, Exception} ()
+      handler = cases
+        ChatId c, TurnId t ->
+          use List ++
+          ref.atomically log (l -> (l ++ [(c, t)], ()))
+          if c == +42 then write_ posOne () else write_ negOne ()
+      cfg = harness.server.Config.Config "127.0.0.1" port "s3cret"
+      good =
+        "{\"turnId\":\"t-1\",\"chat\":42,\"head\":null,\"attempt\":1,\"truncated\":false,\"messages\":[]}"
+      neg = "{\"turnId\":\"t-2\",\"chat\":-1001234,\"attempt\":2}"
+      bearer = ["Bearer s3cret"]
+      big =
+        "{\"chat\":1,\"turnId\":\"" Text.++ Text.repeat 70000 "a" Text.++ "\"}"
+      observed = Threads.run do
+        use Promise read
+        Threads.fork_ do timeout (seconds +60) do server.serve cfg handler
+        waitReady port 100
+        r1 = call port GET "/health" [] ""
+        r2 = call port POST "/turn" ["Bearer nope"] good
+        r3 = call port POST "/turn" [] good
+        r4 = call port POST "/turn" bearer "{nope"
+        r5 = call port POST "/turn" bearer "{\"chat\":5}"
+        r6 = call port POST "/other" bearer good
+        r7 = call port POST "/turn" bearer good
+        timeout (seconds +10) do read posOne
+        r8 = call port POST "/turn" bearer neg
+        timeout (seconds +10) do read negOne
+        r9 = call port POST "/turn" bearer big
+        [r1, r2, r3, r4, r5, r6, r7, r8, r9]
+      labeled "health" do
+        ensureEqual (at 0 observed) (Some (200, "{\"ok\":true}"))
+      labeled "wrong key" do
+        ensureEqual
+          (at 1 observed) (Some (401, "{\"error\":\"unauthorized\"}"))
+      labeled "missing key" do ensureEqual (map at1 (at 2 observed)) (Some 401)
+      labeled "bad json" do ensureEqual (map at1 (at 3 observed)) (Some 400)
+      labeled "missing turnId" do
+        ensureEqual (map at1 (at 4 observed)) (Some 400)
+      labeled "404" do ensureEqual (map at1 (at 5 observed)) (Some 404)
+      labeled "accepted" do
+        ensureEqual (at 6 observed) (Some (200, "{\"accepted\":true}"))
+      labeled "negative chat accepted" do
+        ensureEqual (at 7 observed) (Some (200, "{\"accepted\":true}"))
+      labeled "oversized body is 413" do
+        ensureEqual (map at1 (at 8 observed)) (Some 413)
+      labeled "dispatched exactly the two good requests" do
+        ensureEqual (Ref.read log) [(+42, "t-1"), (Int.negate +1001234, "t-2")]
+
+{{
+A handler that raises is survived: the chat is released and later dispatches
+(same chat and others) run.
+}}
+suswa.harness.server.tests.io.survivesFailure : '{IO} [Result]
+suswa.harness.server.tests.io.survivesFailure =
+  do
+    test.verify do
+      use Dispatcher dispatch
+      use test ensureEqual
+      log = IO.ref []
+      handler : ChatId -> TurnId ->{IO, Exception} ()
+      handler _ = cases
+        TurnId t ->
+          if startsWith "boom" t then raiseGeneric "handler exploded" t
+          else tests.append log t
+      d = Dispatcher.new handler
+      c1 = ChatId +1
+      c2 = ChatId (Int.negate +2)
+      dispatch d c1 (TurnId "boom1")
+      waitIdle d 5000
+      labeled "failed chat is released" do ensureEqual (busy d) 0
+      dispatch d c1 (TurnId "ok1")
+      waitIdle d 5000
+      dispatch d c2 (TurnId "boom2")
+      waitIdle d 5000
+      dispatch d c2 (TurnId "ok2")
+      waitIdle d 5000
+      ensureEqual (Ref.read log) ["ok1", "ok2"]
+
+{{
+Body size limit and strict `Bearer` parsing, without HTTP.
+}}
+test> suswa.harness.server.tests.limits = 
+  test.verify do
+    use Text ++
+    use test ensureEqual
+    pad n = "{\"chat\":1,\"turnId\":\"" ++ Text.repeat n "a" ++ "\"}"
+    bearer = ["Bearer s3cret"]
+    labeled "small body is accepted" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" bearer (pad 1000)))) None
+    labeled "body just under the limit is accepted" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" bearer (pad 65000)))) None
+    labeled "body over the limit is 413" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" bearer (pad 70000))))
+        (Some 413)
+    labeled "401 beats 413" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" ["Bearer no"] (pad 70000))))
+        (Some 401)
+    labeled "lower-case scheme is 401" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" ["bearer s3cret"] (pad 10))))
+        (Some 401)
+    labeled "double space is 401" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" ["Bearer  s3cret"] (pad 10))))
+        (Some 401)
+    labeled "trailing space is 401" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" ["Bearer s3cret "] (pad 10))))
+        (Some 401)
+    labeled "Basic scheme is 401" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" ["Basic s3cret"] (pad 10))))
+        (Some 401)
+
+{{
+Pure checks of the log helper.
+}}
+test> suswa.harness.server.tests.oneLine = 
+  test.verify do
+    use internal oneLine
+    use test ensureEqual
+    labeled "line breaks become spaces" do
+      ensureEqual (oneLine 50 "a\nb\r\nc") "a b  c"
+    labeled "cut to n" do ensureEqual (oneLine 3 "abcdef") "abc"
+
+{{
+Handler for the folding test: logs `start t` and `end t`; the run for "t1"
+tells `started`, then waits on `gate`; "t4" tells `done` at its end.
+}}
+suswa.harness.server.tests.recorder :
+  Ref {IO} [Text]
+  -> Promise ()
+  -> Promise ()
+  -> Promise ()
+  -> ChatId
+  -> TurnId
+  ->{IO, Exception} ()
+suswa.harness.server.tests.recorder log started gate done chat = cases
+  TurnId t ->
+    use Text ++ ==
+    use tests append
+    append log ("start " ++ t)
+    if t == "t1" then
+      write_ started ()
+      Promise.read gate
+    else ()
+    append log ("end " ++ t)
+    if t == "t4" then write_ done () else ()
+
+{{
+A request to the server's own URL, for pure tests: method, path,
+`Authorization` values, body.
+}}
+suswa.harness.server.tests.req :
+  Method -> Text -> [Text] -> Text ->{Exception} HttpRequest
+suswa.harness.server.tests.req method path auth body =
+  use Text ++
+  uri = URI.parse ("http://127.0.0.1:8787" ++ path)
+  base =
+    HttpRequest.post uri (Body.fromText body) |> HttpRequest.method.set method
+  match auth with
+    [] -> base
+    a  -> setHeader "Authorization" a base
+
+{{
+Routing, auth and body checks without HTTP.
+}}
+test> suswa.harness.server.tests.routing = 
+  test.verify do
+    use test ensureEqual
+    good =
+      "{\"turnId\":\"t-9\",\"chat\":-1001234,\"head\":null,\"attempt\":1,\"truncated\":false,\"messages\":[{\"from\":\"a\",\"text\":\"hi\"}]}"
+    bearer = ["Bearer s3cret"]
+    labeled "good request dispatches" do
+      ensureEqual
+        (dispatchOf (decide cfg (req POST "/turn" bearer good)))
+        (Some (Int.negate +1001234, "t-9"))
+    labeled "positive chat" do
+      ensureEqual
+        (dispatchOf
+          (decide
+            cfg (req POST "/turn" bearer "{\"chat\":42,\"turnId\":\"x\"}")))
+        (Some (+42, "x"))
+    labeled "wrong key is 401" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" ["Bearer nope"] good)))
+        (Some 401)
+    labeled "missing key is 401" do
+      ensureEqual (statusOf (decide cfg (req POST "/turn" [] good))) (Some 401)
+    labeled "no Bearer prefix is 401" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" ["s3cret"] good))) (Some 401)
+    labeled "prefix of the key is 401" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" ["Bearer s3cre"] good)))
+        (Some 401)
+    labeled "key plus more is 401" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" ["Bearer s3cretx"] good)))
+        (Some 401)
+    labeled "two Authorization values are 401" do
+      ensureEqual
+        (statusOf
+          (decide
+            cfg
+            (req POST "/turn" bearer good
+              |> HttpRequest.addHeader "Authorization" "Bearer s3cret")))
+        (Some 401)
+    labeled "lower-case header name works" do
+      ensureEqual
+        (statusOf
+          (decide
+            cfg (setHeader "authorization" bearer (req POST "/turn" [] good))))
+        None
+    labeled "empty key rejects everything" do
+      emptyCfg = harness.server.Config.default ""
+      ensureEqual
+        (statusOf (decide emptyCfg (req POST "/turn" ["Bearer "] good)))
+        (Some 401)
+    labeled "401 beats a bad body" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" [] "nonsense"))) (Some 401)
+    labeled "not json is 400" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" bearer "nonsense"))) (Some 400)
+    labeled "empty body is 400" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" bearer ""))) (Some 400)
+    labeled "missing chat is 400" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" bearer "{\"turnId\":\"x\"}")))
+        (Some 400)
+    labeled "missing turnId is 400" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/turn" bearer "{\"chat\":1}")))
+        (Some 400)
+    labeled "text chat is 400" do
+      ensureEqual
+        (statusOf
+          (decide
+            cfg (req POST "/turn" bearer "{\"chat\":\"1\",\"turnId\":\"x\"}")))
+        (Some 400)
+    labeled "fractional chat is 400" do
+      ensureEqual
+        (statusOf
+          (decide
+            cfg (req POST "/turn" bearer "{\"chat\":1.5,\"turnId\":\"x\"}")))
+        (Some 400)
+    labeled "numeric turnId is 400" do
+      ensureEqual
+        (statusOf
+          (decide cfg (req POST "/turn" bearer "{\"chat\":1,\"turnId\":7}")))
+        (Some 400)
+    labeled "health needs no auth" do
+      ensureEqual (statusOf (decide cfg (req GET "/health" [] ""))) (Some 200)
+    labeled "other path is 404" do
+      ensureEqual
+        (statusOf (decide cfg (req POST "/nope" bearer good))) (Some 404)
+    labeled "GET /turn is 404" do
+      ensureEqual
+        (statusOf (decide cfg (req GET "/turn" bearer ""))) (Some 404)
+    labeled "root is 404" do
+      ensureEqual (statusOf (decide cfg (req GET "/" [] ""))) (Some 404)
+
+{{
+Sends a request with the HTTP client; the status code and body text, or raises.
+}}
+suswa.harness.server.tests.send :
+  HttpRequest ->{IO, Exception, Threads} (Nat, Text)
+suswa.harness.server.tests.send req =
+  match Http.run do tryRequest req with
+    Left f -> Exception.raise f
+    Right r ->
+      ( Status.code (HttpResponse.status r)
+      , fromUtf8 (Body.toBytes (HttpResponse.body r))
+      )
+
+suswa.harness.server.tests.statusOf : RouteDecision -> Optional Nat
+suswa.harness.server.tests.statusOf = cases
+  Reply r      -> Some (Status.code (HttpResponse.status r))
+  Dispatch _ _ -> None
+
+{{
+`claim` and `release` as pure steps: the first claim starts a run, later ones
+leave a pending mark (the newest turn wins), `release` hands the mark back
+while keeping the chat claimed, and frees the chat once nothing is pending. A
+dispatch after the free claims again.
+}}
+test> suswa.harness.server.tests.steps = 
+  test.verify do
+    use internal release
+    use test ensureEqual
+    (m1, s1) = claim +1 (TurnId "a") Map.empty
+    (m2, s2) = claim +1 (TurnId "b") m1
+    (m3, s3) = claim +1 (TurnId "c") m2
+    (m4, p4) = release +1 m3
+    (m5, p5) = release +1 m4
+    (_, s6) = claim +1 (TurnId "d") m5
+    labeled "first claim starts" do ensureEqual s1 true
+    labeled "second claim only marks" do ensureEqual s2 false
+    labeled "third claim only marks" do ensureEqual s3 false
+    labeled "release returns the newest pending turn" do
+      ensureEqual p4 (Some (TurnId "c"))
+    labeled "chat stays claimed while rerunning" do
+      ensureEqual (Map.get +1 m4) (Some None)
+    labeled "second release frees" do ensureEqual (p5, Map.size m5) (None, 0)
+    labeled "claim after free starts" do ensureEqual s6 true
+
+{{
+Waits (polling) until no chat is running, or raises after about 5 seconds.
+}}
+suswa.harness.server.tests.waitIdle : Dispatcher -> Nat ->{IO, Exception} ()
+suswa.harness.server.tests.waitIdle d tries =
+  use Nat - ==
+  if busy d == 0 then ()
+  else
+    if tries == 0 then raiseGeneric "dispatcher never went idle" tries
+    else
+      sleepMicroseconds 1000
+      suswa.harness.server.tests.waitIdle d (tries - 1)
+
+{{
+Polls `GET /health` until the server answers (at most about 5 seconds).
+}}
+suswa.harness.server.tests.waitReady : Nat -> Nat ->{IO, Exception, Threads} ()
+suswa.harness.server.tests.waitReady port tries =
+  use Nat - ==
+  ready = match catch do tests.call port GET "/health" [] "" with
+    Right (200, _) -> true
+    _              -> false
+  if ready then ()
+  else
+    if tries == 0 then raiseGeneric "server never became ready" port
+    else
+      Threads.sleep (milliseconds +50)
+      suswa.harness.server.tests.waitReady port (tries - 1)
+
+{{
+Runs `f` with a 10 second limit so a deadlock fails the test instead of
+hanging.
+}}
+suswa.harness.server.tests.within :
+  '{IO, Exception, Random, Threads} a ->{IO, Exception} a
+suswa.harness.server.tests.within f = 
+  Threads.run do timeout (Duration.seconds +10) f
+
+{{
+The directory of one chat's object cache: `<stateDir>/cache/<chat ID>`. Every
+chat has its own, see {handleTurn}.
+}}
+suswa.harness.Settings.chatCacheDir : harness.Settings -> ChatId -> Text
+suswa.harness.Settings.chatCacheDir s = cases
+  ChatId c ->
+    harness.Settings.stateDir s Text.++ "/cache/" Text.++ Int.toText c
+
+{{
+Reads the {type harness.Settings} from the process environment with
+{{ docLink (docEmbedTermLink do harness.Settings.parse) }}. Raises an
+{type Exception} with the message of the first problem, which never contains a
+secret.
+}}
+suswa.harness.Settings.fromEnv : '{IO, Exception} harness.Settings
+suswa.harness.Settings.fromEnv = do
+  use Text ++
+  look : Text ->{IO} Optional (Text, Text)
+  look k = match getEnv.impl k with
+    Right v -> Some (k, v)
+    Left _  -> None
+  vars = Map.fromList (List.filterMap look harness.Settings.variables)
+  match harness.Settings.parse (k -> Map.get k vars) with
+    Right s -> s
+    Left e  -> raiseGeneric ("suswa-harness: " ++ e) ()
+
+{{
+Builds the {type harness.Settings} from an environment lookup, without touching
+the environment. A blank value (empty or only whitespace) counts as unset, and
+values are trimmed.
+
+* Required: `SUSWA_URL` and `SUSWA_TOKEN` (checked by
+  {{ docLink (docEmbedTermLink do Config.make) }}), `ANTHROPIC_API_KEY` and
+  `HARNESS_WEBHOOK_KEY`.
+* Optional: `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`),
+  `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`, with one trailing
+  `/` dropped; for Cloudflare AI Gateway or a local fake), `HARNESS_PORT`
+  (8787, a whole number from 1 to 65535), `SUSWA_STATE`
+  (`/home/agentmem/state`) and `HARNESS_TURN_TIMEOUT_SECONDS` (840, a whole
+  number of at least 1; the Worker's own limit on a turn is 900 seconds, so the
+  harness gives up first and the Worker's retry takes over).
+
+The server binds `127.0.0.1`, since only the Cloudflare Tunnel on the same
+machine connects. The `Left` message names the variable at fault and never
+contains a secret value.
+}}
+suswa.harness.Settings.parse :
+  (Text -> Optional Text) -> Either Text harness.Settings
+suswa.harness.Settings.parse env =
+  use Nat <= >= toText
+  use Text ++
+  get : Text -> Optional Text
+  get k = match env k with
+    Some v | Boolean.not (Text.isEmpty (trim v)) -> Some (trim v)
+    _      -> None
+  required : Text ->{Throw Text} Text
+  required k = match get k with
+    Some v -> v
+    None   -> throw (k ++ " is not set")
+  number : Text -> Nat -> Nat -> Nat ->{Throw Text} Nat
+  number k dflt lo hi =
+    match get k with
+      None -> dflt
+      Some v ->
+        match Nat.fromText v with
+          Some n| n >= lo && n <= hi  -> n
+          _ ->
+            throw
+              (k
+                ++ " must be a whole number from "
+                ++ toText lo
+                ++ " to "
+                ++ toText hi)
+  toEither do
+    url = required "SUSWA_URL"
+    token = required "SUSWA_TOKEN"
+    rcfg = match Config.make url token with
+      Left e  -> throw e
+      Right c -> c
+    key = required "ANTHROPIC_API_KEY"
+    base = anthropic.Config.default key
+    withModel = match get "ANTHROPIC_MODEL" with
+      Some m -> Config.model.set m base
+      None   -> base
+    acfg = match get "ANTHROPIC_BASE_URL" with
+      Some b ->
+        b' = if endsWith "/" b then Text.dropEnd 1 b else b
+        anthropic.Config.baseUrl.set b' withModel
+      None   -> withModel
+    hook = required "HARNESS_WEBHOOK_KEY"
+    port = number "HARNESS_PORT" 8787 1 65535
+    scfg =
+      harness.server.Config.port.set port (harness.server.Config.default hook)
+    state = Optional.getOrElse "/home/agentmem/state" (get "SUSWA_STATE")
+    secs = number "HARNESS_TURN_TIMEOUT_SECONDS" 840 1 86400
+    harness.Settings.Settings
+      rcfg acfg scfg state (Duration.seconds (Nat.toInt secs))
+
+{{
+The names of the environment variables that {{
+docLink (docEmbedTermLink do harness.Settings.parse) }} reads. {{
+docLink (docEmbedTermLink do harness.Settings.fromEnv) }} reads only these, so
+a variable missing here is silently ignored; {{
+docLink (docEmbedTermLink do variablesComplete) }} guards that.
+}}
+suswa.harness.Settings.variables : [Text]
+suswa.harness.Settings.variables =
+  [ "SUSWA_URL"
+  , "SUSWA_TOKEN"
+  , "ANTHROPIC_API_KEY"
+  , "ANTHROPIC_MODEL"
+  , "ANTHROPIC_BASE_URL"
+  , "HARNESS_WEBHOOK_KEY"
+  , "HARNESS_PORT"
+  , "SUSWA_STATE"
+  , "HARNESS_TURN_TIMEOUT_SECONDS"
+  ]
+
+{{
+Removes one variable from an environment list.
+}}
+suswa.harness.tests.dropVar : Text -> [(Text, Text)] -> [(Text, Text)]
+suswa.harness.tests.dropVar k env =
+  use Text !=
+  List.filter (cases (k2, _) -> k2 != k) env
+
+{{
+An environment lookup over a list of pairs, for the tests of
+{harness.Settings.parse}.
+}}
+suswa.harness.tests.env : [(Text, Text)] -> Text -> Optional Text
+suswa.harness.tests.env pairs k = Map.get k (Map.fromList pairs)
+
+{{
+The error of a parse that must fail, the empty text when it succeeded.
+}}
+suswa.harness.tests.errorOf : [(Text, Text)] -> Text
+suswa.harness.tests.errorOf env =
+  match harness.Settings.parse (tests.env env) with
+    Left e  -> e
+    Right _ -> ""
+
+{{
+The body of {perChatCachesParallel} over a scratch directory.
+}}
+suswa.harness.tests.io.perChatBody : Text ->{IO, Exception, Label} ()
+suswa.harness.tests.io.perChatBody dir =
+  use Cache open pending
+  use Int negate
+  use List map
+  use Set fromList
+  use test ensureEqual
+  rcfg = remote.Config.Config "http://127.0.0.1:1" "t"
+  settings =
+    harness.Settings.Settings
+      rcfg
+      (anthropic.Config.default "k")
+      (harness.server.Config.default "h")
+      dir
+      (Duration.seconds +1)
+  objs = map (i -> io.blob i 3000) (Nat.range 0 10)
+  distinct = fromList (map Object.id objs)
+  chatTurn : ChatId ->{IO, Exception} Nat
+  chatTurn chat =
+    use MemStore put
+    d = chatCacheDir settings chat
+    c1 = open rcfg d
+    _ = map (o -> runCached c1 do put o) objs
+    c2 = open rcfg d
+    _ = map (o -> runCached c2 do put o) objs
+    List.size (pending c2)
+  chats = map ChatId [+1, +2, negate +100123, negate +5, +6, +7]
+  counts = Threads.run do parMap chatTurn chats
+  labeled "ten pending markers in each chat's directory" do
+    ensureEqual counts (List.replicate 6 do 10)
+  labeled "the directories differ" do
+    dirs = map (chatCacheDir settings) chats
+    ensureEqual (Set.size (fromList dirs)) 6
+  labeled "an object reads back from a reopened directory" do
+    c = open rcfg (chatCacheDir settings (ChatId +1))
+    ensureEqual (fromList (pending c)) distinct
+
+{{
+Chats run in parallel, each on its own cache directory
+({Settings.chatCacheDir}): six chats put the same ten objects at once, and each
+directory ends with exactly ten pending markers and reads every object back. (A
+single shared directory fails here: two puts of the same new object collide on
+its pending marker file, "resource busy".) A chat's directory is opened twice,
+as a chat's second turn does.
+}}
+suswa.harness.tests.io.perChatCachesParallel : '{IO, Exception} [Result]
+suswa.harness.tests.io.perChatCachesParallel =
+  do test.verify do withScratch perChatBody
+
+{{
+The four required variables, with distinctive secret values.
+}}
+suswa.harness.tests.minimalEnv : [(Text, Text)]
+suswa.harness.tests.minimalEnv =
+  [ ("SUSWA_URL", "https://mem.example.com/")
+  , ("SUSWA_TOKEN", "tok-SECRET-1")
+  , ("ANTHROPIC_API_KEY", "sk-ant-SECRET-2")
+  , ("HARNESS_WEBHOOK_KEY", "hook-SECRET-3")
+  ]
+
+{{
+The secret values of {minimalEnv}: none of them may ever show up in an error
+message.
+}}
+suswa.harness.tests.secrets : [Text]
+suswa.harness.tests.secrets =
+  ["tok-SECRET-1", "sk-ant-SECRET-2", "hook-SECRET-3"]
+
+{{
+Every variable set: each value ends up in its field.
+}}
+test> suswa.harness.tests.settingsAllSet = 
+  test.verify do
+    use Duration seconds
+    env =
+      minimalEnv
+        |> setVar "ANTHROPIC_MODEL" "claude-test"
+        |> setVar "HARNESS_PORT" "9000"
+        |> setVar "SUSWA_STATE" "/srv/state"
+        |> setVar "HARNESS_TURN_TIMEOUT_SECONDS" "60"
+    expected =
+      harness.Settings.Settings
+        (remote.Config.Config "https://mem.example.com" "tok-SECRET-1")
+        (anthropic.Config.Config
+          "sk-ant-SECRET-2"
+          "claude-test"
+          "https://api.anthropic.com"
+          4
+          (seconds +300)
+          None)
+        (harness.server.Config.Config "127.0.0.1" 9000 "hook-SECRET-3")
+        "/srv/state"
+        (seconds +60)
+    test.ensureEqual (harness.Settings.parse (tests.env env)) (Right expected)
+
+{{
+A bad `HARNESS_PORT` (not a number, zero, too big, negative) or
+`HARNESS_TURN_TIMEOUT_SECONDS` (not a number, zero) is an error that names the
+variable.
+}}
+test> suswa.harness.tests.settingsBadNumbers = 
+  test.verify do
+    use List foreach
+    bad : Text -> Text -> Boolean
+    bad k v =
+      use Text contains
+      e = errorOf (setVar k v minimalEnv)
+      contains k e && Boolean.not (List.any (s -> contains s e) secrets)
+    checkPort : Text ->{Exception, Label} ()
+    checkPort v = ensure (bad "HARNESS_PORT" v)
+    checkTimeout : Text ->{Exception, Label} ()
+    checkTimeout v = ensure (bad "HARNESS_TURN_TIMEOUT_SECONDS" v)
+    foreach checkPort ["abc", "0", "65536", "-1", "80.5"]
+    foreach checkTimeout ["abc", "0", "-5"]
+    test.ensureEqual
+      (Optional.map
+        (s -> harness.server.Config.port (harness.Settings.server s))
+        (Either.toOptional
+          (harness.Settings.parse
+            (tests.env (setVar "HARNESS_PORT" "65535" minimalEnv)))))
+      (Some 65535)
+
+{{
+A URL that is not http or https fails in `Config.make`: the error names the
+URL, never the token or the other keys.
+}}
+test> suswa.harness.tests.settingsBadUrl = test.verify do
+  use Boolean not
+  use Text contains
+  e = errorOf (setVar "SUSWA_URL" "ftp://mem.example.com" minimalEnv)
+  ensure (contains "ftp://mem.example.com" e)
+  ensure (not (List.any (s -> contains s e) secrets))
+  ensure (not (Text.isEmpty e))
+
+test> suswa.harness.tests.settingsBaseUrl =
+  use Text ++ ==
+  use test ensureEqual
+  env = cases
+    "SUSWA_URL"           -> Some "https://w.example"
+    "SUSWA_TOKEN"         -> Some "t"
+    "ANTHROPIC_API_KEY"   -> Some "k"
+    "HARNESS_WEBHOOK_KEY" -> Some "h"
+    "ANTHROPIC_BASE_URL"  -> Some "http://127.0.0.1:9/"
+    _                     -> None
+  dflt k = if k == "ANTHROPIC_BASE_URL" then None else env k
+  url e = match harness.Settings.parse e with
+    Right s  -> anthropic.Config.baseUrl (Settings.anthropic s)
+    Left err -> "error: " ++ err
+  test.verify do
+    labeled "set, slash dropped" do ensureEqual (url env) "http://127.0.0.1:9"
+    labeled "default" do ensureEqual (url dflt) "https://api.anthropic.com"
+
+{{
+A blank value (empty or only spaces) is the same as unset: an optional one
+takes its default and a required one is an error that names it.
+}}
+test> suswa.harness.tests.settingsBlankIsUnset = 
+  test.verify do
+    use Text contains
+    use harness.Settings parse
+    use tests env
+    withBlanks =
+      minimalEnv
+        |> setVar "ANTHROPIC_MODEL" "  "
+        |> setVar "HARNESS_PORT" ""
+        |> setVar "SUSWA_STATE" "\t"
+        |> setVar "HARNESS_TURN_TIMEOUT_SECONDS" " "
+    test.ensureEqual (parse (env withBlanks)) (parse (env minimalEnv))
+    e = errorOf (setVar "HARNESS_WEBHOOK_KEY" "   " minimalEnv)
+    ensure (contains "HARNESS_WEBHOOK_KEY" e)
+    e2 = errorOf (setVar "ANTHROPIC_API_KEY" "" minimalEnv)
+    ensure (contains "ANTHROPIC_API_KEY" e2)
+
+{{
+Only the required variables set: the defaults (model, port 8787, state
+directory, 840 seconds, and the loopback address).
+}}
+test> suswa.harness.tests.settingsDefaults = 
+  test.verify do
+    expected =
+      harness.Settings.Settings
+        (remote.Config.Config "https://mem.example.com" "tok-SECRET-1")
+        (anthropic.Config.default "sk-ant-SECRET-2")
+        (harness.server.Config.Config "127.0.0.1" 8787 "hook-SECRET-3")
+        "/home/agentmem/state"
+        (Duration.seconds +840)
+    test.ensureEqual
+      (harness.Settings.parse (tests.env minimalEnv)) (Right expected)
+
+{{
+Each required variable missing gives an error that names it, and no error holds
+a secret.
+}}
+test> suswa.harness.tests.settingsRequired = 
+  test.verify do
+    required =
+      ["SUSWA_URL", "SUSWA_TOKEN", "ANTHROPIC_API_KEY", "HARNESS_WEBHOOK_KEY"]
+    check : Text ->{Exception, Label} ()
+    check k =
+      use Text contains
+      e = errorOf (dropVar k minimalEnv)
+      ensure (contains k e)
+      ensure (Boolean.not (List.any (s -> contains s e) secrets))
+    List.foreach check required
+
+{{
+Replaces or adds one variable in an environment list.
+}}
+suswa.harness.tests.setVar : Text -> Text -> [(Text, Text)] -> [(Text, Text)]
+suswa.harness.tests.setVar k v env =
+  use List +:
+  use Text !=
+  (k, v) +: List.filter (cases (k2, _) -> k2 != k) env
+
+{{
+The log line of each outcome, exactly, and none of them holds anything but the
+IDs and counts.
+}}
+test> suswa.harness.tests.turnLogLines = 
+  test.verify do
+    use Text ++ repeat
+    use test ensureEqual
+    head = match ObjectId.fromHex (repeat 20 "ab") with
+      Some h -> h
+      None   -> test.raiseFailure "bad hex" ()
+    chat = ChatId (Int.negate +100123)
+    turn = TurnId "w1"
+    ensureEqual
+      (turnLog chat turn NoTurn)
+      "suswa.harness: chat -100123 webhook turn w1: no open turn"
+    ensureEqual
+      (turnLog (ChatId +7) turn (AlreadyAnswered (TurnId "t9")))
+      "suswa.harness: chat 7 webhook turn w1: already answered (turn t9)"
+    ensureEqual
+      (turnLog
+        chat turn (Replied (TurnId "t9") head 3 (Usage 1200 340 5000 60)))
+      ("suswa.harness: chat -100123 webhook turn w1: replied (turn t9) in 3 rounds, tokens in 1200 out 340 cache-read 5000 cache-write 60, head "
+        ++ repeat 20 "ab")
+    labeled "a hostile turn ID stays on one line" do
+      line = turnLog chat (TurnId "a\nb") NoTurn
+      ensure (Boolean.not (Text.contains "\n" line))
+
+test> suswa.harness.tests.variablesComplete =
+  use Map get
+  use harness.Settings parse variables
+  use test ensureEqual
+  full =
+    Map.fromList
+      [ ("SUSWA_URL", "https://w.example")
+      , ("SUSWA_TOKEN", "t")
+      , ("ANTHROPIC_API_KEY", "k")
+      , ("ANTHROPIC_MODEL", "claude-test")
+      , ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+      , ("HARNESS_WEBHOOK_KEY", "h")
+      , ("HARNESS_PORT", "9999")
+      , ("SUSWA_STATE", "/tmp/s")
+      , ("HARNESS_TURN_TIMEOUT_SECONDS", "60")
+      ]
+  everything k = get k full
+  listedOnly k = if List.contains k variables then get k full else None
+  test.verify do
+    labeled "every variable parse reads is listed" do
+      ensureEqual (parse listedOnly) (parse everything)
+    labeled "all nine are set in the fixture" do
+      ensureEqual (Map.size full) (List.size variables)
+
+{{
+The stderr line for a finished turn, from the chat and the webhook's turn ID
+and the outcome: no open turn, already answered, or replied with the rounds
+used, the input, output, cache-read and cache-write token counts and the agent
+head in hex. It never holds the reply text, a message or a key. The turn ID is
+cut to one line of at most 100 characters.
+}}
+suswa.harness.turnLog : ChatId -> TurnId -> TurnOutcome -> Text
+suswa.harness.turnLog chat turn outcome =
+  use Text ++
+  use internal oneLine
+  (ChatId c, TurnId t) = (chat, turn)
+  who =
+    "suswa.harness: chat "
+      ++ Int.toText c
+      ++ " webhook turn "
+      ++ oneLine 100 t
+      ++ ": "
+  what =
+    match outcome with
+      NoTurn -> "no open turn"
+      AlreadyAnswered (TurnId a) ->
+        "already answered (turn " ++ oneLine 100 a ++ ")"
+      Replied (TurnId r) h n u ->
+        "replied (turn "
+          ++ oneLine 100 r
+          ++ ") in "
+          ++ Nat.toText n
+          ++ " rounds, tokens in "
+          ++ Nat.toText (Usage.input u)
+          ++ " out "
+          ++ Nat.toText (Usage.output u)
+          ++ " cache-read "
+          ++ Nat.toText (cacheRead u)
+          ++ " cache-write "
+          ++ Nat.toText (cacheWrite u)
+          ++ ", head "
+          ++ ObjectId.toHex h
+  who ++ what
+
+suswa.mcp.internal.field : Text -> [(Text, Json)] -> Optional Json
+suswa.mcp.internal.field k = cases
+  [] -> None
+  (k2, v) +: rest ->
+    if k2 Text.== k then Some v else suswa.mcp.internal.field k rest
+
+suswa.testing.freePort : '{IO, Exception} Nat
+suswa.testing.freePort =
+  do
+    (BoundServerSocket sock) =
+      Socket.server (Some (HostName "127.0.0.1")) (Port "0")
+    p = portNumber sock
+    Socket.close sock
+    p
+
+suswa.turn.internal.failWith : Text ->{Exception} a
+suswa.turn.internal.failWith msg = raiseGeneric msg ()
+
+---- Anything below this line is ignored by Unison.
+
