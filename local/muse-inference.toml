@@ -1,0 +1,10 @@
+# Server settings for the default local model (model.env).
+
+# Tokens per conversation. This build's most is between 524288 and 1048576.
+context = 320000
+
+# One prompt of 307,627 tokens took the server from 1 to 15 GB, next to about
+# 18 GB of weights, so keep fewer running requests and cached prefixes than the
+# defaults (4 and 8).
+concurrency = 2
+prefix_cache_entries = 3

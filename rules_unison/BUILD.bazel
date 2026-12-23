@@ -1,0 +1,138 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(
+    ":defs.bzl",
+    "unison_binary",
+    "unison_codebase",
+    "unison_codegen_freshness_test",
+    "unison_generated_sources",
+    "unison_namespace",
+    "unison_test",
+    "unison_toolchain",
+    "unison_ucm",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+toolchain_type(name = "toolchain_type")
+
+# The toolchain's UCM, for scripts outside Bazel (git hooks, merge driver):
+#   bazel run --script_path=/tmp/ucm //rules_unison:ucm
+unison_ucm(name = "ucm")
+
+exports_files([
+    "defs.bzl",
+    "extensions.bzl",
+    "README.md",
+])
+
+sh_binary(
+    name = "compile_usync_tool",
+    srcs = ["tools/compile_usync.sh"],
+    data = ["tools/common.sh"],
+    visibility = ["//visibility:private"],
+)
+
+sh_binary(
+    name = "export_namespace_tool",
+    srcs = ["tools/export_namespace.sh"],
+    data = ["tools/common.sh"],
+    visibility = ["//visibility:private"],
+)
+
+sh_binary(
+    name = "freshness_test_tool",
+    srcs = ["tools/freshness_test.sh"],
+    data = ["tools/common.sh"],
+    visibility = ["//visibility:private"],
+)
+
+sh_binary(
+    name = "run_tests_tool",
+    srcs = ["tools/run_tests.sh"],
+    data = ["tools/common.sh"],
+    visibility = ["//visibility:private"],
+)
+
+sh_binary(
+    name = "slice_usync_tool",
+    srcs = ["tools/slice_usync.sh"],
+    data = ["tools/common.sh"],
+    visibility = ["//visibility:private"],
+)
+
+sh_test(
+    name = "helper_scripts_test",
+    srcs = ["tests/helper_scripts_test.sh"],
+    data = [
+        "tests/fake_ucm.sh",
+        "tools/common.sh",
+        "tools/compile_usync.sh",
+        "tools/export_namespace.sh",
+        "tools/freshness_test.sh",
+        "tools/run_tests.sh",
+        "tools/slice_usync.sh",
+    ],
+)
+
+unison_toolchain(
+    name = "fake_ucm_toolchain_impl",
+    ucm = "tests/fake_ucm.sh",
+)
+
+# Fake UCM for testing the rules themselves. Selected with --config=fake.
+toolchain(
+    name = "fake_ucm_toolchain",
+    toolchain = ":fake_ucm_toolchain_impl",
+    toolchain_type = ":toolchain_type",
+)
+
+# Smoke targets run only against the fake UCM (bazel test --config=fake ...);
+# wildcard builds skip them otherwise.
+config_setting(
+    name = "use_fake_ucm",
+    define_values = {"rules_unison_ucm": "fake"},
+)
+
+_FAKE_ONLY = select({
+    ":use_fake_ucm": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+unison_codebase(
+    name = "smoke_codebase",
+    target_compatible_with = _FAKE_ONLY,
+    db = "tests/fake_codebase/v2/unison.sqlite3",
+)
+
+unison_namespace(
+    name = "smoke_namespace",
+    codebase = ":smoke_codebase",
+    terms = ["Server.**"],
+)
+
+unison_binary(
+    name = "smoke_binary",
+    target_compatible_with = _FAKE_ONLY,
+    codebase = ":smoke_codebase",
+    main = "Server.main",
+)
+
+unison_test(
+    name = "smoke_unison_test",
+    target_compatible_with = _FAKE_ONLY,
+    namespace = ":smoke_namespace",
+)
+
+unison_generated_sources(
+    name = "smoke_generated_sources",
+    srcs = ["tests/generated.u"],
+    namespace = "lib.api.gen",
+)
+
+unison_codegen_freshness_test(
+    name = "smoke_freshness_test",
+    target_compatible_with = _FAKE_ONLY,
+    codebase = ":smoke_codebase",
+    generated = [":smoke_generated_sources"],
+)

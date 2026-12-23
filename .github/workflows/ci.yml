@@ -1,0 +1,53 @@
+name: CI
+
+# No job downloads model weights: the targets that need them are tagged manual,
+# and the tests use scripted stand-ins.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}-${{ matrix.os }}
+          repository-cache: true
+      - name: Test (pinned UCM)
+        run: bazel test //... --test_output=errors
+      - name: Ruleset smoke tests (fake UCM)
+        run: bazel test --config=fake //rules_unison:all --test_output=errors
+      - name: Harness end to end
+        run: fake/e2e-harness.sh
+      - name: Page rendering (headless Chrome)
+        if: runner.os == 'Linux'
+        run: CHROME="$(command -v google-chrome)" bazel test //:web_render_test --test_env=CHROME --test_output=errors
+
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

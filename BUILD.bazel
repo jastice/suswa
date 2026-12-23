@@ -1,0 +1,389 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(
+    "//rules_unison:defs.bzl",
+    "unison_binary",
+    "unison_namespace",
+    "unison_source",
+    "unison_test",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+# `suswa.**` runs UCM's `test suswa`, which recurses into sub-namespaces
+# (suswa.git.object.tests.*, ...). Only plain namespaces and a trailing
+# `.**` are supported by run_tests.sh; other globs are rejected.
+unison_namespace(
+    name = "tests_namespace",
+    codebase = "//codebase:suswa",
+    terms = ["suswa.**"],
+)
+
+unison_test(
+    name = "tests",
+    namespace = ":tests_namespace",
+)
+
+# Phase 0 libc probe, compiled (macOS only for now).
+unison_binary(
+    name = "probe_libc",
+    codebase = "//codebase:suswa",
+    main = "suswa.probe.libc",
+)
+
+# Deployable programs. deploy/deploy.sh syncs a target's slice (the main
+# term's closure, the .slice.usync output) into the host's live codebase.
+unison_binary(
+    name = "harness",
+    codebase = "//codebase:suswa",
+    main = "suswa.harness.main",
+)
+
+# The local service (Phase 4L): chat over HTTP on this machine, a local model
+# and a git repository for memory.
+unison_binary(
+    name = "local_service",
+    codebase = "//codebase:suswa",
+    main = "suswa.local.main",
+)
+
+# Kills the service at random moments, with a scripted model.
+py_test(
+    name = "local_crash_test",
+    size = "medium",
+    srcs = ["local/e2e_test.py"],
+    args = [
+        "crash",
+        "$(rootpath :local_service)",
+    ],
+    data = [":local_service"],
+    main = "local/e2e_test.py",
+)
+
+# The same service with a tool that acts, for the test below only.
+unison_binary(
+    name = "local_acting_service",
+    testonly = True,
+    codebase = "//codebase:suswa",
+    main = "suswa.local.tests.actingMain",
+)
+
+# Kills the service while a tool acts. Each action has to happen exactly once.
+py_test(
+    name = "local_action_test",
+    size = "medium",
+    srcs = ["local/e2e_test.py"],
+    args = [
+        "actions",
+        "$(rootpath :local_acting_service)",
+    ],
+    data = [":local_acting_service"],
+    main = "local/e2e_test.py",
+)
+
+# The page's scripts, compiled from TypeScript. A type error fails the build.
+ts_project(
+    name = "web_js",
+    srcs = [
+        "web/app.ts",
+        "web/render.ts",
+        "web/render_test.ts",
+    ],
+    out_dir = "web",
+    root_dir = "web",
+    transpiler = "tsc",
+    tsconfig = "web/tsconfig.json",
+)
+
+filegroup(
+    name = "web",
+    srcs = [
+        "web/app.css",
+        "web/app.js",
+        "web/index.html",
+        "web/render.js",
+    ],
+)
+
+# The page's routes, access checks and retry, with a scripted model.
+py_test(
+    name = "local_web_test",
+    size = "medium",
+    srcs = ["local/e2e_test.py"],
+    args = [
+        "web",
+        "$(rootpath :local_service)",
+        "web",
+    ],
+    data = [
+        ":local_service",
+        ":web",
+    ],
+    main = "local/e2e_test.py",
+)
+
+# Live reasoning and text, with a scripted model that streams on both APIs.
+py_test(
+    name = "local_stream_test",
+    size = "medium",
+    srcs = ["local/e2e_test.py"],
+    args = [
+        "stream",
+        "$(rootpath :local_service)",
+    ],
+    data = [":local_service"],
+    main = "local/e2e_test.py",
+)
+
+# `search` and `read` over stand-in Obsidian vaults, with a scripted model.
+py_test(
+    name = "local_knowledge_test",
+    size = "medium",
+    srcs = ["local/e2e_test.py"],
+    args = [
+        "knowledge",
+        "$(rootpath :local_service)",
+    ],
+    data = [":local_service"],
+    main = "local/e2e_test.py",
+)
+
+# The page's Markdown and HTML rendering, attacks included, in headless Chrome.
+# Manual, since it needs Chrome on the machine.
+sh_test(
+    name = "web_render_test",
+    size = "small",
+    srcs = ["web/render_test.sh"],
+    data = [
+        "web/render.js",
+        "web/render_test.html",
+        "web/render_test.js",
+    ],
+    tags = [
+        "external",
+        "manual",
+        "no-sandbox",
+    ],
+)
+
+# The model of each env file: the program that serves it and what that needs.
+# Bazel downloads the weights the first time one of its targets is used.
+_MODELS = {
+    "model": {  # Muse Glimmer 1.5, the default
+        "data": [
+            "local/glimmer_server.sh",
+            "local/muse-inference.toml",
+            ":glimmer",
+        ],
+        "server": [
+            "$(rootpath local/glimmer_server.sh)",
+            "glimmer/model.pte",
+            "$(rootpath local/muse-inference.toml)",
+        ],
+    },
+    "nano": {  # Mistral 5 Nano
+        "data": [
+            "//third_party/ds4:run.sh",
+            "@ds4//:bin/ds4-server",
+            "@ds4//:metal",
+            "@mistral5_nano_gguf//file",
+        ],
+        "server": [
+            "$(rootpath //third_party/ds4:run.sh)",
+            "$(rootpath @ds4//:bin/ds4-server)",
+            "$(rootpath @mistral5_nano_gguf//file)",
+        ],
+    },
+}
+
+_MACOS_ARM64 = [
+    "@platforms//cpu:aarch64",
+    "@platforms//os:macos",
+]
+
+# muse-inference takes images only if pos_embed.bin is next to the model, so both
+# are linked (not copied) into one folder.
+_GLIMMER = {
+    "model.pte": "@muse_glimmer_int4_vision_pte//file",
+    "pos_embed.bin": "@muse_glimmer_int4_vision_pos_embed//file",
+}
+
+[
+    copy_file(
+        name = "glimmer_" + file.replace(".", "_"),
+        src = src,
+        out = "glimmer/" + file,
+        allow_symlink = True,
+        tags = ["manual"],
+    )
+    for file, src in _GLIMMER.items()
+]
+
+filegroup(
+    name = "glimmer",
+    srcs = ["glimmer/" + file for file in _GLIMMER],
+    tags = ["manual"],
+)
+
+# The local service with its page and its model. Manual, since it needs the weights:
+#   bazel run //:serve       the default model (local/model.env)
+#   bazel run //:serve_nano  Mistral 5 Nano (local/nano.env)
+# The model is loaded on the first request and leaves memory when it's not used
+# (SUSWA_MODEL_KEEP_SECONDS). Arguments after `--` go to the model server.
+[
+    sh_binary(
+        name = name,
+        srcs = ["local/run.sh"],
+        args = [
+            "$(rootpath :local_service)",
+            "$(rootpath local/%s.env)" % model,
+        ] + _MODELS[model]["server"],
+        data = [
+            "local/%s.env" % model,
+            "local/settings.sh",
+            ":local_service",
+            ":web",
+        ] + _MODELS[model]["data"],
+        tags = ["manual"],
+        target_compatible_with = _MACOS_ARM64,
+    )
+    for name, model in [
+        ("serve", "model"),
+        ("serve_nano", "nano"),
+    ]
+]
+
+# Loads this build, the settings and the model into the running service, without
+# stopping it. Manual like the above. Whichever model the service has now:
+#   bazel run //:swap       the default model
+#   bazel run //:swap_nano  Mistral 5 Nano
+unison_binary(
+    name = "local_swap",
+    codebase = "//codebase:suswa",
+    main = "suswa.local.swapMain",
+)
+
+[
+    sh_binary(
+        name = name,
+        srcs = ["local/swap.sh"],
+        args = [
+            "$(rootpath :local_swap)",
+            "$(rootpath local/%s.env)" % model,
+        ] + _MODELS[model]["server"],
+        data = [
+            "local/%s.env" % model,
+            "local/settings.sh",
+            ":local_swap",
+            ":web",
+        ] + _MODELS[model]["data"],
+        tags = ["manual"],
+        target_compatible_with = _MACOS_ARM64,
+    )
+    for name, model in [
+        ("swap", "model"),
+        ("swap_nano", "nano"),
+    ]
+]
+
+# The same with versions that only the test below has.
+unison_binary(
+    name = "local_swap_test_versions",
+    testonly = True,
+    codebase = "//codebase:suswa",
+    main = "suswa.local.tests.swapMain",
+)
+
+# New versions in the middle of a turn, bad ones, and the way back.
+py_test(
+    name = "local_swap_test",
+    size = "medium",
+    srcs = ["local/e2e_test.py"],
+    args = [
+        "swap",
+        "$(rootpath :local_service)",
+        "$(rootpath :local_swap)",
+        "$(rootpath :local_swap_test_versions)",
+        "web",
+    ],
+    data = [
+        ":local_service",
+        ":local_swap",
+        ":local_swap_test_versions",
+        ":web",
+    ],
+    main = "local/e2e_test.py",
+)
+
+# Loading, unloading and changing the model, with stand-ins for model servers.
+py_test(
+    name = "local_models_test",
+    size = "medium",
+    srcs = ["local/e2e_test.py"],
+    args = [
+        "models",
+        "$(rootpath :local_service)",
+        "$(rootpath :local_swap)",
+    ],
+    data = [
+        ":local_service",
+        ":local_swap",
+    ],
+    main = "local/e2e_test.py",
+)
+
+# Real turns on the same models. Manual, for the same reason:
+#   bazel test //:local_model_test --test_output=all
+#   bazel test //:local_nano_test --test_output=all
+[
+    py_test(
+        name = name,
+        timeout = "eternal",
+        srcs = ["local/e2e_test.py"],
+        args = [
+            "model",
+            "$(rootpath :local_service)",
+            "$(rootpath local/%s.env)" % model,
+        ] + _MODELS[model]["server"],
+        data = [
+            "local/%s.env" % model,
+            ":local_service",
+        ] + _MODELS[model]["data"],
+        main = "local/e2e_test.py",
+        tags = [
+            "exclusive",
+            "external",
+            "manual",
+            "no-sandbox",
+        ],
+        target_compatible_with = _MACOS_ARM64,
+    )
+    for name, model in [
+        ("local_model_test", "model"),
+        ("local_nano_test", "nano"),
+    ]
+]
+
+unison_binary(
+    name = "platform_probe",
+    codebase = "//codebase:suswa",
+    main = "suswa.probe.platform.main",
+)
+
+unison_binary(
+    name = "mcp_demo",
+    codebase = "//codebase:suswa",
+    main = "suswa.mcp.demo.main",
+)
+
+# Reviewable text export of the codebase. The SQLite codebase is the source of
+# truth; `bazel run :src_update` refreshes src/suswa.u, `:src_test` checks it.
+unison_source(
+    name = "src",
+    codebase = "//codebase:suswa",
+    namespaces = ["suswa"],
+    src = "src/suswa.u",
+)

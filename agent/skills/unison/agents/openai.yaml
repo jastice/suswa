@@ -1,0 +1,7 @@
+interface:
+  display_name: "Unison"
+  short_description: "Write and validate Unison code"
+  default_prompt: "Use $unison to write a small, typechecked Unison transcript with one focused learning goal."
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Pre-commit checks for the Unison codebase (install with tools/git/install.sh).
+#
+# 1. Folds the SQLite write-ahead log into unison.sqlite3, so a commit made while
+#    UCM or the MCP server is open still contains its latest writes.
+# 2. If the codebase or a src/*.u export is staged, checks the exports are fresh.
+#
+# Skip with `git commit --no-verify`.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+DB="codebase/.unison/v2/unison.sqlite3"
+
+staged() { git diff --cached --name-only --diff-filter=ACMR; }
+
+if [[ -s "${DB}-wal" ]]; then
+  if ! command -v sqlite3 > /dev/null; then
+    echo "pre-commit: ${DB}-wal has unsaved UCM writes; close UCM/MCP or install sqlite3." >&2
+    exit 1
+  fi
+  sqlite3 "${DB}" 'PRAGMA wal_checkpoint(TRUNCATE);' > /dev/null
+  if staged | grep -qx "${DB}"; then
+    git add "${DB}"
+    echo "pre-commit: folded UCM's write-ahead log into the staged codebase." >&2
+  fi
+fi
+
+if ! git diff --quiet -- "${DB}"; then
+  echo "pre-commit: note: ${DB} has unstaged changes; they are not part of this commit." >&2
+fi
+
+if staged | grep -qE "^(${DB}|src/.*\.u)$"; then
+  if ! git diff --quiet -- "${DB}" src; then
+    echo "pre-commit: stage or stash unstaged codebase/export changes first; the check runs on the working tree." >&2
+    exit 1
+  fi
+  echo "pre-commit: checking src/*.u exports against the codebase..." >&2
+  tests="$(bazel query --noshow_progress 'kind("_unison_export_test", //...)' 2> /dev/null)"
+  # shellcheck disable=SC2086
+  if ! bazel test --noshow_progress --ui_event_filters=-info ${tests} >&2; then
+    echo "pre-commit: an export is stale. Run: bazel run //:src_update" >&2
+    exit 1
+  fi
+fi

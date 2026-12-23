@@ -1,0 +1,360 @@
+---
+type: Spec
+title: "Local service"
+description: "The chat service on one machine: configuration, storage, models and its web page."
+tags: [local, service]
+---
+
+# Phase 4L contract: the local service
+
+`suswa.local.main` (`//:local_service`) is a chat service on one
+machine: HTTP on `127.0.0.1`, a local model behind the Anthropic Messages API,
+memory in a git repository, and turns and summary jobs in files. The turn
+protocol (`suswa.turn`) and the loop (`suswa.harness.loop`) are the ones of
+Phase 4A. There is no launchd setup yet.
+
+`bazel run //:serve` is all it takes: it downloads the pinned model
+if needed and starts the service with the web page, the settings in
+`local/model.env` and the state in `~/.local/state/suswa`. Environment variables
+win over these.
+
+Settings of this machine go in `service.env` in the state directory, one
+`SUSWA_NAME=value` per line. They win over `local/model.env`. For Tailscale:
+
+```
+SUSWA_HOSTS=<machine>.<tailnet>.ts.net
+SUSWA_LOGINS=<login>
+```
+
+and once, `tailscale serve --bg 8790`, which stays set across restarts.
+
+While the service runs, `run.sh` keeps the Mac awake with `caffeinate -s`, also
+with the lid closed. That holds on power only: on battery the Mac sleeps as
+usual, and nothing answers until it wakes.
+
+## New versions
+
+`bazel run //:swap` builds the service and loads it into the one
+that is running (`suswa.local.swap`), with the settings and the model that a
+restart would have now. The process, its port and the pages that are open stay.
+`:swap_nano` does the same with Mistral 5 Nano.
+
+- **Pages.** `GET /` always gives the page of the current version. Its files are
+  named `/v/<id>/app.js` and so on, and its requests go to `/v/<id>/...` too, so
+  a page stays with the version it was loaded from. A version that isn't loaded,
+  as after a restart, and a path without the prefix get the current one.
+- **Turns.** One version at a time runs turns and summary jobs, because the
+  memory repository has one writer. The one before finishes the turn or job it
+  is at and closes the repository, then the new one opens it. Pages of both show
+  the text of a running turn and can send messages all the time.
+- **Settings.** They are part of a version, as a Unison value
+  (`suswa.local.Settings`). `:swap` takes them from the same places as `:serve`:
+  the environment, `<state>/service.env` and the model's env file. The state
+  directory, the port and the key stay those of the process, and the key is never
+  in the file that is handed over.
+- **Access.** The current version decides who may use the service, also for the
+  pages of older ones. So a login that is taken away is refused at once.
+- **Model.** If the new version uses the same model server (command and files),
+  the loaded one stays. If not, the old one is stopped after the last turn that
+  uses it, and the new one is started for the first turn that needs it. So there
+  is never more than one model in memory, and that turn waits for the loading.
+- **What is handed over.** `:swap` writes `<state>/swap/next`: the page, a
+  `swap.Program`, and the code of all it uses except the runtime's builtins. The
+  service looks for it once a second, loads it (`Code.cache_`, `Value.load`) and
+  answers in `<state>/swap/result`. Whoever can write there can run code in the
+  service. No HTTP request can load a version.
+- **ID.** 12 digits of a hash of the code, the settings and the page. The same
+  ones have the same ID, and handing them over again changes nothing. (The first
+  `:swap` after `:serve` has another ID even if nothing changed, because the
+  model's files are in another directory. The model stays loaded.) An older
+  version that is still loaded can be made the current one again by handing it
+  over.
+- **Refused.** `Value.load` doesn't check types. So the service compares the
+  hashes in `swap.contract`: the types that versions share, and what reads and
+  writes the files of the relay that an older version still uses. If one
+  differs, the version is refused and needs a restart.
+- **Failed.** If a version fails to start, it is refused. If it can't do its work
+  later, it is dropped, the log says so, and the one before takes over again.
+- **What needs a restart:** another port, state directory or key, a model at
+  another `SUSWA_MODEL_URL` (the process has no key for it), UCM's runtime, and
+  what `swap.contract` covers.
+- Versions are unloaded only by a restart, which starts with the build that
+  `:serve` runs. So a swap doesn't outlast the process.
+
+## Settings
+
+| Variable | Default | |
+|---|---|---|
+| `SUSWA_STATE` | required | state directory |
+| `SUSWA_MODEL` | required | model ID on the server |
+| `SUSWA_MODEL_KEY` | required, unless the service starts the model server | sent as `x-api-key`, or as a bearer token with `openai`; never logged |
+| `SUSWA_MODEL_URL` | `http://127.0.0.1:8086` | a model server that runs. With it the service starts none |
+| `SUSWA_MODEL_SERVER` | none | the program that serves the model and its arguments, one per line. `run.sh` and `swap.sh` set this one and the next two |
+| `SUSWA_MODEL_DIR` | `.` | the directory to start it in |
+| `SUSWA_MODEL_STAMP` | empty | size and time of its files, so that a changed file is noticed |
+| `SUSWA_MODEL_KEEP_SECONDS` | 1800 | after how long without a request it is stopped |
+| `SUSWA_MODEL_STOP_SECONDS` | 15 | how long it may take to stop before it is killed |
+| `SUSWA_MODEL_API` | `anthropic` | `anthropic` (`/v1/messages`) or `openai` (`/v1/chat/completions`, `suswa.model.openai`) |
+| `SUSWA_SAMPLING` | none | with `openai`: `name=number` pairs sent in each request, separated by spaces. Without it `muse-inference` decodes greedily |
+| `SUSWA_MODEL_BUILD` | empty | precision and revision of the weights; part of the compactor ID |
+| `SUSWA_EFFORT` | `low` | how much the model thinks, for replies and summaries: `low`, `medium`, `high`, `xhigh`, or `default` for the model's own. Part of the compactor ID, so changing it makes new summaries |
+| `SUSWA_IMAGES` | `no` | `yes` if the model can see images. Otherwise the service takes none |
+| `SUSWA_PORT` | 8790 | |
+| `SUSWA_HOSTS` | none | further `Host` values to answer, comma-separated (the Tailscale name) |
+| `SUSWA_LOGINS` | none | Tailscale logins that may use the service, comma-separated. Required with `SUSWA_HOSTS` |
+| `SUSWA_WEB` | none | directory with the page's files, read once at the start; without it there is only the JSON API |
+| `SUSWA_USER` | `User` | sender name of the messages |
+| `SUSWA_TURN_TIMEOUT_SECONDS` | 1800 | limit for one attempt at a turn |
+| `SUSWA_VAULTS` | none | names of the Obsidian vaults the agent may search and read, comma-separated, the default one first. Without it there are no knowledge tools |
+| `SUSWA_OBSIDIAN` | `/usr/local/bin/obsidian` | Obsidian's command line program |
+
+## The model
+
+| Command | Settings | Model |
+|---|---|---|
+| `bazel run //:serve` | `local/model.env` | Muse Glimmer 1.5 with images, in `muse-inference`, which must be installed |
+| `bazel run //:serve_nano` | `local/nano.env` | Mistral 5 Nano with images, in ds4 |
+
+`_MODELS` in `BUILD.bazel` says for each env file which program serves the model.
+The service starts and stops that program itself (`suswa.local.ModelServer`):
+
+- The first call to the model starts the server and waits until the model is
+  loaded. Opening the page doesn't. If loading fails, the turn fails and is tried
+  again like any other. A server that crashed is started again.
+- After `SUSWA_MODEL_KEEP_SECONDS` without a request (1800 in both files, also the
+  default) the server is stopped, which frees its memory. Glimmer's prompt cache
+  goes with it, so the next message reads its conversation again. ds4 keeps its
+  cache on disk.
+- The server stops with the service, also if that is killed: it runs under a
+  shell script that stops it, and every process it started, when the pipe from the
+  service closes. Its output is in `<state>/model-server.log`,
+  from the last start only.
+- With `SUSWA_MODEL_URL` set, the service uses that server and none is started.
+
+## Files
+
+```
+<state>/memory.git                       GitStore, created with git init --bare
+<state>/relay/chats/<chat>/state.json    {last, inbox, open: {turnId, size, attempts}, problem, sent}
+<state>/relay/chats/<chat>/turns/<turn>.json   {turnId, messages, reasoning, reply, head, closedAt}
+<state>/relay/chats/<chat>/prompts/<turn>.json {at, model, system, tools, messages, images}
+<state>/relay/jobs/{pending,done,failed}/<key>.json
+<state>/relay/images/<SHA-256>.{png,jpg}
+```
+
+Each file is written as `<name>.tmp`, synced, renamed, and its directory synced.
+One lock per process serialises changes. The repository's writer lock keeps a
+second service out of the same state directory. Ref locks that a killed service
+left in the repository are removed at the start.
+
+## Rules
+
+- A message gets its 202 after it is on disk. Without an answer the client can't
+  know whether it was stored, so it sends a `key` it made up and may send the
+  message again: `sent` holds the last 200 keys, and a known key changes nothing.
+- Message IDs and turn IDs come from one counter, `max(now in ms, last + 1)`. It
+  never goes back, even if the relay files are lost and the repository is not:
+  `begin` skips IDs it has already recorded.
+- A turn holds the first `size` messages of the inbox. Later ones wait for the
+  next turn, which opens when this one closes.
+- Closing writes the turn's file, then the state. A crash in between leaves the
+  turn open with its reply recorded in memory. `begin` then closes it with that
+  same reply.
+- Each start of a turn is counted on disk first. After three, the turn is given
+  up: `problem` says why, and its messages stay in the inbox until the next
+  message or a `retry` opens a turn with them.
+- At start, the service runs every turn that is still open.
+- Summary jobs run one at a time and only start while no turn runs. A job for
+  another model than the configured one fails. A failed job is queued again by
+  the next `begin` that needs it.
+- The time limit is checked at each model call, which gets what is left of it.
+  `Threads.timeout` around a turn would not stop it.
+
+## Prompts
+
+Before each model call of a turn, `Service.keepPrompt` writes the request to
+`prompts/<turn>.json`, for the page to show. A request repeats the one before and
+adds to it, so only the last one is kept.
+
+- It is the loop's request, before it is turned into one of the two APIs.
+  Pictures are only named, in `images`.
+- The first message has one block per entry of the memory view, so the page can
+  tell summaries, notes and messages apart by an entry's first line.
+- If the file can't be written, that is logged and the turn goes on.
+- Summary jobs aren't kept here; their files have their prompts.
+- Nothing deletes these files. Each holds the whole view (at most 128 KiB) and
+  what the tools returned in the turn.
+
+## Images
+
+- An image is stored first, under its hash. A message then names it in a line
+  `[image <SHA-256>.png]`, so messages, memory and summaries stay plain text.
+- `Service.withImages` puts the images right after these lines in each request
+  to the model, for turns and for summary jobs. It takes the newest 8 in the
+  view, so a later question can still be about an earlier image. Of older ones
+  the model sees only the line. `zoom` brings an old image back, because its
+  result has the line in it.
+- With `SUSWA_IMAGES=no` the lines stay text. So a chat with images still works
+  after a change to a model that can't see.
+- Nothing deletes images, also not one that was added and never sent.
+
+## Tools
+
+The loop has `zoom` and `note` of its own. All other tools come through the
+ability `suswa.tools.Tools`, answered by `suswa.tools.run` from a list of
+`suswa.tools.Tool`: what the model is told, a function from JSON to text, the
+longest result, and the tool's effect.
+
+- **`Reads`** changes nothing. `search` and `read` do that. `note` counts as
+  such too, because it only writes to the agent's own memory.
+- **`Acts`** changes something, so a call isn't repeated when its turn is started
+  again. The service has no such tool yet, only `append` in the test service.
+
+What is recorded, in `relay/chats/<chat>/actions/<turn ID>/<number>.json`:
+`{tool, input, startedAt, endedAt, result}`. The file is on disk before the tool
+runs, with no result, and is written again with it. If it can't be written, the
+tool doesn't run and the attempt ends.
+
+- **A new attempt** is told after its memory what earlier ones did. Its first
+  call with the same tool and arguments as a recorded one isn't run: it gets the
+  recorded result. If that isn't known, because the service was killed in
+  between, the model gets an error that says it may have happened and to check.
+  Calling once more runs it.
+- **A turn that is given up** leaves its messages to the next one, which has
+  another ID. So the actions of all turns since the last answered one count.
+- **What this doesn't cover:** a new attempt that asks for the same thing in other
+  words. It is told what was done, but nothing stops it.
+- Nothing deletes these files. They are also the log of what the agent did.
+
+## Knowledge
+
+`suswa.knowledge.Knowledge` has two operations, `search` and `read`. The handler
+is `suswa.knowledge.Obsidian.run`. With `SUSWA_VAULTS` set, the model gets two
+tools; documents are named `vault:folder/Note.md`:
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `search` | `query`; optional `source` (a vault) and `limit` (8, at most 30) | for each note its ID, the page and section of its best passage, and about 400 characters of it |
+| `read` | `id`; optional `page` (1) and `pages` (1, at most 30) | pages of at most 6000 characters |
+
+- **Obsidian's own program does the work** ([its documentation](https://obsidian.md/cli)),
+  so there is no index of ours. It must be turned on in Obsidian's settings. It
+  talks to the running app and starts it if needed. Only `vaults`, `files total`,
+  `search` and `read` are called; it could also change notes.
+- **A vault that isn't open gets opened, with a window on the Mac**, when the
+  model first searches or reads it. Its answers are wrong until it is open, so
+  the handler waits until `files total` gives a number, at most about 20 s.
+- **Ranking.** Obsidian needs every word of a query to match and doesn't rank. So
+  the handler searches each word by itself (at most 8, without common English and
+  German ones), and adds up the words' weights per note: rare words count more,
+  and twice if they are in the path. It reads the best 30 and adds the BM25 score of
+  their best heading section. Words match inside other words, which suits German
+  compounds.
+- **Limits.** Pages read in one attempt at a turn have at most 600,000 characters
+  together. After that `read` gives an error that tells the model to answer.
+  The 20,000 character cut of other tool results doesn't apply to `read`.
+- **What can't be read:** a vault that isn't listed, a file that isn't `.md`, a
+  path with a part that starts with a dot (`..`, `.obsidian`, `.trash`), and a
+  path whose real location, with symbolic links followed, is outside the vault
+  or in such a folder. Search leaves these out too.
+- The program exits with 0 after an error. The handler goes by the output.
+
+## HTTP
+
+| Request | Answer |
+|---|---|
+| `GET /health` | `{"ok":true}` |
+| `GET /`, `/app.css`, `/app.js`, `/render.js` | the page; no other file is served |
+| any of these paths after `/v/<id>` | the same, from that version (see New versions) |
+| `GET /chats/<number>` | `{turns, waiting, working, turn, problem}`, the last 50 turns. `turn` is null or `{elapsed, attempts, size, reasoning, text}`: milliseconds since it opened, starts, how many of `waiting` are in it, and what the model has written so far |
+| `GET /chats/<number>/after/<turnId>` | the same, with only turns newer than that one |
+| `GET /chats/<number>/prompts/<turnId>` | what the model was given in that turn (see Prompts) |
+| `POST /chats/<number>/messages` `{"text":.., "key":..}` | 202 `{"accepted":true}`. `key` is optional, 1 to 100 characters |
+| `POST /images`, a PNG or JPEG file as `image/png` or `image/jpeg` | 201 `{"image":"<SHA-256>.png"}`. At most 10 MB (413). 501 if the model can't see images |
+| `GET /images/<name>` | the image |
+| `POST /chats/<number>/retry` `{}` | 202; starts a given-up turn again |
+
+An unknown `Host` gets 403. A body not sent as `application/json` (or as an image to `/images`) gets 415, so a
+page of another site can't post without a preflight, which gets no consent. A
+`POST` with an `Origin` other than the service gets 403.
+
+A request that came through `tailscale serve` needs a `Tailscale-User-Login` in
+`SUSWA_LOGINS`, or it gets 403. It counts as such unless its `Host` is the
+service's own address and it has no `Tailscale-User-Login` or `X-Forwarded-*`
+header. A program on the Mac itself is trusted.
+
+## Streaming
+
+- The service asks the model server to stream, on both APIs (`suswa.model.sse`,
+  `anthropic.stream`, `openai.stream`). A server that answers with plain JSON
+  works too. A stream that stops before its last event is a failed call.
+- `Service.live` holds what the model has written in each turn being worked on,
+  in memory only. The HTTP library can't send a response piece by piece, so the
+  page polls it. `reasoning` adds up over the turn's model calls; `text` is the
+  current call's, and is the answer only if that call uses no tool.
+- The local agent answers in plain text: `loopConfig` sets `replyTool` to false.
+  Servers hold a tool call back until it is complete, so an answer sent through
+  the `reply` tool could not stream.
+- The reasoning is saved in the turn's file for the page. It is not part of the
+  agent's memory, and a turn closed by a restart after a crash has none.
+- Measured on 2026-12-22 with tools in the request: oMLX streams reasoning and
+  text on both APIs. `muse-inference` 0.1.0rc7 streams the reasoning, but holds
+  the text back and sends it in one piece at the end.
+
+## Page
+
+`web/`, without libraries. The scripts are TypeScript with strict typing, which
+Bazel compiles (`:web_js`) to the files the page loads. It shows chat 1: there is
+one memory for everything.
+
+- `render.ts` shows a reply: Markdown, with HTML from the knowledge bases in it.
+  It turns the Markdown into HTML, parses that into an inert document, and builds
+  new nodes from it with only the elements and attributes on its lists. Images
+  become their alternative text, relative links become text, and a link shows
+  the host it leads to. Blocks of HTML appear in a box, set apart from the
+  agent's own words. MathML is shown; TeX is kept as code, not typeset.
+- The content security policy allows only the page's own script and style
+  sheet, requests to the service, and images stored there. Other hosts are blocked.
+- Images are dropped anywhere on the page or pasted, up to 8 in a message. The
+  page redraws each one as PNG or JPEG, at most 1540 pixels long, which also
+  drops a photo's location, and sends it to the service at once.
+- `app.ts` keeps a message in `localStorage` until it has its 202. It asks for
+  news every 0.4 seconds while a turn runs, every 5 seconds otherwise, and not at
+  all while the page is hidden.
+- A second small icon there opens what the model was given for that answer, in
+  sections: system prompt, tools, memory (summaries and notes), previous
+  messages, this message, tool calls and pictures. Answers from before this was kept say so.
+- While the model writes, the page shows its text as it comes. A small icon
+  above each answer, also for past turns, shows the reasoning as plain text. It
+  sits beside the question, so it takes no line of its own. The
+  page follows the end until the start of the answer reaches the top, and stops
+  when the reader scrolls away or opens the reasoning.
+
+## Tests
+
+- `suswa.local.tests.*` (pure) and `suswa.local.tests.io.*`.
+- `bazel test //:local_crash_test`: the compiled service with a
+  scripted model, killed with SIGKILL at random moments. `CRASH_SEED` repeats a
+  run's choices, `CRASH_SECONDS` sets its length.
+- `bazel test //:local_action_test`: a service with a tool that
+  acts, killed while it does. Every action has to happen exactly once.
+- `bazel test //:local_web_test`: the compiled service's page
+  routes, access checks, images, keys and retry, with a scripted model.
+- `bazel test //:local_stream_test`: live reasoning and text on
+  both APIs, and the images the model gets, with a scripted model whose stream is cut at awkward places, breaks
+  off, and goes on in a second try.
+- `bazel test //:local_knowledge_test`: `search` and `read` with a
+  scripted model and a stand-in for Obsidian's program: ranking, a vault that
+  opens slowly, refused paths, page limits, and that nothing else is called.
+- `bazel test //:local_swap_test`: a new version in the middle of
+  a turn, with old and new pages in use; a broken one, one that doesn't fit, the
+  way back to the first, other settings, and a restart.
+- `bazel test //:local_models_test`: loading on demand, unloading,
+  a crash, another model in the middle of an answer, one that can't be loaded,
+  and a killed service, with stand-ins for model servers.
+- `bazel test //:web_render_test`: `render.ts` in headless
+  Chrome, with attacks and hostile sizes. Manual, because it needs Chrome.
+- `bazel test //:local_model_test --test_output=all`: real turns
+  on the model in `local/model.env`, which it starts. Manual, because CI has no
+  such model.
+  `:local_nano_test` does the same with `local/nano.env`.

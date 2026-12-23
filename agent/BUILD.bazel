@@ -1,0 +1,36 @@
+load("@rules_agents//rules_agents:defs.bzl", "agent_skill", "agent_profile", "agent_runner")
+
+agent_skill(
+    name = "unison",
+    root = "skills/unison",
+    srcs = glob(["skills/unison/**"], exclude_directories = 1),
+)
+
+agent_skill(
+    name = "okf",
+    root = "skills/okf",
+    srcs = glob(["skills/okf/**"], exclude_directories = 1),
+)
+
+exports_files(["skills/okf/scripts/validate.sh"])
+
+agent_profile(
+    name = "dev_profile",
+    skills = [
+        "@rules_agents//skills:rules_agents",
+        ":unison",
+        ":okf",
+    ],
+)
+
+agent_runner(
+    name = "codex",
+    profile = ":dev_profile",
+    runner = "codex",
+)
+
+agent_runner(
+    name = "claude",
+    profile = ":dev_profile",
+    runner = "claude_code",
+)

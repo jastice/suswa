@@ -1,0 +1,48 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "ds4.BUILD",
+    "run.sh",
+])
+
+_MACOS_ARM64 = [
+    "@platforms//cpu:aarch64",
+    "@platforms//os:macos",
+]
+
+# The programs without a model, so that `bazel build //...` checks the build.
+filegroup(
+    name = "ds4",
+    srcs = ["@ds4//:build"],
+    target_compatible_with = _MACOS_ARM64,
+)
+
+# The server, the benchmark and the command line on Mistral 5 Nano. Manual,
+# because the first use downloads the weights (54.5 GiB):
+#   bazel run //third_party/ds4:serve_nano
+#   bazel run //third_party/ds4:bench_nano -- --prompt-file /path/to/text ...
+#   bazel run //third_party/ds4:chat_nano
+[
+    sh_binary(
+        name = name,
+        srcs = ["run.sh"],
+        args = [
+            "$(rootpath @ds4//:bin/%s)" % binary,
+            "$(rootpath @mistral5_nano_gguf//file)",
+        ],
+        data = [
+            "@ds4//:bin/" + binary,
+            "@ds4//:metal",
+            "@mistral5_nano_gguf//file",
+        ],
+        tags = ["manual"],
+        target_compatible_with = _MACOS_ARM64,
+    )
+    for name, binary in [
+        ("serve_nano", "ds4-server"),
+        ("bench_nano", "ds4-bench"),
+        ("chat_nano", "ds4"),
+    ]
+]

@@ -1,0 +1,87 @@
+module(
+    name = "suswa",
+    version = "0.1.0",
+)
+
+# The C++ toolchain for Apple. It must come before rules_cc users to be chosen.
+bazel_dep(name = "apple_support", version = "2.14.0")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "rules_foreign_cc", version = "0.17.0")
+bazel_dep(name = "rules_python", version = "2.5.2")
+bazel_dep(name = "rules_shell", version = "0.8.0")
+bazel_dep(name = "rules_agents", version = "0.1.0")
+bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
+# What rules_ts runs on. Bazel 9 needs newer ones than rules_ts asks for.
+bazel_dep(name = "aspect_rules_js", version = "3.6.1")
+bazel_dep(name = "rules_nodejs", version = "6.7.7")
+
+git_override(
+    module_name = "rules_agents",
+    remote = "https://github.com/jastice/rules_agents/",
+    commit = "4a2e0998c0dd7151a3ec3987c92c34b81498dc57",
+)
+
+# TypeScript, for the web pages. 7.x is the native compiler; keep it at the
+# version in worker/package-lock.json.
+typescript = use_extension("@aspect_rules_ts//ts:extensions.bzl", "typescript")
+typescript.deps(version = "7.0.2")
+use_repo(typescript, "npm_typescript")
+
+# The interpreter for the Python programs and tests; not the machine's.
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(
+    is_default = True,
+    python_version = "3.13",
+)
+
+# Pinned UCM release, downloaded for the execution platform. The fake toolchain
+# for rules_unison's own smoke tests is selected with --config=fake (.bazelrc).
+ucm = use_extension("//rules_unison:extensions.bzl", "ucm")
+ucm.toolchain(version = "2.0.2")
+use_repo(ucm, "ucm_toolchains")
+
+register_toolchains("@ucm_toolchains//:all")
+
+# DwarfStar (ds4), the engine for Mistral 5 Nano. third_party/ds4/README.md says
+# how to move the pin.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_archive(
+    name = "ds4",
+    build_file = "//third_party/ds4:ds4.BUILD",
+    sha256 = "b16525aa9f6f7385ead55d4bb43c46d236d46313727ed7b36dedd60f4d031889",
+    strip_prefix = "ds4-dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
+    url = "https://github.com/antirez/ds4/archive/dd23541a2df726dae82fbba1cbb4fb233a6e5f02.tar.gz",
+)
+
+# Model weights, each at a fixed revision. Bazel fetches one only for a target
+# that uses it, and those are tagged manual, so `bazel test //...` doesn't.
+
+# Mistral 5 Nano (NemoChonk 95B A7B preview) for ds4, 54.5 GiB: the original MXFP4
+# experts, the image encoder and the MTP predictor. Mistral 5 Ecosystem Open-Weight
+# License (LICENSE.md in the same repository).
+http_file(
+    name = "mistral5_nano_gguf",
+    downloaded_file_path = "NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf",
+    sha256 = "e48b54426894d4eb86e13927a19609d6bfef94aacf197681c86a90a049e66d6b",
+    url = "https://huggingface.co/antirez/mistral-5-nano-gguf/resolve/f945e289c70ea361978573377000f3b740b55923/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf",
+)
+
+# Muse Glimmer 1.5 30B for muse-inference on a Mac, INT4, text and images, 16.7 GiB.
+# Apache 2.0. The image encoder needs pos_embed.bin next to the model.
+http_file(
+    name = "muse_glimmer_int4_vision_pte",
+    downloaded_file_path = "model.pte",
+    sha256 = "c44f6c107f40b1b1217e1589aecdfa5c02f4017ee93dc3c05e0737730e022dc4",
+    url = "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch/resolve/e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9/metal-int4-text-vision/model.pte",
+)
+
+http_file(
+    name = "muse_glimmer_int4_vision_pos_embed",
+    downloaded_file_path = "pos_embed.bin",
+    sha256 = "271ebba764adc9076a3ff1afcf04c8d53aecc38ee7484efaa3f13425f8a7f828",
+    url = "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch/resolve/e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9/metal-int4-text-vision/pos_embed.bin",
+)

@@ -1,0 +1,57 @@
+# Phase 4G Worker: Telegram -> Durable Objects -> Grok Bot routine, plus the
+# R2-backed MemStore and the Workers AI summary queue.
+name = "agentmem"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+
+# --- R2: git objects (objects/<id>) and summary job records (jobs/<key>) ---
+# Create with: npx wrangler r2 bucket create agentmem-mem
+[[r2_buckets]]
+binding = "MEM"
+bucket_name = "agentmem-mem"
+
+# --- Durable Objects ---
+# RefStore: one instance, named "refs". ChatRoom: one per chat, "chat:<chatId>".
+[[durable_objects.bindings]]
+name = "REFS"
+class_name = "RefStore"
+
+[[durable_objects.bindings]]
+name = "CHATS"
+class_name = "ChatRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RefStore", "ChatRoom"]
+
+# --- Queue: summary jobs (producer and consumer are this Worker) ---
+# Create with: npx wrangler queues create agentmem-jobs
+[[queues.producers]]
+binding = "JOBS"
+queue = "agentmem-jobs"
+
+[[queues.consumers]]
+queue = "agentmem-jobs"
+max_batch_size = 10
+max_batch_timeout = 5
+# Keep in step with QUEUE_MAX_RETRIES in src/jobs.ts.
+max_retries = 3
+
+# --- Workers AI ---
+[ai]
+binding = "AI"
+
+[vars]
+TURN_TIMEOUT_SECONDS = "900"
+MAX_ATTEMPTS = "3"
+# Delay before retrying a turn whose webhook POST did not return 200.
+WEBHOOK_RETRY_SECONDS = "60"
+# Upper bound on the serialized webhook body (the Bot sees only ~4000 characters).
+WEBHOOK_BODY_CHARS = "3500"
+# Comma-separated allowlist of Workers AI models a job may name.
+SUMMARY_MODELS = "@cf/meta/llama-3.1-8b-instruct,@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+SUMMARY_MAX_TOKENS = "512"
+
+# Secrets (set with `npx wrangler secret put <NAME>`; see README.md):
+#   TELEGRAM_WEBHOOK_SECRET, TELEGRAM_BOT_TOKEN, SUSWA_TOKEN,
+#   GROK_WEBHOOK_URL, GROK_WEBHOOK_KEY

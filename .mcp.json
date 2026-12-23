@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "unison": {
+      "command": "bazel",
+      "args": [
+        "run",
+        "--noshow_progress",
+        "--ui_event_filters=-info,-stdout",
+        "//codebase:mcp"
+      ]
+    }
+  }
+}

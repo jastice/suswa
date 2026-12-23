@@ -1,0 +1,6 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit the real file.
+TELEGRAM_WEBHOOK_SECRET=replace-with-the-secret_token-given-to-setWebhook
+TELEGRAM_BOT_TOKEN=123456:replace-with-botfather-token
+SUSWA_TOKEN=replace-with-a-long-random-bearer-token
+GROK_WEBHOOK_URL=https://replace.example/routine-webhook
+GROK_WEBHOOK_KEY=replace-with-the-routine-webhook-key

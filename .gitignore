@@ -1,0 +1,15 @@
+.DS_Store
+.agents
+.bazel
+.claude
+.codex
+.unisonHistory
+
+# UCM runtime state inside committed codebases
+unison.lockfile
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3.v[0-9]*
+
+# UCM scratch buffers (written by `edit`, `edit.namespace`, merge conflicts)
+scratch.u

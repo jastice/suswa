@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f6f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141817" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>suswa</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>suswa</h1>
+  <p id="link" role="status"></p>
+</header>
+<main id="scroll" tabindex="-1">
+  <div id="empty" hidden>
+    <p>Say something to start.</p>
+    <p>Everything you write here goes into one memory, and later answers can draw on all of it.</p>
+  </div>
+  <div id="turns"></div>
+  <div id="now"></div>
+  <div id="live"></div>
+  <div id="state" role="status"></div>
+  <div id="next"></div>
+</main>
+<form id="compose">
+  <div id="field">
+    <div id="shots" hidden></div>
+    <p id="note" role="status"></p>
+    <textarea id="text" rows="1" aria-label="Message" placeholder="Write a message" enterkeyhint="send" autocomplete="off"></textarea>
+  </div>
+  <button id="send" type="submit" aria-label="Send">
+    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+</form>
+<dialog id="context" aria-labelledby="context-title">
+  <div id="context-head">
+    <h2 id="context-title">What the model was given</h2>
+    <button id="context-close" class="text" type="button">Close</button>
+  </div>
+  <div id="context-body"></div>
+</dialog>
+<script src="render.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

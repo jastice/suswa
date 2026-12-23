@@ -1,0 +1,33 @@
+load("//rules_unison:defs.bzl", "unison_codebase", "unison_mcp", "unison_ucm")
+
+# The Unison codebase (SQLite, the source of truth) with the UCM project `suswa`.
+
+package(default_visibility = ["//visibility:public"])
+
+_DB = ".unison/v2/unison.sqlite3"
+
+exports_files([_DB])
+
+# While UCM (or the MCP server) has the codebase open, recent writes live in the
+# SQLite write-ahead log. Include it so Bazel sees the live state.
+_WAL = glob([".unison/v2/unison.sqlite3-wal"], allow_empty = True)
+
+unison_codebase(
+    name = "suswa",
+    db = _DB,
+    srcs = _WAL,
+    project = "suswa",
+)
+
+# UCM MCP server for agents: `bazel run //codebase:mcp` (see .mcp.json).
+unison_mcp(
+    name = "mcp",
+    codebase = ":suswa",
+)
+
+# Interactive UCM on this codebase, pinned to the toolchain's version:
+#   bazel run //codebase:ucm -- -p suswa/main
+unison_ucm(
+    name = "ucm",
+    codebase = ":suswa",
+)

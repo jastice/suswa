@@ -1,0 +1,746 @@
+"""Bazel rules for using a vendored Unison codebase at repo boundaries.
+
+This is a v0 implementation. It intentionally uses UCM's existing `.usync`
+format as the slice artifact rather than inventing a new closure format.
+"""
+
+UnisonCodebaseInfo = provider(
+    doc = "A vendored Unison codebase source.",
+    fields = {
+        "branch": "Project branch the slice was taken from.",
+        "db": "The vendored SQLite database file.",
+        "project": "UCM project name, or empty for the default project.",
+        "slice": "`.usync` export of project/branch. Downstream actions read only this, so they rerun only when this project's code changes.",
+    },
+)
+
+UnisonNamespaceInfo = provider(
+    doc = "A dynamic namespace/test discovery scope.",
+    fields = {
+        "codebase": "UnisonCodebaseInfo.",
+        "terms": "Namespace terms or scopes.",
+    },
+)
+
+UnisonSliceInfo = provider(
+    doc = "A `.usync` slice artifact.",
+    fields = {
+        "codebase": "Source UnisonCodebaseInfo.",
+        "roots": "Root terms used for the slice.",
+        "sync_file": "The generated .usync file.",
+    },
+)
+
+UnisonBinaryInfo = provider(
+    doc = "A compiled Unison binary plus the slice that produced it.",
+    fields = {
+        "binary": "Compiled `.uc` bytecode, runnable with `ucm run.compiled`.",
+        "slice": "The `.usync` slice used as compile input.",
+    },
+)
+
+UnisonGeneratedInfo = provider(
+    doc = "Generated Unison source files and their intended namespace.",
+    fields = {
+        "files": "Generated .u files.",
+        "namespace": "Namespace those files are expected to define.",
+    },
+)
+
+UnisonToolchainInfo = provider(
+    doc = "Resolved tools and configuration for rules_unison actions.",
+    fields = {
+        "ucm": "FilesToRunProvider for the UCM executable.",
+        "ucm_executable": "UCM executable File.",
+        "ucm_runfiles": "Runfiles needed by the UCM executable.",
+    },
+)
+
+_UNISON_TOOLCHAIN_TYPE = Label("//rules_unison:toolchain_type")
+
+def _shell_quote(value):
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+def _rlocation_function():
+    return """if [[ -z "${RUNFILES_DIR:-}" && -z "${RUNFILES_MANIFEST_FILE:-}" && -d "$0.runfiles" ]]; then
+  export RUNFILES_DIR="$0.runfiles"
+fi
+rlocation() {
+  local key="$1"
+  if [[ -n "${RUNFILES_DIR:-}" ]]; then
+    if [[ -e "${RUNFILES_DIR}/${key}" ]]; then
+      printf '%s\\n' "${RUNFILES_DIR}/${key}"
+      return 0
+    fi
+    if [[ -e "${RUNFILES_DIR}/${key#*/}" ]]; then
+      printf '%s\\n' "${RUNFILES_DIR}/${key#*/}"
+      return 0
+    fi
+  fi
+  if [[ -n "${RUNFILES_MANIFEST_FILE:-}" ]]; then
+    local resolved
+    resolved="$(grep -m1 "^${key} " "${RUNFILES_MANIFEST_FILE}" | cut -d ' ' -f 2- || true)"
+    if [[ -n "${resolved}" ]]; then
+      printf '%s\\n' "${resolved}"
+      return 0
+    fi
+  fi
+  if [[ -e "${key}" ]]; then
+    printf '%s\\n' "${key}"
+    return 0
+  fi
+  printf 'runfile not found: %s\\n' "${key}" >&2
+  return 1
+}
+"""
+
+def _workspace_key(ctx, file):
+    if file.short_path.startswith("../"):
+        return file.short_path[3:]
+    return ctx.workspace_name + "/" + file.short_path
+
+def _toolchain(ctx):
+    toolchain = ctx.toolchains[_UNISON_TOOLCHAIN_TYPE]
+    if not hasattr(toolchain, "unison"):
+        fail("Resolved %s did not provide rules_unison toolchain info" % _UNISON_TOOLCHAIN_TYPE)
+    return toolchain.unison
+
+def _ucm_command(ctx):
+    return _toolchain(ctx).ucm_executable.path
+
+def _ucm_runfiles(ctx):
+    return [_toolchain(ctx).ucm]
+
+def _ucm_runfiles_for_runner(ctx):
+    toolchain = _toolchain(ctx)
+    runfiles = ctx.runfiles(files = [toolchain.ucm_executable])
+    return runfiles.merge(toolchain.ucm_runfiles)
+
+def _ucm_runfile_key(ctx):
+    return _workspace_key(ctx, _toolchain(ctx).ucm_executable)
+
+def _run_slice_action(ctx, codebase, roots_file, out_file):
+    """Extracts a closure (or whole-branch) slice from a codebase's branch slice."""
+    ctx.actions.run(
+        executable = ctx.attr._slice_usync_tool[DefaultInfo].files_to_run,
+        arguments = [
+            "--ucm",
+            _ucm_command(ctx),
+            "--codebase",
+            codebase.slice.path,
+            "--roots-file",
+            roots_file.path,
+            "--out",
+            out_file.path,
+            "--strategy",
+            ctx.attr.slice_strategy,
+        ],
+        inputs = [codebase.slice, roots_file],
+        outputs = [out_file],
+        tools = _ucm_runfiles(ctx),
+        mnemonic = "UnisonSlice",
+        progress_message = "Extracting Unison slice %{output}",
+    )
+
+_SLICE_TOOL_ATTR = attr.label(
+    cfg = "exec",
+    default = Label("//rules_unison:slice_usync_tool"),
+    executable = True,
+)
+
+def _toolchain_impl(ctx):
+    if not ctx.executable.ucm:
+        fail("unison_toolchain requires an executable ucm target")
+
+    default_info = ctx.attr.ucm[DefaultInfo]
+    return [
+        platform_common.ToolchainInfo(
+            unison = UnisonToolchainInfo(
+                ucm = default_info.files_to_run,
+                ucm_executable = ctx.executable.ucm,
+                ucm_runfiles = default_info.default_runfiles,
+            ),
+        ),
+    ]
+
+unison_toolchain = rule(
+    implementation = _toolchain_impl,
+    attrs = {
+        "ucm": attr.label(
+            mandatory = True,
+            executable = True,
+            allow_files = True,
+            cfg = "exec",
+            doc = "Executable UCM target for the execution platform.",
+        ),
+    },
+    doc = "Defines a rules_unison toolchain implementation.",
+)
+
+def _codebase_impl(ctx):
+    db = ctx.file.db
+    inputs = depset([db], transitive = [dep[DefaultInfo].files for dep in ctx.attr.srcs])
+
+    # Export just this project's branch. The SQLite file changes whenever any
+    # project in the codebase changes, but this export is byte-deterministic, so
+    # Bazel short-circuits everything downstream when this project is unchanged.
+    slice = ctx.actions.declare_file(ctx.label.name + ".usync")
+    ctx.actions.run(
+        executable = ctx.attr._slice_usync_tool[DefaultInfo].files_to_run,
+        arguments = [
+            "--ucm",
+            _ucm_command(ctx),
+            "--codebase",
+            db.path,
+            "--out",
+            slice.path,
+            "--strategy",
+            "branch",
+            "--project",
+            ctx.attr.project,
+            "--branch",
+            ctx.attr.branch,
+        ],
+        inputs = inputs,
+        outputs = [slice],
+        tools = _ucm_runfiles(ctx),
+        mnemonic = "UnisonBranchSlice",
+        progress_message = "Exporting Unison branch %{label}",
+    )
+
+    return [
+        DefaultInfo(files = depset([slice])),
+        UnisonCodebaseInfo(
+            branch = ctx.attr.branch,
+            db = db,
+            project = ctx.attr.project,
+            slice = slice,
+        ),
+    ]
+
+unison_codebase = rule(
+    implementation = _codebase_impl,
+    attrs = {
+        "branch": attr.string(
+            default = "main",
+            doc = "Branch within the project.",
+        ),
+        "db": attr.label(
+            allow_single_file = True,
+            mandatory = True,
+            doc = "Vendored .unison/v2/unison.sqlite3 file.",
+        ),
+        "project": attr.string(
+            default = "",
+            doc = "UCM project name. Empty means the codebase's default project.",
+        ),
+        "srcs": attr.label_list(
+            allow_files = True,
+            doc = "Additional codebase files, such as committed SQLite sidecar files.",
+        ),
+        "_slice_usync_tool": _SLICE_TOOL_ATTR,
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = "Declares one project/branch of a vendored Unison SQLite codebase.",
+)
+
+def _namespace_impl(ctx):
+    return [
+        UnisonNamespaceInfo(
+            codebase = ctx.attr.codebase[UnisonCodebaseInfo],
+            terms = ctx.attr.terms,
+        ),
+    ]
+
+unison_namespace = rule(
+    implementation = _namespace_impl,
+    attrs = {
+        "codebase": attr.label(
+            mandatory = True,
+            providers = [UnisonCodebaseInfo],
+        ),
+        "terms": attr.string_list(
+            mandatory = True,
+            doc = "Namespace scopes. v0 test execution supports plain namespaces and trailing .**.",
+        ),
+    },
+    doc = "Names a dynamic Unison namespace/test discovery scope.",
+)
+
+def _slice_impl(ctx):
+    roots_file = ctx.actions.declare_file(ctx.label.name + ".roots")
+    ctx.actions.write(roots_file, "\n".join(ctx.attr.roots) + "\n")
+
+    out = ctx.actions.declare_file(ctx.label.name + ".usync")
+    codebase = ctx.attr.codebase[UnisonCodebaseInfo]
+    _run_slice_action(ctx, codebase, roots_file, out)
+
+    return [
+        DefaultInfo(files = depset([out])),
+        UnisonSliceInfo(
+            codebase = codebase,
+            roots = ctx.attr.roots,
+            sync_file = out,
+        ),
+    ]
+
+unison_slice = rule(
+    implementation = _slice_impl,
+    attrs = {
+        "codebase": attr.label(
+            mandatory = True,
+            providers = [UnisonCodebaseInfo],
+        ),
+        "roots": attr.string_list(mandatory = True),
+        "slice_strategy": attr.string(
+            default = "closure",
+            values = ["closure", "branch"],
+            doc = "closure aliases root term hashes into an empty branch; branch syncs the whole branch.",
+        ),
+        "_slice_usync_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:slice_usync_tool"),
+            executable = True,
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = "Extracts a `.usync` slice from a codebase.",
+)
+
+def _binary_impl(ctx):
+    roots_file = ctx.actions.declare_file(ctx.label.name + ".roots")
+    ctx.actions.write(roots_file, ctx.attr.main + "\n")
+
+    slice_file = ctx.actions.declare_file(ctx.label.name + ".slice.usync")
+    codebase = ctx.attr.codebase[UnisonCodebaseInfo]
+    _run_slice_action(ctx, codebase, roots_file, slice_file)
+
+    bytecode = ctx.actions.declare_file(ctx.label.name + ".uc")
+
+    ctx.actions.run(
+        executable = ctx.attr._compile_usync_tool[DefaultInfo].files_to_run,
+        arguments = [
+            "--ucm",
+            _ucm_command(ctx),
+            "--slice",
+            slice_file.path,
+            "--main",
+            ctx.attr.main,
+            "--out",
+            bytecode.path,
+        ],
+        inputs = [slice_file],
+        outputs = [bytecode],
+        tools = _ucm_runfiles(ctx),
+        mnemonic = "UnisonCompile",
+        progress_message = "Compiling Unison binary %{output}",
+    )
+
+    launcher = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(launcher, """#!/usr/bin/env bash
+set -euo pipefail
+%s
+exec "$(rlocation %s)" run.compiled "$(rlocation %s)" "$@"
+""" % (
+        _rlocation_function(),
+        _shell_quote(_ucm_runfile_key(ctx)),
+        _shell_quote(_workspace_key(ctx, bytecode)),
+    ), is_executable = True)
+
+    runfiles = ctx.runfiles(files = [bytecode]).merge(_ucm_runfiles_for_runner(ctx))
+
+    return [
+        DefaultInfo(
+            executable = launcher,
+            files = depset([launcher, bytecode]),
+            runfiles = runfiles,
+        ),
+        UnisonBinaryInfo(
+            binary = bytecode,
+            slice = slice_file,
+        ),
+        UnisonSliceInfo(
+            codebase = codebase,
+            roots = [ctx.attr.main],
+            sync_file = slice_file,
+        ),
+    ]
+
+unison_binary = rule(
+    implementation = _binary_impl,
+    executable = True,
+    attrs = {
+        "codebase": attr.label(
+            mandatory = True,
+            providers = [UnisonCodebaseInfo],
+        ),
+        "main": attr.string(mandatory = True),
+        "slice_strategy": attr.string(
+            default = "closure",
+            values = ["closure", "branch"],
+        ),
+        "_compile_usync_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:compile_usync_tool"),
+            executable = True,
+        ),
+        "_slice_usync_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:slice_usync_tool"),
+            executable = True,
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = "Compiles a Unison main term from a `.usync` slice to `.uc` bytecode plus a launcher.",
+)
+
+def _test_impl(ctx):
+    namespace = ctx.attr.namespace[UnisonNamespaceInfo]
+    terms_file = ctx.actions.declare_file(ctx.label.name + ".terms")
+    ctx.actions.write(terms_file, "\n".join(namespace.terms) + "\n")
+
+    runner = ctx.actions.declare_file(ctx.label.name)
+    tool = ctx.executable._run_tests_tool
+    ucm_key = _ucm_runfile_key(ctx)
+
+    content = """#!/usr/bin/env bash
+set -euo pipefail
+%s
+HELPER="$(rlocation %s)"
+DB="$(rlocation %s)"
+TERMS_FILE="$(rlocation %s)"
+UCM="$(rlocation %s)"
+exec "${HELPER}" \\
+  --ucm "${UCM}" \\
+  --codebase "${DB}" \\
+  --terms-file "${TERMS_FILE}"
+""" % (
+        _rlocation_function(),
+        _shell_quote(_workspace_key(ctx, tool)),
+        _shell_quote(_workspace_key(ctx, namespace.codebase.slice)),
+        _shell_quote(_workspace_key(ctx, terms_file)),
+        _shell_quote(ucm_key),
+    )
+    ctx.actions.write(runner, content, is_executable = True)
+
+    runfiles = ctx.runfiles(
+        files = [terms_file, tool, namespace.codebase.slice],
+    )
+    runfiles = runfiles.merge(ctx.attr._run_tests_tool[DefaultInfo].default_runfiles)
+    runfiles = runfiles.merge(_ucm_runfiles_for_runner(ctx))
+
+    return [DefaultInfo(executable = runner, runfiles = runfiles)]
+
+unison_test = rule(
+    implementation = _test_impl,
+    test = True,
+    attrs = {
+        "namespace": attr.label(
+            mandatory = True,
+            providers = [UnisonNamespaceInfo],
+        ),
+        "_run_tests_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:run_tests_tool"),
+            executable = True,
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = "Runs UCM pure tests for a namespace scope.",
+)
+
+def _generated_sources_impl(ctx):
+    files = depset(transitive = [dep[DefaultInfo].files for dep in ctx.attr.srcs])
+    return [
+        DefaultInfo(files = files),
+        UnisonGeneratedInfo(
+            files = files,
+            namespace = ctx.attr.namespace,
+        ),
+    ]
+
+unison_generated_sources = rule(
+    implementation = _generated_sources_impl,
+    attrs = {
+        "namespace": attr.string(mandatory = True),
+        "srcs": attr.label_list(
+            allow_files = [".u"],
+            mandatory = True,
+        ),
+    },
+    doc = "Wraps generated `.u` files for freshness checking.",
+)
+
+def _generated_files(deps):
+    files = []
+    namespace = None
+    for dep in deps:
+        if UnisonGeneratedInfo in dep:
+            info = dep[UnisonGeneratedInfo]
+            files.extend(info.files.to_list())
+            if namespace == None:
+                namespace = info.namespace
+        else:
+            files.extend(dep[DefaultInfo].files.to_list())
+    return files, namespace
+
+def _freshness_test_impl(ctx):
+    generated_files, provider_namespace = _generated_files(ctx.attr.generated)
+    namespace = ctx.attr.namespace or provider_namespace
+    if not namespace:
+        fail("unison_codegen_freshness_test requires namespace or generated providers with a namespace")
+
+    runner = ctx.actions.declare_file(ctx.label.name)
+    tool = ctx.executable._freshness_test_tool
+    ucm_key = _ucm_runfile_key(ctx)
+
+    generated_lines = []
+    for file in generated_files:
+        generated_lines.append("GENERATED_KEYS+=(%s)" % _shell_quote(_workspace_key(ctx, file)))
+
+    content = """#!/usr/bin/env bash
+set -euo pipefail
+%s
+HELPER="$(rlocation %s)"
+DB="$(rlocation %s)"
+UCM="$(rlocation %s)"
+GENERATED_KEYS=()
+%s
+ARGS=()
+for key in "${GENERATED_KEYS[@]}"; do
+  ARGS+=(--generated "$(rlocation "${key}")")
+done
+exec "${HELPER}" \\
+  --ucm "${UCM}" \\
+  --codebase "${DB}" \\
+  --namespace %s \\
+  "${ARGS[@]}"
+""" % (
+        _rlocation_function(),
+        _shell_quote(_workspace_key(ctx, tool)),
+        _shell_quote(_workspace_key(ctx, ctx.attr.codebase[UnisonCodebaseInfo].slice)),
+        _shell_quote(ucm_key),
+        "\n".join(generated_lines),
+        _shell_quote(namespace),
+    )
+    ctx.actions.write(runner, content, is_executable = True)
+
+    runfiles = ctx.runfiles(
+        files = generated_files + [tool, ctx.attr.codebase[UnisonCodebaseInfo].slice],
+    )
+    runfiles = runfiles.merge(ctx.attr._freshness_test_tool[DefaultInfo].default_runfiles)
+    runfiles = runfiles.merge(_ucm_runfiles_for_runner(ctx))
+
+    return [DefaultInfo(executable = runner, runfiles = runfiles)]
+
+unison_codegen_freshness_test = rule(
+    implementation = _freshness_test_impl,
+    test = True,
+    attrs = {
+        "codebase": attr.label(
+            mandatory = True,
+            providers = [UnisonCodebaseInfo],
+        ),
+        "generated": attr.label_list(
+            allow_files = [".u"],
+            mandatory = True,
+            doc = "Generated .u files or unison_generated_sources targets.",
+        ),
+        "namespace": attr.string(
+            doc = "Namespace expected to contain generated definitions. Optional when generated provider supplies it.",
+        ),
+        "_freshness_test_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:freshness_test_tool"),
+            executable = True,
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = "Verifies generated Unison source hashes are present under a codebase namespace.",
+)
+
+
+def _export_impl(ctx):
+    codebase = ctx.attr.codebase[UnisonCodebaseInfo]
+    out = ctx.actions.declare_file(ctx.label.name + ".u")
+    args = ["--ucm", _ucm_command(ctx), "--codebase", codebase.slice.path, "--out", out.path]
+    for ns in ctx.attr.namespaces:
+        args += ["--namespace", ns]
+
+    ctx.actions.run(
+        executable = ctx.attr._export_tool[DefaultInfo].files_to_run,
+        arguments = args,
+        inputs = [codebase.slice],
+        outputs = [out],
+        tools = _ucm_runfiles(ctx),
+        mnemonic = "UnisonExport",
+        progress_message = "Exporting Unison namespaces to %{output}",
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+unison_export = rule(
+    implementation = _export_impl,
+    attrs = {
+        "codebase": attr.label(
+            mandatory = True,
+            providers = [UnisonCodebaseInfo],
+        ),
+        "namespaces": attr.string_list(mandatory = True),
+        "_export_tool": attr.label(
+            cfg = "exec",
+            default = Label("//rules_unison:export_namespace_tool"),
+            executable = True,
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = "Pretty-prints namespaces from a codebase into a single `.u` file (`edit.namespace`).",
+)
+
+def _export_script(ctx, body):
+    script = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(script, """#!/usr/bin/env bash
+set -euo pipefail
+%s
+EXPORTED="$(rlocation %s)"
+%s
+""" % (_rlocation_function(), _shell_quote(_workspace_key(ctx, ctx.file.export)), body), is_executable = True)
+    return script
+
+def _export_test_impl(ctx):
+    script = _export_script(ctx, """COMMITTED="$(rlocation %s)"
+if ! diff -u "${COMMITTED}" "${EXPORTED}"; then
+  printf '\nrules_unison: %s is out of sync with the codebase.\n' >&2
+  printf 'Run: bazel run %s\n' >&2
+  exit 1
+fi""" % (
+        _shell_quote(_workspace_key(ctx, ctx.file.src)),
+        ctx.file.src.short_path,
+        ctx.attr.update_target,
+    ))
+    return [DefaultInfo(
+        executable = script,
+        runfiles = ctx.runfiles(files = [ctx.file.export, ctx.file.src]),
+    )]
+
+_unison_export_test = rule(
+    implementation = _export_test_impl,
+    test = True,
+    attrs = {
+        "export": attr.label(allow_single_file = [".u"], mandatory = True),
+        "src": attr.label(allow_single_file = [".u"], mandatory = True),
+        "update_target": attr.string(mandatory = True),
+    },
+)
+
+def _export_update_impl(ctx):
+    dest = ctx.label.package + "/" + ctx.attr.src
+    script = _export_script(ctx, """: "${BUILD_WORKSPACE_DIRECTORY:?run this with bazel run}"
+DEST="${BUILD_WORKSPACE_DIRECTORY}/%s"
+mkdir -p "$(dirname "${DEST}")"
+cp "${EXPORTED}" "${DEST}"
+chmod u+w "${DEST}"
+printf 'rules_unison: wrote %%s\n' "${DEST}"
+""" % dest)
+    return [DefaultInfo(
+        executable = script,
+        runfiles = ctx.runfiles(files = [ctx.file.export]),
+    )]
+
+_unison_export_update = rule(
+    implementation = _export_update_impl,
+    executable = True,
+    attrs = {
+        "export": attr.label(allow_single_file = [".u"], mandatory = True),
+        "src": attr.string(mandatory = True),
+    },
+)
+
+def unison_source(name, codebase, namespaces, src, **kwargs):
+    """Keeps a committed `.u` export of a codebase in sync, for review and diffs.
+
+    The SQLite codebase stays the source of truth. This macro defines:
+
+    - `name`: the exported `.u` file, rebuilt only when the codebase changes.
+    - `name_test`: fails if `src` differs from a fresh export.
+    - `name_update`: `bazel run` it to overwrite `src` with a fresh export.
+
+    Args:
+      name: Base target name.
+      codebase: A `unison_codebase` target.
+      namespaces: Namespaces to export, e.g. `["demo"]`.
+      src: Package-relative path of the committed `.u` file.
+      **kwargs: Common attributes (tags, visibility) for all three targets.
+    """
+    update = name + "_update"
+    unison_export(name = name, codebase = codebase, namespaces = namespaces, **kwargs)
+    _unison_export_update(name = update, export = name, src = src, **kwargs)
+    _unison_export_test(
+        name = name + "_test",
+        export = name,
+        src = src,
+        update_target = "//%s:%s" % (native.package_name(), update),
+        **kwargs
+    )
+
+def _codebase_root(db):
+    path = db.short_path
+    for suffix in ["/.unison/v2/unison.sqlite3", "/v2/unison.sqlite3"]:
+        if path.endswith(suffix):
+            return path[:-len(suffix)]
+    fail("codebase db must end in .unison/v2/unison.sqlite3 or v2/unison.sqlite3: " + path)
+
+def _workspace_ucm_script(ctx, extra_args):
+    if ctx.attr.codebase:
+        root = _codebase_root(ctx.attr.codebase[UnisonCodebaseInfo].db)
+        codebase_args = """: "${BUILD_WORKSPACE_DIRECTORY:?run this with bazel run}"
+CODEBASE_ARGS=(--codebase "${BUILD_WORKSPACE_DIRECTORY}/%s")""" % root
+    else:
+        codebase_args = "CODEBASE_ARGS=()"
+    script = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(script, """#!/usr/bin/env bash
+set -euo pipefail
+%s
+%s
+exec "$(rlocation %s)" ${CODEBASE_ARGS[@]+"${CODEBASE_ARGS[@]}"} %s"$@"
+""" % (_rlocation_function(), codebase_args, _shell_quote(_ucm_runfile_key(ctx)), extra_args), is_executable = True)
+    return [DefaultInfo(executable = script, runfiles = _ucm_runfiles_for_runner(ctx))]
+
+def _mcp_impl(ctx):
+    return _workspace_ucm_script(ctx, "mcp ")
+
+def _ucm_impl(ctx):
+    return _workspace_ucm_script(ctx, "")
+
+unison_ucm = rule(
+    implementation = _ucm_impl,
+    executable = True,
+    attrs = {
+        "codebase": attr.label(
+            providers = [UnisonCodebaseInfo],
+            doc = "Any unison_codebase target on the codebase to open. Omit for a plain UCM launcher.",
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = """Runs the toolchain's UCM on the live workspace codebase.
+
+`bazel run //codebase:ucm -- -p my_project/main` opens an interactive session
+with the same pinned UCM that Bazel builds with. Without `codebase`, it is a
+plain launcher for the toolchain's UCM.""",
+)
+
+unison_mcp = rule(
+    implementation = _mcp_impl,
+    executable = True,
+    attrs = {
+        "codebase": attr.label(
+            mandatory = True,
+            providers = [UnisonCodebaseInfo],
+            doc = "Any unison_codebase target on the codebase to serve.",
+        ),
+    },
+    toolchains = [_UNISON_TOOLCHAIN_TYPE],
+    doc = """Runs UCM's MCP server (stdio) on the live workspace codebase.
+
+`bazel run` it from an agent's MCP config. It serves the source-tree codebase,
+not a sandbox copy, so edits made through MCP land in the repo.""",
+)

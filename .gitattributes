@@ -1,0 +1,2 @@
+# UCM codebases are merged by UCM, not as text (driver: tools/git/install.sh).
+*.sqlite3 merge=unison -diff
