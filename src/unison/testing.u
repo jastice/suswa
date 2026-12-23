@@ -142,6 +142,7 @@ suswa.testing.http :
   Nat -> Text -> Text -> [(Text, Text)] -> Bytes ->{IO, Exception} Resp
 suswa.testing.http port method path headers body =
   use Bytes size
+  use IO catchAll
   use List map
   use Nat toText
   use Tuple at1
@@ -343,7 +344,7 @@ Kills a started process and everything it started (`SIGKILL`), and waits.
 }}
 suswa.testing.Proc.kill : Proc ->{IO} ()
 suswa.testing.Proc.kill p =
-  _ = catchAll do Handle.close (Proc.input p)
+  _ = IO.catchAll do Handle.close (Proc.input p)
   _ = Process.wait (Proc.process p)
   ()
 
@@ -403,6 +404,7 @@ its own thread. Returns the port.
 suswa.testing.serveOn :
   Text -> (Req -> Socket ->{IO, Exception} ()) ->{IO, Exception} Nat
 suswa.testing.serveOn wanted answer =
+  use IO catchAll
   use concurrent fork_
   (BoundServerSocket sock) =
     Socket.server (Some (HostName "127.0.0.1")) (Port wanted)
@@ -465,7 +467,7 @@ The end of a file, at most `n` characters, or nothing if it can't be read.
 }}
 suswa.testing.tail : Nat -> Text ->{IO} Text
 suswa.testing.tail n path =
-  match catchAll do readFile (FilePath path) with
+  match IO.catchAll do readFile (FilePath path) with
     Left _ -> ""
     Right bytes ->
       use Int -
@@ -760,7 +762,7 @@ suswa.testing.worker.mem r s =
   use State objects objects.set refs
   use Tuple at1 at2
   use json at
-  use worker error hex isId json raw
+  use worker error hex isId json param raw
   path = Req.path r
   verb = Req.method r
   query = Req.query r
@@ -934,7 +936,7 @@ runs until the program ends.
 }}
 suswa.testing.worker.start : Text ->{IO, Exception} Nat
 suswa.testing.worker.start token =
-  state = MVar.new (initial token)
+  state = MVar.new (worker.initial token)
   testing.serve
     (req conn -> let
       s = MVar.take state
@@ -969,7 +971,7 @@ suswa.testing.worker.step r s =
         if given !== Some ("Bearer " ++ State.token s) then
           (seen, error 401 "unauthorized")
         else
-          if startsWith "/mem/" path then mem r seen
+          if startsWith "/mem/" path then worker.mem r seen
           else
             if startsWith "/chat/" path then worker.chats r seen
             else
@@ -996,7 +998,7 @@ suswa.testing.worker.testRoute r s =
   texts j = map str (json.items j)
   if path === "/_test/count"
     && verb === "GET" then
-    prefix = param "prefix" (Req.query r)
+    prefix = worker.param "prefix" (Req.query r)
     hit line =
       startsWith
         prefix (Optional.getOrElse "" (List.at 1 (Text.split ?\s line)))

@@ -219,7 +219,7 @@ suswa.harness.e2e.main =
     at = json.at
     items = json.items
     str = json.str
-    harness = match getArgs() with
+    harness = match IO.getArgs() with
       [path] -> path
       _      -> raiseGeneric "usage: harness-e2e <harness>" ()
     testing.withDir
@@ -343,6 +343,7 @@ needs from the Worker).
 suswa.harness.handleTurn :
   harness.Settings -> ChatId -> TurnId ->{IO, Exception} ()
 suswa.harness.handleTurn s chat turnId =
+  use Settings remote
   use Text ++ ==
   cache = Cache.open (remote s) (chatCacheDir s chat)
   run : '{IO, Exception, Random, Threads} TurnOutcome
@@ -496,7 +497,7 @@ suswa.harness.loop.internal.memoryBlocks m =
   use List :+
   use Text ++
   List.map viewBlock (ViewPrompt.blocks (TurnMemory.prompt m))
-    :+ TextBlock (TurnMemory.missing m ++ footer m)
+    :+ TextBlock (TurnMemory.missing m ++ TurnMemory.footer m)
 
 {{
 The tools for the agent's own memory in a turn. A note is part of the turn's
@@ -723,12 +724,12 @@ suswa.harness.loop.runTurnWith :
   -> TurnConfig
   -> ChatId
   ->{Relay, MemStore, Exception, Model, Tools} TurnOutcome
-suswa.harness.loop.runTurnWith lc tcfg chat = match begin tcfg chat with
+suswa.harness.loop.runTurnWith lc tcfg chat = match turn.begin tcfg chat with
   NoOpenTurn      -> NoTurn
   Answered t _ _  -> AlreadyAnswered t
   Began t _ _ mem ->
     use List ++
-    before = match earlierText earlier with
+    before = match earlierText Tools.earlier with
       Some text -> [TextBlock text]
       None      -> []
     first = model.Message.Message model.Role.User (memoryBlocks mem ++ before)
@@ -924,7 +925,7 @@ test> suswa.harness.loop.tests.alreadyAnswered =
     use testing chat config run
     ((_, relay1), mem1) =
       run helloRelay Mem.empty do
-        _ = begin config chat
+        _ = turn.begin config chat
         turn.reply config chat None "hi"
     relay2 =
       FakeRelay.open.set
@@ -1790,7 +1791,7 @@ suswa.harness.loop.toolSpecs.note =
   ToolSpec
     "note"
     "Keep a fact worth remembering across turns. It shows up in the memory of later turns."
-    (schema "text" "The fact to keep, in one or two sentences")
+    (internal.schema "text" "The fact to keep, in one or two sentences")
 
 {{
 The `reply` tool: answer the chat. It ends the turn.
@@ -1800,7 +1801,7 @@ suswa.harness.loop.toolSpecs.reply =
   ToolSpec
     "reply"
     "Answer the chat. Call it exactly once; it ends the turn. Plain text."
-    (schema "text" "The message to send to the chat")
+    (internal.schema "text" "The message to send to the chat")
 
 {{
 The `zoom` tool.
@@ -1810,7 +1811,7 @@ suswa.harness.loop.toolSpecs.zoom =
   ToolSpec
     "zoom"
     "Open a line of the memory: the two lines it was made from, or the whole message if it stands for one. Pass the id before the | of the line."
-    (schema "id" "The hex digits before the | of the line")
+    (internal.schema "id" "The hex digits before the | of the line")
 
 {{
 The VPS harness: reads the {type harness.Settings} from the environment
@@ -1839,7 +1840,7 @@ suswa.harness.main =
         ++ ", model "
         ++ Config.model (Settings.anthropic s)
         ++ ", worker "
-        ++ remote.Config.baseUrl (remote s)
+        ++ remote.Config.baseUrl (Settings.remote s)
         ++ ", state "
         ++ stateDir)
     Threads.run do server.serve scfg (handleTurn s)
@@ -1897,7 +1898,7 @@ suswa.harness.server.decide cfg req =
           match parseTurn bytes with
             Left _ ->
               Reply (jsonResponse 400 "Bad Request" "{\"error\":\"bad body\"}")
-            Right (chat, turn) -> Dispatch chat turn
+            Right (chat, turn) -> RouteDecision.Dispatch chat turn
     else Reply (jsonResponse 404 "Not Found" "{\"error\":\"not found\"}")
 
 {{
@@ -1926,7 +1927,7 @@ suswa.harness.server.Dispatcher.dispatch d chat turn =
   (ChatId c) = chat
   start = atomically (chats d) (claim c turn)
   if start then
-    match catchAll do
+    match IO.catchAll do
       concurrent.fork_ do
         internal.runChat (chats d) (Dispatcher.handler d) chat turn with
       Right _ -> ()
@@ -1993,7 +1994,7 @@ Writes a line to stderr; a failure to write is ignored.
 suswa.harness.server.internal.logLine : Text ->{IO} ()
 suswa.harness.server.internal.logLine t =
   use Text ++
-  _ = catchAll do putText stdErr (t ++ "\n")
+  _ = IO.catchAll do putText stdErr (t ++ "\n")
   ()
 
 {{
@@ -2025,8 +2026,8 @@ to the dispatcher (which only forks a thread) and replies 200
 suswa.harness.server.internal.respond :
   harness.server.Config -> Dispatcher -> HttpRequest ->{IO} HttpResponse
 suswa.harness.server.internal.respond cfg d req = match decide cfg req with
-  Reply r            -> r
-  Dispatch chat turn ->
+  Reply r                          -> r
+  RouteDecision.Dispatch chat turn ->
     Dispatcher.dispatch d chat turn
     jsonResponse 200 "OK" "{\"accepted\":true}"
 
@@ -2041,11 +2042,11 @@ suswa.harness.server.internal.runChat :
   -> TurnId
   ->{IO} ()
 suswa.harness.server.internal.runChat chats handler chat turn =
-  match catchAll do handler chat turn with
+  match IO.catchAll do handler chat turn with
     Left f  -> logFailure chat turn (Failure.message f)
     Right _ -> ()
   (ChatId c) = chat
-  match ref.atomically chats (internal.release c) with
+  match ref.atomically chats (server.internal.release c) with
     None      -> ()
     Some next -> suswa.harness.server.internal.runChat chats handler chat next
 
@@ -2097,7 +2098,7 @@ suswa.harness.server.serve cfg handler =
       |> hostName.set (Some (HostName (Config.host cfg)))
       |> unison_http_16_1_0.server.Config.port.set
            (Port.number (harness.server.Config.port cfg))
-  runServer lc (toFunction routes)
+  server.runServer lc (toFunction routes)
 
 suswa.harness.server.tests.append : Ref {IO} [Text] -> Text ->{IO} ()
 suswa.harness.server.tests.append log t =
@@ -2132,8 +2133,8 @@ suswa.harness.server.tests.cfg = harness.server.Config.default "s3cret"
 
 suswa.harness.server.tests.dispatchOf : RouteDecision -> Optional (Int, Text)
 suswa.harness.server.tests.dispatchOf = cases
-  Dispatch (ChatId c) (TurnId t) -> Some (c, t)
-  Reply _                        -> None
+  RouteDecision.Dispatch (ChatId c) (TurnId t) -> Some (c, t)
+  Reply _                                      -> None
 
 suswa.harness.server.tests.freePort.doc : Doc
 suswa.harness.server.tests.freePort.doc =
@@ -2443,9 +2444,9 @@ tells `started`, then waits on `gate`; "t4" tells `done` at its end.
 }}
 suswa.harness.server.tests.recorder :
   Ref {IO} [Text]
-  -> Promise ()
-  -> Promise ()
-  -> Promise ()
+  -> concurrent.Promise ()
+  -> concurrent.Promise ()
+  -> concurrent.Promise ()
   -> ChatId
   -> TurnId
   ->{IO, Exception} ()
@@ -2592,8 +2593,8 @@ suswa.harness.server.tests.send req =
 
 suswa.harness.server.tests.statusOf : RouteDecision -> Optional Nat
 suswa.harness.server.tests.statusOf = cases
-  Reply r      -> Some (Status.code (HttpResponse.status r))
-  Dispatch _ _ -> None
+  Reply r                    -> Some (Status.code (HttpResponse.status r))
+  RouteDecision.Dispatch _ _ -> None
 
 suswa.harness.server.tests.steps.doc = {{
 `claim` and `release` as pure steps: the first claim starts a run, later ones
@@ -2604,7 +2605,7 @@ dispatch after the free claims again.
 
 test> suswa.harness.server.tests.steps = 
   test.verify do
-    use internal release
+    use server.internal release
     use test ensureEqual
     (m1, s1) = claim +1 (TurnId "a") Map.empty
     (m2, s2) = claim +1 (TurnId "b") m1

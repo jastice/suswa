@@ -162,7 +162,7 @@ besides `role`, `kind` and `tool` that the leaf records, so two messages with
 the same body but different `meta` are different leaves.
 }}
 type suswa.mem.Meta
-  = { role : mem.Role, kind : Kind, time : Int, tool : Optional ToolRef }
+  = { role : mem.Role, kind : mem.Kind, time : Int, tool : Optional ToolRef }
 
 {{
 A structural node: the IDs of its child trees (leaves or nodes), in order. Its
@@ -506,7 +506,7 @@ suswa.mem.AgentCommit.validate c =
                 if Meta.kind (Leaf.meta leaf) !== Kind.Report then
                   fail "graft: the last leaf is not a report"
                 else
-                  if sub leaf !== Some root then
+                  if Leaf.sub leaf !== Some root then
                     fail
                       "graft: the report's sub is not the sub-agent's sealed root"
                   else ()
@@ -580,7 +580,7 @@ suswa.mem.AgentState.decode lookup o =
       get n =
         match lookup
           (entryId
-            (if n === "frames" || n === "spine" then Directory else File)
+            (if n === "frames" || n === "spine" then Directory else Mode.File)
             (Map.getOrBug n n m)) with
           Some x -> x
           None   -> codec.fail ("missing object for entry " ++ n)
@@ -644,7 +644,7 @@ suswa.mem.codec.blobAt :
   (ObjectId ->{g} Optional Object) -> TreeEntry ->{g, Throw Text} Bytes
 suswa.mem.codec.blobAt lookup e =
   use Text ++
-  id = entryId File e
+  id = entryId Mode.File e
   match lookup id with
     Some o -> bytesOf o
     None   -> codec.fail ("missing object for entry " ++ TreeEntry.name e)
@@ -746,7 +746,7 @@ suswa.mem.codec.field line = match Text.indexOf ": " line with
 A blob entry (mode 100644) for the object `o`.
 }}
 suswa.mem.codec.fileEntry : Text -> Object -> TreeEntry
-suswa.mem.codec.fileEntry name o = TreeEntry File name (Object.id o)
+suswa.mem.codec.fileEntry name o = TreeEntry Mode.File name (Object.id o)
 
 {{
 Git's tree sort key for an entry: its name, with `/` appended for a directory.
@@ -898,7 +898,7 @@ Decode either kind of tree: a tree with `body` or `meta` entries is a leaf,
 anything else a node.
 }}
 suswa.mem.Elem.decode :
-  (ObjectId ->{g} Optional Object) -> Object ->{g} Either Text Elem
+  (ObjectId ->{g} Optional Object) -> Object ->{g} Either Text mem.Elem
 suswa.mem.Elem.decode lookup o =
   match toEither do entriesOf o with
     Left e -> Left e
@@ -912,7 +912,7 @@ suswa.mem.Elem.decode lookup o =
 {{
 Encode either kind of tree.
 }}
-suswa.mem.Elem.encode : Elem -> Encoded
+suswa.mem.Elem.encode : mem.Elem -> Encoded
 suswa.mem.Elem.encode = cases
   ElemLeaf l -> Leaf.encode l
   ElemNode n -> Node.encode n
@@ -953,7 +953,7 @@ suswa.mem.Envelope.fromBytes bs = mem.codec.run do
   use Nat +
   use codec fail
   if Boolean.not (isEnvelope bs) then fail "not an envelope" else ()
-  rest = drop (Text.size magic) bs
+  rest = drop (Text.size Envelope.magic) bs
   match Bytes.indexOf (Text.toUtf8 "\n") rest with
     None   -> fail "envelope: missing key line"
     Some i ->
@@ -968,7 +968,7 @@ only; never use it to decide how to read a blob.
 }}
 suswa.mem.Envelope.isEnvelope : Bytes -> Boolean
 suswa.mem.Envelope.isEnvelope bs =
-  m = Text.toUtf8 magic
+  m = Text.toUtf8 Envelope.magic
   Bytes.take (Bytes.size m) bs === m
 
 {{
@@ -993,7 +993,7 @@ The bytes of an envelope blob.
 suswa.mem.Envelope.toBytes : Envelope -> Bytes
 suswa.mem.Envelope.toBytes e =
   (KeyId k) = Envelope.keyId e
-  Text.toUtf8 (magic Text.++ codec.line "key" (codec.escape k))
+  Text.toUtf8 (Envelope.magic Text.++ codec.line "key" (codec.escape k))
     Bytes.++ ciphertext e
 
 {{
@@ -1025,7 +1025,7 @@ suswa.mem.Frames.decode : Object -> Either Text Frames
 suswa.mem.Frames.decode o = mem.codec.run do
   es = entriesOf o
   _ = entryMap es
-  pair e = (FrameKey.parse (TreeEntry.name e), entryId File e)
+  pair e = (FrameKey.parse (TreeEntry.name e), entryId Mode.File e)
   Frames (Map.fromList (List.map pair es))
 
 {{
@@ -1043,7 +1043,8 @@ suswa.mem.Frames.encode = cases
   Frames m ->
     es =
       List.map
-        (cases (k, id) -> TreeEntry File (FrameKey.toText k) id) (Map.toList m)
+        (cases (k, id) -> TreeEntry Mode.File (FrameKey.toText k) id)
+        (Map.toList m)
     Encoded (codec.tree es) []
 
 {{
@@ -1056,7 +1057,7 @@ suswa.mem.Frames.toList = cases Frames m -> Map.toList m
 {{
 Inverse of {Kind.toText}.
 }}
-suswa.mem.Kind.fromText : Text -> Optional Kind
+suswa.mem.Kind.fromText : Text -> Optional mem.Kind
 suswa.mem.Kind.fromText = cases
   "message" -> Some Kind.Message
   "report"  -> Some Kind.Report
@@ -1065,7 +1066,7 @@ suswa.mem.Kind.fromText = cases
 {{
 Canonical name of a kind.
 }}
-suswa.mem.Kind.toText : Kind -> Text
+suswa.mem.Kind.toText : mem.Kind -> Text
 suswa.mem.Kind.toText = cases
   Kind.Message -> "message"
   Kind.Report  -> "report"
@@ -1273,7 +1274,11 @@ value (`None` meaning the ref does not exist). On a mismatch the contents are
 unchanged.
 }}
 suswa.mem.MemStore.Mem.casRef :
-  RefName -> Optional ObjectId -> ObjectId -> Mem -> (Boolean, Mem)
+  RefName
+  -> Optional ObjectId
+  -> ObjectId
+  -> MemStore.Mem
+  -> (Boolean, MemStore.Mem)
 suswa.mem.MemStore.Mem.casRef name expected new mem =
   if Mem.ref name mem === expected then
     (true, Mem.refs.modify (Map.insert name new) mem)
@@ -1282,21 +1287,21 @@ suswa.mem.MemStore.Mem.casRef name expected new mem =
 {{
 A store with no objects and no refs.
 }}
-suswa.mem.MemStore.Mem.empty : Mem
+suswa.mem.MemStore.Mem.empty : MemStore.Mem
 suswa.mem.MemStore.Mem.empty =
   use Map empty
-  Mem empty empty
+  MemStore.Mem.Mem empty empty
 
 {{
 Look an object up.
 }}
-suswa.mem.MemStore.Mem.get : ObjectId -> Mem -> Optional Object
+suswa.mem.MemStore.Mem.get : ObjectId -> MemStore.Mem -> Optional Object
 suswa.mem.MemStore.Mem.get id mem = Map.get id (Mem.objects mem)
 
 {{
 Store an object, returning its ID (always {Object.id} `o`).
 }}
-suswa.mem.MemStore.Mem.put : Object -> Mem -> (ObjectId, Mem)
+suswa.mem.MemStore.Mem.put : Object -> MemStore.Mem -> (ObjectId, MemStore.Mem)
 suswa.mem.MemStore.Mem.put o mem =
   id = Object.id o
   (id, putAt id o mem)
@@ -1307,20 +1312,21 @@ callers hash outside a transaction. The object is stored as {{
 docLink (docEmbedTermLink do canonical) }} `o`, which is what a git-backed
 store gives back too.
 }}
-suswa.mem.MemStore.Mem.putAt : ObjectId -> Object -> Mem -> Mem
+suswa.mem.MemStore.Mem.putAt :
+  ObjectId -> Object -> MemStore.Mem -> MemStore.Mem
 suswa.mem.MemStore.Mem.putAt id o mem =
   Mem.objects.modify (Map.insert id (canonical o)) mem
 
 {{
 Current value of a ref.
 }}
-suswa.mem.MemStore.Mem.ref : RefName -> Mem -> Optional ObjectId
+suswa.mem.MemStore.Mem.ref : RefName -> MemStore.Mem -> Optional ObjectId
 suswa.mem.MemStore.Mem.ref name mem = Map.get name (Mem.refs mem)
 
 {{
 A fresh shared in-memory store for {runWith}.
 }}
-suswa.mem.MemStore.newIO : '{IO} TVar Mem
+suswa.mem.MemStore.newIO : '{IO} TVar MemStore.Mem
 suswa.mem.MemStore.newIO = do TVar.newIO Mem.empty
 
 {{
@@ -1336,15 +1342,15 @@ suswa.mem.MemStore.runIO thunk =
 Run a {type MemStore} computation purely, starting from an empty store. Returns
 the result and the final contents.
 }}
-suswa.mem.MemStore.runPure : '{g, MemStore} a ->{g} (a, Mem)
+suswa.mem.MemStore.runPure : '{g, MemStore} a ->{g} (a, MemStore.Mem)
 suswa.mem.MemStore.runPure thunk = runPureFrom Mem.empty thunk
 
 {{
-Handler step shared by {runPure}: carries the {type Mem} through the
+Handler step shared by {runPure}: carries the {type MemStore.Mem} through the
 computation.
 }}
 suswa.mem.MemStore.runPure.handler :
-  Mem -> abilities.Request {MemStore} a -> (a, Mem)
+  MemStore.Mem -> abilities.Request {MemStore} a -> (a, MemStore.Mem)
 suswa.mem.MemStore.runPure.handler mem = cases
   { a } -> (a, mem)
   { MemStore.put o -> resume } ->
@@ -1371,7 +1377,8 @@ suswa.mem.MemStore.runPure! thunk =
 Run a {type MemStore} computation purely, starting from the given contents.
 Returns the result and the final contents.
 }}
-suswa.mem.MemStore.runPureFrom : Mem -> '{g, MemStore} a ->{g} (a, Mem)
+suswa.mem.MemStore.runPureFrom :
+  MemStore.Mem -> '{g, MemStore} a ->{g} (a, MemStore.Mem)
 suswa.mem.MemStore.runPureFrom mem thunk =
   handle thunk() with runPure.handler mem
 
@@ -1379,7 +1386,7 @@ suswa.mem.MemStore.runPureFrom mem thunk =
 Run a {type MemStore} computation in IO against a shared {type TVar}, so
 several threads (or several runs) can use one store.
 }}
-suswa.mem.MemStore.runWith : TVar Mem -> '{g, MemStore} a ->{g, IO} a
+suswa.mem.MemStore.runWith : TVar MemStore.Mem -> '{g, MemStore} a ->{g, IO} a
 suswa.mem.MemStore.runWith tv thunk = handle thunk() with runWith.handler tv
 
 {{
@@ -1389,7 +1396,7 @@ concurrent computations sharing the {type TVar} see each operation atomically
 starts: hashing can be long and a transaction may be retried.
 }}
 suswa.mem.MemStore.runWith.handler :
-  TVar Mem -> abilities.Request {MemStore} a ->{IO} a
+  TVar MemStore.Mem -> abilities.Request {MemStore} a ->{IO} a
 suswa.mem.MemStore.runWith.handler tv = cases
   { a }                                           -> a
   { MemStore.put o -> resume }                    ->
@@ -1430,6 +1437,7 @@ write.
 }}
 suswa.mem.Meta.parse : Text ->{Throw Text} Meta
 suswa.mem.Meta.parse t =
+  use Meta Meta
   use Text ++
   use codec fail
   fields = List.map codec.field (codec.lines t)
@@ -1700,7 +1708,7 @@ suswa.mem.Notes.flatten root =
       if Boolean.not (isHex n) then []
       else
         match TreeEntry.mode e with
-          File      ->
+          Mode.File ->
             if size full === 40 then
               match ObjectId.fromHex full with
                 Some t -> [(t, id e)]
@@ -1759,7 +1767,7 @@ suswa.mem.Notes.locate root target =
     ->{MemStore, Throw Text} Optional (Nat, ObjectId)
   go es rest depth =
     match find (e -> name e === rest) es with
-      Some e -> Some (depth, entryId File e)
+      Some e -> Some (depth, entryId Mode.File e)
       None ->
         if Text.size rest > 2 then
           match find (e -> name e === Text.take 2 rest) es with
@@ -1847,7 +1855,7 @@ suswa.mem.Notes.put root target value =
     sub = match List.find (e -> TreeEntry.name e === dir) top with
       Some d -> get (entryId Directory d)
       None   -> []
-    sub2 = tree (set (TreeEntry File file value) sub)
+    sub2 = tree (set (TreeEntry Mode.File file value) sub)
     subId = put sub2
     put (tree (set (dirEntry dir subId) top))
 
@@ -2371,7 +2379,7 @@ A handler that breaks one law, selected by `mode`, for checking that
 {MemStore.laws} catch it.
 }}
 suswa.mem.tests.broken.handler :
-  Nat -> Mem -> abilities.Request {MemStore} a -> (a, Mem)
+  Nat -> MemStore.Mem -> abilities.Request {MemStore} a -> (a, MemStore.Mem)
 suswa.mem.tests.broken.handler mode mem = cases
   { a } -> (a, mem)
   { MemStore.put o -> resume } ->
@@ -2480,7 +2488,7 @@ suswa.mem.tests.gen.frames = do
 suswa.mem.tests.gen.keyId : '{Random} KeyId
 suswa.mem.tests.gen.keyId = do KeyId mem.tests.gen.text()
 
-suswa.mem.tests.gen.kind : '{Random} Kind
+suswa.mem.tests.gen.kind : '{Random} mem.Kind
 suswa.mem.tests.gen.kind = do Random.oneOf [Kind.Message, Kind.Report]
 
 {{
@@ -2506,7 +2514,7 @@ suswa.mem.tests.gen.listUpTo hi item = List.replicate (natIn 0 hi) item
 suswa.mem.tests.gen.meta : '{Random} Meta
 suswa.mem.tests.gen.meta =
   do
-    Meta
+    Meta.Meta
       gen.role()
       gen.kind()
       (intIn -1000000 +2000000000000)
@@ -2554,7 +2562,7 @@ suswa.mem.tests.gen.rendering = do match natIn 0 5 with
   0 -> Rendering.Raw
   1 -> Tombstone
   2 -> Stub
-  3 -> Line
+  3 -> Rendering.Line
   _ -> Summarised gen.id()
 
 suswa.mem.tests.gen.retraction : '{Random} Retraction
@@ -2658,7 +2666,7 @@ test> suswa.mem.tests.history.reachability =
   test.verify do
     use Mem refs
     use test ensureEqual
-    (_, mem) = runPure scenario
+    (_, mem) = runPure history.scenario
     roots = Map.values (refs mem)
     (reachable, dangling) = tests.reachable roots mem
     labeled "no dangling references" do ensureEqual dangling []
@@ -2676,7 +2684,7 @@ test> suswa.mem.tests.history.readBack =
     use History report
     use List size
     use test ensureEqual raiseFailure
-    (h, mem) = runPure scenario
+    (h, mem) = runPure history.scenario
     compactor = history.compactor
     (checks, _) =
       runPureFrom mem do
@@ -2717,7 +2725,7 @@ test> suswa.mem.tests.history.readBack =
       do match rl with
       Right l ->
         ensureEqual (Meta.kind (Leaf.meta l)) Kind.Report
-        ensureEqual (sub l) (Some (sealed h))
+        ensureEqual (Leaf.sub l) (Some (sealed h))
         (n, _) = runPureFrom mem do Node.read (sealed h)
         match n with
           Right (mem.Node.Node kids) -> ensureEqual (size kids) 2
@@ -2817,7 +2825,7 @@ suswa.mem.tests.history.scenario =
     report =
       Leaf.write
         (Leaf.report
-          (Meta Role.Tool Kind.Report +20 None)
+          (Meta.Meta Role.Tool Kind.Report +20 None)
           (LeafBody.Plain (Text.toUtf8 "done"))
           sealed)
     turn2 =
@@ -2836,7 +2844,7 @@ suswa.mem.tests.history.scenario =
 test> suswa.mem.tests.history.validate = 
   test.verify do
     use test ensureEqual
-    (h, mem) = runPure scenario
+    (h, mem) = runPure history.scenario
     (rs, _) =
       runPureFrom mem do
         check id = match AgentCommit.read id with
@@ -2857,7 +2865,7 @@ test> suswa.mem.tests.history.validateRejects =
     use AgentCommit parents.set read validate
     use test raiseFailure
     use tests isLeft
-    (h, mem) = runPure scenario
+    (h, mem) = runPure history.scenario
     c1 = History.c1 h
     f1 = History.f1 h
     f2 = History.f2 h
@@ -2914,7 +2922,7 @@ suswa.mem.tests.io.concurrentCas =
 Write every object of an in-memory store into a git repo with
 `git hash-object -w`, checking that git computes the same ID as {Object.id}.
 }}
-suswa.mem.tests.io.exportObjects : Text -> Mem ->{IO, Exception} ()
+suswa.mem.tests.io.exportObjects : Text -> MemStore.Mem ->{IO, Exception} ()
 suswa.mem.tests.io.exportObjects dir mem =
   one o =
     use Text ++
@@ -3000,6 +3008,7 @@ the pure one. Run with `io.test`.
 }}
 suswa.mem.tests.io.history : '{IO, Exception} [Result]
 suswa.mem.tests.io.history = do
+  use history scenario
   (pureIds, _) = runPure scenario
   ioIds = MemStore.runIO scenario
   test.verify do test.ensureEqual ioIds pureIds
@@ -3034,7 +3043,7 @@ suswa.mem.tests.msg : Nat -> Leaf
 suswa.mem.tests.msg n =
   use Text ++
   Leaf.message
-    (Meta mem.Role.User Kind.Message (Nat.toInt n) None)
+    (Meta.Meta mem.Role.User Kind.Message (Nat.toInt n) None)
     (LeafBody.Plain (Text.toUtf8 ("message " ++ Nat.toText n)))
 
 test> suswa.mem.tests.node.gitOrder = 
@@ -3230,7 +3239,8 @@ test> suswa.mem.tests.notes.insertLookup =
             (e -> (match get (TreeEntry.id e) mem with
               Some (Tree es) -> es
               _              -> [])) top
-        ensure (all (e -> Text.size (name e) === 38 && mode e === File) subs)
+        ensure
+          (all (e -> Text.size (name e) === 38 && mode e === Mode.File) subs)
         ensureEqual (List.size subs) (List.size pairs)
 
 test> suswa.mem.tests.notes.otherFanouts = 
@@ -3241,7 +3251,7 @@ test> suswa.mem.tests.notes.otherFanouts =
     target = idN 1
     h = ObjectId.toHex target
     value = idN 2
-    file name = TreeEntry File name value
+    file name = TreeEntry Mode.File name value
     dir name o = dirEntry name (Object.id o)
     flat = codec.tree [file h]
     two = codec.tree [dir (take 2 h) (codec.tree [file (drop 2 h)])]
@@ -3539,11 +3549,11 @@ Test handler: behaves like {runPure.handler}, except that just before the first
 another writer moving the ref between our read and our `casRef`.
 }}
 suswa.mem.tests.racy.handler :
-  (Mem ->{g} Mem)
+  (MemStore.Mem ->{g} MemStore.Mem)
   -> Boolean
-  -> Mem
+  -> MemStore.Mem
   -> abilities.Request {MemStore} a
-  ->{g} (a, Mem)
+  ->{g} (a, MemStore.Mem)
 suswa.mem.tests.racy.handler interfere pending mem = cases
   { a } -> (a, mem)
   { MemStore.put o -> resume } ->
@@ -3564,7 +3574,8 @@ suswa.mem.tests.racy.handler interfere pending mem = cases
 Everything reachable from `roots` in the store contents, and the reachable IDs
 the store lacks. Returns `(reachable, dangling)`.
 }}
-suswa.mem.tests.reachable : [ObjectId] -> Mem -> (Map ObjectId (), [ObjectId])
+suswa.mem.tests.reachable :
+  [ObjectId] -> MemStore.Mem -> (Map ObjectId (), [ObjectId])
 suswa.mem.tests.reachable roots mem =
   use List ++ +:
   go :
@@ -3621,11 +3632,13 @@ test> suswa.mem.tests.reject.agentState =
     labeled "missing view" do ensure (isLeft (dec (without "view")))
     labeled "missing spine" do ensure (isLeft (dec (without "spine")))
     labeled "extra entry" do
-      ensure (isLeft (dec (tree (TreeEntry File "extra" (idN 1) +: entries))))
+      ensure
+        (isLeft (dec (tree (TreeEntry Mode.File "extra" (idN 1) +: entries))))
     labeled "meta as directory" do
       es =
         map
-          (x -> (if name x === "meta" then mode.set Directory x else x))
+          (x ->
+            (if name x === "meta" then TreeEntry.mode.set Directory x else x))
           entries
       ensure (isLeft (dec (tree es)))
     labeled "missing object" do
@@ -3660,7 +3673,7 @@ test> suswa.mem.tests.reject.agentState =
 test> suswa.mem.tests.reject.blobs = 
   test.verify do
     use Boolean not
-    use Envelope fromBytes
+    use Envelope fromBytes magic
     use Text ++ toUtf8
     use mem.codec run
     use tests isLeft
@@ -3800,7 +3813,7 @@ test> suswa.mem.tests.reject.leaf =
   test.verify do
     use Boolean not
     use Leaf decode
-    use Meta toBlob
+    use Meta Meta toBlob
     use codec tree
     use mem.Role User
     use tests isLeft
@@ -3885,30 +3898,34 @@ test> suswa.mem.tests.reject.meta =
       ensure (isLeft (p (ok ++ "tool: result a%2zb\n")))
     labeled "blank" do ensure (isLeft (p ""))
 
-test> suswa.mem.tests.reject.node = test.verify do
-  use Boolean not
-  use List map
-  use Nat range
-  use Node decode make
-  use tests isLeft
-  d n i = dirEntry n (idN i)
-  dec es = decode (codec.tree es)
-  labeled "valid" do ensure (not (isLeft (dec [d "c00" 0, d "c01" 1])))
-  labeled "empty" do ensure (isLeft (dec []))
-  labeled "gap" do ensure (isLeft (dec [d "c00" 0, d "c02" 2]))
-  labeled "starts at 1" do ensure (isLeft (dec [d "c01" 1]))
-  labeled "extra entry" do ensure (isLeft (dec [d "c00" 0, d "x" 1]))
-  labeled "one-digit name" do ensure (isLeft (dec [d "c0" 0]))
-  labeled "three-digit name" do ensure (isLeft (dec [d "c000" 0]))
-  labeled "file mode" do ensure (isLeft (dec [TreeEntry File "c00" (idN 0)]))
-  labeled "duplicate" do ensure (isLeft (decode (Tree [d "c00" 0, d "c00" 1])))
-  labeled "a blob" do ensure (isLeft (decode (Object.Blob Bytes.empty)))
-  labeled "make 0" do ensure (isLeft (make []))
-  labeled "make 100" do ensure (not (isLeft (make (map idN (range 0 100)))))
-  labeled "make 101" do ensure (isLeft (make (map idN (range 0 101))))
-  labeled "decodes 100" do
-    es = mapIndexed (i id -> dirEntry (childName i) id) (map idN (range 0 100))
-    ensure (not (isLeft (dec es)))
+test> suswa.mem.tests.reject.node = 
+  test.verify do
+    use Boolean not
+    use List map
+    use Nat range
+    use Node decode make
+    use tests isLeft
+    d n i = dirEntry n (idN i)
+    dec es = decode (codec.tree es)
+    labeled "valid" do ensure (not (isLeft (dec [d "c00" 0, d "c01" 1])))
+    labeled "empty" do ensure (isLeft (dec []))
+    labeled "gap" do ensure (isLeft (dec [d "c00" 0, d "c02" 2]))
+    labeled "starts at 1" do ensure (isLeft (dec [d "c01" 1]))
+    labeled "extra entry" do ensure (isLeft (dec [d "c00" 0, d "x" 1]))
+    labeled "one-digit name" do ensure (isLeft (dec [d "c0" 0]))
+    labeled "three-digit name" do ensure (isLeft (dec [d "c000" 0]))
+    labeled "file mode" do
+      ensure (isLeft (dec [TreeEntry Mode.File "c00" (idN 0)]))
+    labeled "duplicate" do
+      ensure (isLeft (decode (Tree [d "c00" 0, d "c00" 1])))
+    labeled "a blob" do ensure (isLeft (decode (Object.Blob Bytes.empty)))
+    labeled "make 0" do ensure (isLeft (make []))
+    labeled "make 100" do ensure (not (isLeft (make (map idN (range 0 100)))))
+    labeled "make 101" do ensure (isLeft (make (map idN (range 0 101))))
+    labeled "decodes 100" do
+      es =
+        mapIndexed (i id -> dirEntry (childName i) id) (map idN (range 0 100))
+      ensure (not (isLeft (dec es)))
 
 test> suswa.mem.tests.reject.sealedBodies = 
   test.verify do
@@ -3921,7 +3938,7 @@ test> suswa.mem.tests.reject.sealedBodies =
     use codec tree
     use test ensureEqual
     use tests isLeft
-    metaB = Meta.toBlob (Meta mem.Role.User Kind.Message +1 None)
+    metaB = Meta.toBlob (Meta.Meta mem.Role.User Kind.Message +1 None)
     bodyB = Blob (toUtf8 "b")
     env = Envelope (KeyId "k") (toUtf8 "ciphertext")
     envB = Envelope.toBlob env
@@ -3960,7 +3977,7 @@ test> suswa.mem.tests.reject.unsorted =
     use List reverse
     use test ensureEqual
     use tests isLeft
-    metaB = Meta.toBlob (Meta mem.Role.User Kind.Message +1 None)
+    metaB = Meta.toBlob (Meta.Meta mem.Role.User Kind.Message +1 None)
     bodyB = Object.Blob (Text.toUtf8 "b")
     lookup = lookupIn [metaB, bodyB]
     file n o = fileEntry n o
@@ -3991,7 +4008,7 @@ test> suswa.mem.tests.reject.unsorted =
       ensure (not (isLeft (Node.decode (Tree [d "c00" 0, d "c01" 1]))))
     labeled "name sorts before its directory form" do
       gitOrdered =
-        [TreeEntry File "a.b" (idN 1), TreeEntry Directory "a" (idN 2)]
+        [TreeEntry Mode.File "a.b" (idN 1), TreeEntry Directory "a" (idN 2)]
       ensure (gitSorted gitOrdered)
       ensure (not (gitSorted (reverse gitOrdered)))
     labeled "same name as file and directory" do
@@ -4021,7 +4038,7 @@ test> suswa.mem.tests.reject.unsorted =
       ensure (isLeft (decode (lookupIn (parts e)) (Tree (reverse entries))))
     labeled "notes tree" do
       top = Tree [dirEntry "bb" (idN 1), dirEntry "aa" (idN 2)]
-      mem = Mem (Map.singleton (Object.id top) top) Map.empty
+      mem = MemStore.Mem.Mem (Map.singleton (Object.id top) top) Map.empty
       (r, _) = runPureFrom mem do Notes.lookup (Object.id top) (idN 3)
       ensure (isLeft r)
 
@@ -4245,7 +4262,7 @@ suswa.mem.ViewManifest.parse t =
         _                     -> fail "view: unexpected header line"
       entry line = match split ?\s line with
         [n, "raw"]        -> ViewEntry (idOf n) Rendering.Raw
-        [n, "line"]       -> ViewEntry (idOf n) Line
+        [n, "line"]       -> ViewEntry (idOf n) Rendering.Line
         [n, "tombstone"]  -> ViewEntry (idOf n) Tombstone
         [n, "stub"]       -> ViewEntry (idOf n) Stub
         [n, "summary", s] -> ViewEntry (idOf n) (Summarised (idOf s))
@@ -4295,11 +4312,11 @@ suswa.mem.ViewManifest.toText v0 =
     use Text ++
     hex = toHex (ViewEntry.node e)
     match ViewEntry.rendering e with
-      Rendering.Raw -> hex ++ " raw\n"
-      Line          -> hex ++ " line\n"
-      Tombstone     -> hex ++ " tombstone\n"
-      Stub          -> hex ++ " stub\n"
-      Summarised s  -> hex ++ " summary " ++ toHex s ++ "\n"
+      Rendering.Raw  -> hex ++ " raw\n"
+      Rendering.Line -> hex ++ " line\n"
+      Tombstone      -> hex ++ " tombstone\n"
+      Stub           -> hex ++ " stub\n"
+      Summarised s   -> hex ++ " summary " ++ toHex s ++ "\n"
   Text.join
     ""
     ([line "view" "v1"]

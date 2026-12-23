@@ -33,7 +33,7 @@ suswa.mcp.demo.check : '{IO, Exception} ()
 suswa.mcp.demo.check =
   do
     use Text ++
-    server = match getArgs() with
+    server = match IO.getArgs() with
       [launcher] -> launcher
       _          -> raiseGeneric "FAIL: usage: the server's launcher" ()
     check = testing.check
@@ -124,7 +124,7 @@ suswa.mcp.handleLine server line =
   t = trim line
   if Text.isEmpty t then None
   else
-    match catchAll do Json.fromText t with
+    match IO.catchAll do Json.fromText t with
       Left _ -> Some (err null -32700 "Parse error")
       Right (Object fields) -> handleObject server fields
       Right (Array _) ->
@@ -157,7 +157,7 @@ suswa.mcp.internal.callTool server id params tool =
   use internal ok
   args =
     Optional.getOrElse (Json.object []) (mcp.internal.field "arguments" params)
-  match catchAll do Tool.handler tool args with
+  match IO.catchAll do Tool.handler tool args with
     Right text -> ok id (callResult text false)
     Left f     -> ok id (callResult (Failure.message f) true)
 
@@ -255,7 +255,7 @@ suswa.mcp.internal.toolJson t =
   use Json text
   Json.object
     [ ("name", text (mcp.Tool.name t))
-    , ("description", text (Tool.description t))
+    , ("description", text (mcp.Tool.description t))
     , ("inputSchema", Tool.inputSchema t)
     ]
 
@@ -274,7 +274,7 @@ suswa.mcp.serve server =
     if isEOF stdIn then ()
     else
       line = getLine stdIn
-      match catchAll do handleLine server line with
+      match IO.catchAll do handleLine server line with
         Right (Some out) -> putText stdOut (out ++ "\n")
         Right None       -> ()
         Left f           -> log ("suswa.mcp: error: " ++ Failure.message f)

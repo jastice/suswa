@@ -685,7 +685,8 @@ can't close it. With `b = 0` every chunk closes at two children.
 suswa.tree.closesAfter : TreeConfig -> ObjectId -> Nat -> Boolean
 suswa.tree.closesAfter cfg child size =
   use Nat >=
-  size >= 2 && lowBits (b cfg) child === 0 || size >= fanoutLimit cfg
+  size >= 2 && lowBits (TreeConfig.b cfg) child === 0
+    || size >= fanoutLimit cfg
 
 {{
 A tree in as little space as possible: a leaf as {{
@@ -719,8 +720,9 @@ suswa.tree.collapseLeaf snap id =
   if ChildRendering.rendering r !== Rendering.Raw then (r, [])
   else
     match leafLine (internal.orThrow (Leaf.read id)) with
-      Some t -> (ChildRendering id 0 Line isReport (render.line id t), [])
-      None   ->
+      Some t ->
+        (ChildRendering id 0 Rendering.Line isReport (render.line id t), [])
+      None ->
         match tree.choose snap id 0 with
           Chosen b s   -> (summarised b s, [])
           Fallback b s -> (summarised b s, [Job id 0 Rebuild])
@@ -1181,7 +1183,7 @@ suswa.tree.renderLeaf :
   StaleIndex -> ObjectId ->{MemStore, Throw Text} ChildRendering
 suswa.tree.renderLeaf idx id =
   l = internal.orThrow (Leaf.read id)
-  isReport = isSome (sub l)
+  isReport = isSome (Leaf.sub l)
   sealed = match Leaf.body l with
     Sealed _ -> true
     _        -> false
@@ -1810,7 +1812,7 @@ test> suswa.tree.tests.fanoutAndSeal =
     Each.repeat 25
     b = natIn 0 5
     maxF = natIn 2 9
-    cfg = maxFanout.set maxF (forB b)
+    cfg = TreeConfig.maxFanout.set maxF (forB b)
     n = natIn 1 400
     scenario _ =
       use List map
@@ -1973,7 +1975,8 @@ A synthetic message leaf with the given body.
 suswa.tree.tests.leafText : Text -> Leaf
 suswa.tree.tests.leafText t =
   Leaf.message
-    (Meta mem.Role.User Kind.Message +0 None) (LeafBody.Plain (Text.toUtf8 t))
+    (Meta.Meta mem.Role.User Kind.Message +0 None)
+    (LeafBody.Plain (Text.toUtf8 t))
 
 suswa.tree.tests.lineJobs.doc = {{
 A long leaf is shown in full until its line is written. A merge gets its
@@ -2056,7 +2059,7 @@ test> suswa.tree.tests.lines =
     use tree cutText
     leaf role tool t =
       Leaf.message
-        (Meta role Kind.Message +0 tool) (LeafBody.Plain (Text.toUtf8 t))
+        (Meta.Meta role Kind.Message +0 tool) (LeafBody.Plain (Text.toUtf8 t))
     own role t = leafLine (leaf role None t)
     ensureEqual (own User "from: User\nhi\n  there ") (Some "user: hi there")
     ensureEqual (own User "from: Ann B\nhi") (Some "user (Ann B): hi")
@@ -2133,7 +2136,7 @@ suswa.tree.tests.reportLeaf : Nat -> ObjectId -> Leaf
 suswa.tree.tests.reportLeaf n sub =
   use Text ++
   Leaf.report
-    (Meta Role.Tool Kind.Report +0 None)
+    (Meta.Meta Role.Tool Kind.Report +0 None)
     (LeafBody.Plain (Text.toUtf8 ("report " ++ Nat.toText n)))
     sub
 
@@ -2154,7 +2157,7 @@ test> suswa.tree.tests.sasaZamani =
     use Rendering Raw
     use test ensureEqual
     s = Summarised (ObjectId (Bytes.fromList (List.fill 20 1)))
-    l = Line
+    l = Rendering.Line
     split = splitAge (x -> x)
     ensureEqual (split []) ([], [])
     ensureEqual (split [Raw, Raw]) ([], [Raw, Raw])
@@ -2263,7 +2266,7 @@ suswa.tree.tests.simulate :
 suswa.tree.tests.simulate cfg retractAt keep leaves =
   use List ++ :+
   use Nat +
-  use SimState turns
+  use SimState stats turns
   use tests who
   ft = FrameText "test goal"
   fh = tree.frameHash ft compactorA
@@ -2278,7 +2281,8 @@ suswa.tree.tests.simulate cfg retractAt keep leaves =
       (sp, closed) = appendId cfg id (SimState.spine st)
       newJobs = mapIndexed (j n -> Job n (j + 1) NoSummary) closed
       closedAll = SimState.closedAll st ++ closed
-      frames = tests.drain ctx (SimState.frames st) (queue st ++ newJobs)
+      frames =
+        tests.drain ctx (SimState.frames st) (SimState.queue st ++ newJobs)
       if Some i === retractAt then
         _ =
           Retraction.record who leaf3 (Retraction "test" "tester" +0 closedAll)
@@ -2706,7 +2710,7 @@ suswa.tree.tests.zoomAll :
 suswa.tree.tests.zoomAll snap id = match tree.zoom snap id with
   Right (Children cs _) -> List.flatMap (suswa.tree.tests.zoomVisit snap) cs
   Right (Content i l)   ->
-    match sub l with
+    match Leaf.sub l with
       Some _ -> i List.+: suswa.tree.tests.zoomAll snap i
       None   -> [i]
   Right (Gone i)        -> [i]
@@ -2716,7 +2720,8 @@ test> suswa.tree.tests.zoomReachesLeaves =
   test.verify do
     Each.repeat 25
     cfg =
-      if natIn 0 2 === 0 then TreeConfig.default else maxFanout.set 2 (forB 3)
+      if natIn 0 2 === 0 then TreeConfig.default
+      else TreeConfig.maxFanout.set 2 (forB 3)
     items = gen.items 2
     scenario _ =
       use List map
@@ -2748,7 +2753,7 @@ The configuration in use, a tree of pairs: with no boundary bits every chunk
 closes at two children, so a line of height h stands for 2^h messages.
 }}
 suswa.tree.TreeConfig.default : TreeConfig
-suswa.tree.TreeConfig.default = maxFanout.set 2 (forB 0)
+suswa.tree.TreeConfig.default = TreeConfig.maxFanout.set 2 (forB 0)
 
 {{
 The fanout limit that is enforced: `maxFanout`, clamped to 2..100 (100 is the
@@ -2756,7 +2761,7 @@ most children a node tree can name, `c00` to `c99`).
 }}
 suswa.tree.TreeConfig.fanoutLimit : TreeConfig -> Nat
 suswa.tree.TreeConfig.fanoutLimit cfg =
-  Nat.max 2 (Nat.min (maxFanout cfg) maxChildren)
+  Nat.max 2 (Nat.min (TreeConfig.maxFanout cfg) maxChildren)
 
 {{
 A configuration for `b` boundary bits: fanout limit 4 x 2^b, L = 64 (so every
@@ -2965,7 +2970,7 @@ suswa.tree.zoom.go snap follow id =
     Right (ElemLeaf l) ->
       if isRetracted (stale snap) id then Gone id
       else
-        match (sub l, Leaf.body l) with
+        match (Leaf.sub l, Leaf.body l) with
           (Some s, _)   | follow -> suswa.tree.zoom.go snap false s
           (_, Sealed _) -> Gone id
           _             -> Content id l

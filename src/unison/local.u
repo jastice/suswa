@@ -62,7 +62,7 @@ only read the memory. While `broken` is set, a request without tools is
 refused. `gate` holds back a read while it is false.
 }}
 type suswa.local.e2e.Streaming
-  = { scripts : Ref {IO} [[Step]],
+  = { scripts : Ref {IO} [[e2e.Step]],
       requests : Ref {IO} [Json],
       reads : Ref {IO} [Json],
       broken : Ref {IO} Boolean,
@@ -163,7 +163,7 @@ type suswa.local.Service
       store : GitStore,
       model :
   Nat
-  -> (Delta ->{IO, Exception} ())
+  -> (model.Delta ->{IO, Exception} ())
   -> model.Request
   ->{IO, Exception} Response,
       live : Ref {IO} (Map (ChatId, TurnId) Live),
@@ -269,7 +269,7 @@ type suswa.local.swap.Running
 
 {{
 What the process gives every version of the service that it runs: the version's
-ID, the page's files (name and text), the lock for changes to the relay
+ID, the page's files (name and content), the lock for changes to the relay
 directory, what the model has written so far in the turns being worked on, and
 how to say that a chat has an open turn. Whichever version runs the turns then
 hears of it. `server` holds the model server that runs, if any. Versions share
@@ -280,7 +280,7 @@ type suswa.local.swap.Shared
       { id: Text,
         live: Ref {IO} (Map (ChatId, TurnId) Live),
         lock: MVar (),
-        page: Map Text Text,
+        page: Map Text Bytes,
         server: MVar (Optional Loaded),
         wake: ChatId
       -> TurnId
@@ -360,7 +360,7 @@ suswa.local.api.contentPolicy =
   Text.join
     "; "
     [ "default-src 'none'"
-    , "script-src 'self'"
+    , "script-src 'self' 'wasm-unsafe-eval'"
     , "style-src 'self'"
     , "img-src 'self'"
     , "connect-src 'self'"
@@ -400,16 +400,19 @@ suswa.local.api.ownNames s =
 {{
 The page file at a path, if there is one.
 }}
-suswa.local.api.page : Shared -> [Text] -> Optional HttpResponse
+suswa.local.api.page : Shared -> [Text] ->{Exception} Optional HttpResponse
 suswa.local.api.page shared path =
   (Shared sh) = shared
   match List.find (cases (p, _, _) -> p === path) pageFiles with
     None -> None
     Some (_, file, kind) ->
-      show text =
+      show bytes =
         use HttpResponse addHeader
-        body = if file === "index.html" then api.pinned sh@id text else text
-        HttpResponse.ok (Body.fromText body)
+        body =
+          if file === "index.html" then
+            Text.toUtf8 (api.pinned sh@id (fromUtf8 bytes))
+          else bytes
+        HttpResponse.ok (Body body)
           |> addHeader "Content-Type" kind
           |> addHeader "Content-Security-Policy" contentPolicy
       Optional.map show (Map.get file sh@page)
@@ -425,6 +428,8 @@ suswa.local.api.pageFiles =
   , (["app.css"], "app.css", "text/css; charset=utf-8")
   , (["app.js"], "app.js", "text/javascript; charset=utf-8")
   , (["render.js"], "render.js", "text/javascript; charset=utf-8")
+  , (["panel.js"], "panel.js", "text/javascript; charset=utf-8")
+  , (["panel.wasm"], "panel.wasm", "application/wasm")
   , (["favicon.svg"], "favicon.svg", "image/svg+xml; charset=utf-8")
   ]
 
@@ -446,23 +451,23 @@ suswa.local.api.pinned id html =
 Read the page's files from a directory. A version keeps them in memory, so that
 a build doesn't change the page of a version that runs.
 }}
-suswa.local.api.readPage : Text ->{IO, Exception} Map Text Text
+suswa.local.api.readPage : Text ->{IO, Exception} Map Text Bytes
 suswa.local.api.readPage dir =
   use Text ++
-  read = cases
-    (_, file, _) -> (file, readFileUtf8 (FilePath (dir ++ "/" ++ file)))
+  read = cases (_, file, _) -> (file, readFile (FilePath (dir ++ "/" ++ file)))
   Map.fromList (List.map read pageFiles)
 
 {{
 Answer a request.
 
 * `GET /health`
-* `GET /`, `/app.css`, `/app.js`, `/render.js`, `/favicon.svg`: the page
-  (`api.pageFiles`).
+* `GET /`, `/app.css`, `/app.js`, `/render.js`, `/panel.js`, `/panel.wasm`,
+  `/favicon.svg`: the page (`api.pageFiles`).
 * `GET /chats/<number>`: `api.chatJson`, with the last 50 turns.
   `GET /chats/<number>/after/<turn ID>` has only turns newer than that one.
 * `GET /chats/<number>/prompts/<turn ID>`: what the model was given to answer
-  that turn ({codec.promptJson}).
+  that turn ({codec.promptJson}). `.../given` has it sorted for the page's
+  panel, as a Unison value ({given.encode}).
 * `POST /chats/<number>/messages` with `{"text": .., "key": ..}`: 202 once the
   message is on disk. `key` is optional: a message with a key that was sent
   before is not added again.
@@ -480,12 +485,13 @@ suswa.local.api.respond : Site -> HttpRequest ->{IO, Exception} HttpResponse
 suswa.local.api.respond site req =
   use Body toBytes
   use Boolean not
-  use HttpResponse addHeader
+  use HttpResponse addHeader ok
   use Inbox state
   use Json toText
   use List any
   use Nat <= >
   use Optional fold
+  use Text ++
   use Turn turnId
   use api error
   (Site at) = site
@@ -508,6 +514,18 @@ suswa.local.api.respond site req =
   prompt turn chat = match Inbox.prompt i chat turn with
     Some t -> jsonResponse 200 "OK" t
     None   -> notFound
+  given turn chat =
+    match Inbox.prompt i chat turn with
+      None -> notFound
+      Some t ->
+        asked = match Inbox.closed i chat turn with
+          Some (ClosedTurn c) -> List.map InMessage.text c@messages
+          None                -> []
+        match remote.codec.run (given.ofPrompt asked) t with
+          Right g ->
+            ok (Body (given.encode g))
+              |> addHeader "Content-Type" "application/octet-stream"
+          Left e -> raiseGeneric ("a kept prompt: " ++ e) ()
   run chat =
     match ChatState.turn (state i chat) with
       Some turn -> sh@wake chat (turnId turn)
@@ -549,14 +567,14 @@ suswa.local.api.respond site req =
     match Inbox.image i name with
       None -> notFound
       Some (kind, bytes) ->
-        HttpResponse.ok (Body bytes)
+        ok (Body bytes)
           |> addHeader "Content-Type" kind
           |> addHeader "Content-Security-Policy" "default-src 'none'"
   addImage _ =
     bytes = toBytes (HttpRequest.body req)
     if not (sameOrigin s req) then error 403 "Forbidden" "unknown origin"
     else
-      if not (images s) then
+      if not (Settings.images s) then
         error 501 "Not Implemented" "this model can't see images"
       else
         if not (sentAs ["image/png", "image/jpeg"]) then
@@ -588,6 +606,8 @@ suswa.local.api.respond site req =
           fold (do notFound) (show t) (chatOf c)
         (GET, ["chats", c, "prompts", t]) ->
           fold (do notFound) (prompt t) (chatOf c)
+        (GET, ["chats", c, "prompts", t, "given"]) ->
+          fold (do notFound) (given t) (chatOf c)
         (POST, ["chats", c, "messages"]) -> post submit c
         (POST, ["chats", c, "retry"]) -> post retry c
         (POST, ["images"]) -> addImage()
@@ -645,7 +665,7 @@ suswa.local.callModel :
   ModelApi
   -> anthropic.Config
   -> Nat
-  -> (Delta ->{IO, Exception} ())
+  -> (model.Delta ->{IO, Exception} ())
   -> model.Request
   ->{IO, Exception} Response
 suswa.local.callModel api cfg0 limit hear =
@@ -786,7 +806,7 @@ suswa.local.ChatState.turn = cases
       OpenTurn o -> Turn (TurnId o@name) (List.take o@size s@inbox)
     Optional.map toTurn s@open
 
-suswa.local.codec.action : '{Decoder} Action
+suswa.local.codec.action : '{Decoder} tools.Action
 suswa.local.codec.action = do
   use object at!
   result : '{Decoder} Either Text Text
@@ -1052,7 +1072,7 @@ suswa.local.e2e.actions launcher state =
   check = testing.check
   str = json.str
   at = json.at
-  rand = ref seed()
+  rand = ref e2e.seed()
   log = state ++ ".acts"
   replayed = ref 0
   unknown = ref 0
@@ -1096,7 +1116,7 @@ suswa.local.e2e.actions launcher state =
     Service.start s
     round()
     check (say s "msg-last.") "the last message was refused"
-    Service.until s 60 "the inbox to empty" do not (waiting s)
+    Service.until s 60 "the inbox to empty" do not (Service.waiting s)
     turns = Service.turns s
     want =
       List.map
@@ -1163,13 +1183,13 @@ suswa.local.e2e.answer conn req content stop =
       , ("stop_reason", text stop)
       , ("usage", object [("input_tokens", nat 1), ("output_tokens", nat 1)])
       ]
-  _ = catchAll do respondJson conn 200 message
+  _ = IO.catchAll do respondJson conn 200 message
   ()
 
 {{
 Streams a script as chat completions do.
 }}
-suswa.local.e2e.asChunks : Socket -> [Step] ->{IO, Exception} ()
+suswa.local.e2e.asChunks : Socket -> [e2e.Step] ->{IO, Exception} ()
 suswa.local.e2e.asChunks conn script =
   use Json array nat object toText
   use List ++
@@ -1220,7 +1240,7 @@ suswa.local.e2e.asChunks conn script =
 {{
 Streams a script as the Messages API does.
 }}
-suswa.local.e2e.asMessages : Socket -> [Step] ->{IO, Exception} ()
+suswa.local.e2e.asMessages : Socket -> [e2e.Step] ->{IO, Exception} ()
 suswa.local.e2e.asMessages conn script =
   use IO ref
   use Int -
@@ -1628,7 +1648,7 @@ suswa.local.e2e.crash launcher state =
   check = testing.check
   str = json.str
   at = json.at
-  rand = ref seed()
+  rand = ref e2e.seed()
   view = ref ""
   url = e2e.scripted rand view
   s =
@@ -1683,7 +1703,7 @@ suswa.local.e2e.crash launcher state =
     foreign = Service.call s "GET" e2e.chatPath "" [("Host", "evil.example")]
     check (Tuple.at1 foreign === 403) "a foreign Host was answered"
     round()
-    idle _ = not (waiting s)
+    idle _ = not (Service.waiting s)
     check (say s "msg-last.") "the last message was refused"
     push accepted "msg-last."
     until s 60 "the inbox to empty" idle
@@ -1783,7 +1803,7 @@ Sends one server-sent event.
 suswa.local.e2e.event : Socket -> Text ->{IO, Exception} ()
 suswa.local.e2e.event conn data =
   use Text ++
-  sendChunked conn (Text.toUtf8 ("data: " ++ data ++ "\n\n"))
+  e2e.sendChunked conn (Text.toUtf8 ("data: " ++ data ++ "\n\n"))
 
 {{
 A stand-in for a model server, which says who it is. With `slow` in the last
@@ -1797,6 +1817,7 @@ suswa.local.e2e.fakeModel root name inherited worker pid port =
   use Req path
   use Text ++
   use concurrent sleep
+  use e2e.Step Said
   others = filter alive (List.flatMap pids (starts root))
   texts ts = Json.array (List.map text ts)
   note =
@@ -1942,7 +1963,8 @@ suswa.local.e2e.imagesWith launcher state api =
     use List size
     use Nat >
     n = size turns()
-    Ref.write (Streaming.scripts m) [[Said ("Seen " ++ Nat.toText n ++ ".")]]
+    Ref.write
+      (Streaming.scripts m) [[e2e.Step.Said ("Seen " ++ Nat.toText n ++ ".")]]
     check (Service.say s text) "refused"
     Service.until s 20 (api ++ ": the reply") do size turns() > n
     asked =
@@ -2044,7 +2066,7 @@ Kills the service after `delay` milliseconds, and sets `done`.
 }}
 suswa.local.e2e.killer : e2e.Service -> Nat -> Ref {IO} Boolean ->{IO} ()
 suswa.local.e2e.killer s delay done = concurrent.fork_ do
-  _ = catchAll do
+  _ = IO.catchAll do
     concurrent.sleep (milliseconds (Nat.toInt delay))
     Service.kill s
   Ref.write done true
@@ -2129,7 +2151,7 @@ suswa.local.e2e.knowledge self launcher state =
       , ("SUSWA_OBSIDIAN", cli)
       , ("SUSWA_VAULTS", "life,work")
       ]
-  tools _ = toolNames (Ref.read (asked m))
+  tools _ = toolNames (Ref.read (Tooled.asked m))
   ask calls = turnWith s m 90 calls
   search query source =
     use List ++
@@ -2302,7 +2324,7 @@ suswa.local.e2e.main =
   do
     use Text ++
     use e2e code
-    args = getArgs()
+    args = IO.getArgs()
     run f = testing.withDir (dir -> f (dir ++ "/state"))
     abs = absolute
     match args with
@@ -2859,7 +2881,7 @@ suswa.local.e2e.realModel launcher envFile server state =
     jobs kind = Service.jobs s kind
     Service.until s limit "summary jobs" do
       not (isEmpty (jobs "done")) && isEmpty (jobs "pending")
-    why = failures s
+    why = Service.failures s
     check
       (isEmpty why)
       (toText (size why)
@@ -2919,10 +2941,10 @@ suswa.local.e2e.scripted rand view =
 {{
 The next of the scripts set on a model, or the summary of a job.
 }}
-suswa.local.e2e.scripts : Streaming -> Req -> Json ->{IO, Exception} [Step]
+suswa.local.e2e.scripts : Streaming -> Req -> Json ->{IO, Exception} [e2e.Step]
 suswa.local.e2e.scripts m _ body =
   if List.isEmpty (toolNames body) then
-    [Reasoning "Short.", Said "A summary: “ä”\n- one 🙂"]
+    [Reasoning "Short.", e2e.Step.Said "A summary: “ä”\n- one 🙂"]
   else
     queue = Streaming.scripts m
     match Ref.read queue with
@@ -3191,22 +3213,22 @@ Runs a script's steps, giving each part of its texts to `emit` with its kind
 (`reasoning`, `text` or `note`). `Break` raises, which drops the connection.
 }}
 suswa.local.e2e.steps :
-  [Step] -> (Text -> Text ->{IO, Exception} ()) ->{IO, Exception} ()
+  [e2e.Step] -> (Text -> Text ->{IO, Exception} ()) ->{IO, Exception} ()
 suswa.local.e2e.steps script emit =
   use List foreach
   use e2e words
   foreach
     (cases
-      Reasoning t -> foreach (emit "reasoning") (words t)
-      Said t      -> foreach (emit "text") (words t)
-      Noting t    -> emit "note" t
-      Hold wait   -> wait()
-      Break       -> raiseGeneric "break" ()) script
+      Reasoning t     -> foreach (emit "reasoning") (words t)
+      e2e.Step.Said t -> foreach (emit "text") (words t)
+      Noting t        -> emit "note" t
+      Hold wait       -> wait()
+      Break           -> raiseGeneric "break" ()) script
 
 {{
 Streams a script in the form that the request's path asks for.
 }}
-suswa.local.e2e.stream : Text -> Socket -> [Step] ->{IO, Exception} ()
+suswa.local.e2e.stream : Text -> Socket -> [e2e.Step] ->{IO, Exception} ()
 suswa.local.e2e.stream path conn script =
   use Socket send
   use Text toUtf8
@@ -3223,7 +3245,9 @@ A streaming model server. `script` picks the answer to a request with tools;
 one without tools is a summary job. Returns its URL.
 }}
 suswa.local.e2e.streaming :
-  Streaming -> (Req -> Json ->{IO, Exception} [Step]) ->{IO, Exception} Text
+  Streaming
+  -> (Req -> Json ->{IO, Exception} [e2e.Step])
+  ->{IO, Exception} Text
 suswa.local.e2e.streaming m script =
   use Boolean not
   use List :+
@@ -3233,7 +3257,7 @@ suswa.local.e2e.streaming m script =
     (Streaming.reads m)
     (req _ conn -> let
       held = Hold do awaitFlag "the read to go on" (gate m)
-      stream (path req) conn [held, Said "I"])
+      stream (path req) conn [held, e2e.Step.Said "I"])
     (req body conn ->
       let
         r = requests m
@@ -3278,6 +3302,7 @@ suswa.local.e2e.streamWith launcher state api =
   use Text ++ contains join repeat
   use Tuple at1
   use concurrent sleep
+  use e2e.Step Said
   check = testing.check
   str = json.str
   at = json.at
@@ -3416,7 +3441,7 @@ suswa.local.e2e.streamWith launcher state api =
       not (isEmpty (jobs "done")) && isEmpty (jobs "pending")
     check
       (isEmpty (jobs "failed"))
-      (api ++ ": summary jobs failed: " ++ join "; " (failures s))
+      (api ++ ": summary jobs failed: " ++ join "; " (Service.failures s))
     write scripts [[Said "Fine."]]
     text q =
       users = filter (m -> str (at ["role"] m) === "user") (e2e.messages q)
@@ -3516,6 +3541,7 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
   use Ref read write
   use Service kill start until
   use Text join
+  use e2e.Step Said
   use testing capture
   check = testing.check
   str = json.str
@@ -3917,7 +3943,7 @@ suswa.local.e2e.web : Text -> Text -> Text ->{IO, Exception} ()
 suswa.local.e2e.web launcher webDir state =
   use Bytes fromList
   use Json fromText
-  use List foreach isEmpty last map sort
+  use List foreach head isEmpty last map sort
   use Nat <
   use Optional getOrElse
   use Ref write
@@ -3984,6 +4010,7 @@ suswa.local.e2e.web launcher webDir state =
       , ("/app.js", "app.js")
       , ("/app.css", "app.css")
       , ("/render.js", "render.js")
+      , ("/panel.js", "panel.js")
       , ("/favicon.svg", "favicon.svg")
       ]
     foreach
@@ -4105,8 +4132,7 @@ suswa.local.e2e.web launcher webDir state =
         && Text.contains "personal assistant" (str (at ["system"] p)))
       ("prompt: " Text.++ Text.take 300 keptText)
     opening =
-      items
-        (at ["blocks"] (getOrElse Null (List.head (items (at ["messages"] p)))))
+      items (at ["blocks"] (getOrElse Null (head (items (at ["messages"] p)))))
     check
       (toolNames p === ["zoom", "note"]
         && List.contains
@@ -4120,6 +4146,27 @@ suswa.local.e2e.web launcher webDir state =
     check
       (code (prompts Text.++ "t1") [box, bob] === 403)
       "a prompt for another login"
+    wasm = get "/panel.wasm" []
+    check
+      (header "content-type" (Resp.headers wasm) === Some "application/wasm"
+        && Resp.body wasm
+          === readFile (FilePath (webDir Text.++ "/panel.wasm")))
+      "/panel.wasm is not panel.wasm"
+    shown = get (prompts Text.++ lastTurn Text.++ "/given") []
+    match given.decode (Resp.body shown) with
+      Some g ->
+        check
+          (Given.model g === "scripted"
+            && head (Given.asked g) === Some "[user]\nfrom: User\nhello"
+            && map given.Tool.name (Given.tools g) === ["zoom", "note"]
+            && Text.contains "personal assistant" (Given.system g))
+          "the sorted prompt is another one"
+      None -> check false "the sorted prompt has another type"
+    check
+      (code (prompts Text.++ "t1/given") [] === 404) "a sorted prompt for t1"
+    check
+      (code (prompts Text.++ lastTurn Text.++ "/given") [box, bob] === 403)
+      "a sorted prompt for another login"
     check
       (sent turns() === ["hello"]
         && isEmpty waiting())
@@ -4472,6 +4519,18 @@ suswa.local.Inbox.close i chat tid reasoning reply head =
         internal.save i chat st2
 
 {{
+A finished turn, or `None` if there is none with this ID.
+}}
+suswa.local.Inbox.closed :
+  Inbox -> ChatId -> Text ->{IO, Exception} Optional ClosedTurn
+suswa.local.Inbox.closed i chat turn =
+  use Text ++
+  path = chatDir i chat ++ "/turns/" ++ turn ++ ".json"
+  if isSome (promptPath i chat turn) && FilePath.exists (FilePath path) then
+    Some (decodeFile codec.closed path)
+  else None
+
+{{
 Give up on a turn ({ChatState.giveUp}).
 }}
 suswa.local.Inbox.giveUp :
@@ -4553,10 +4612,12 @@ suswa.local.Inbox.jobStatus i key =
   at kind = jobPath i kind key
   has kind = FilePath.exists (FilePath (at kind))
   text kind = decodeFile (do object.at! "text" Decoder.text) (at kind)
-  if has "done" then Done (text "done")
+  if has "done" then JobStatus.Done (text "done")
   else
     if has "pending" then JobStatus.Pending
-    else if has "failed" then JobStatus.Failed (text "failed") else Unknown
+    else
+      if has "failed" then JobStatus.Failed (text "failed")
+      else JobStatus.Unknown
 
 {{
 The record of the actions in a turn, as files `actions/<turn ID>/<number>.json`
@@ -4583,7 +4644,7 @@ suswa.local.Inbox.journal i chat tid =
       List.sort (List.filter open (directoryContents.texts (FilePath root)))
     else []
   read d =
-    one n = decodeFile action (root ++ "/" ++ d ++ "/" ++ n ++ ".json")
+    one n = decodeFile codec.action (root ++ "/" ++ d ++ "/" ++ n ++ ".json")
     List.map one (jsonNames (root ++ "/" ++ d))
   begin :
     Text -> Json ->{g, IO, Exception} Either Text Text ->{g, IO, Exception} ()
@@ -4682,9 +4743,9 @@ suswa.local.Inbox.postJobs i jobs =
     queue _ =
       replaceFile r@libc (jobPath i "pending" k) (Json.toText (jobSpecJson j))
     match jobStatus i k with
-      Done _             -> ()
+      JobStatus.Done _   -> ()
       JobStatus.Pending  -> ()
-      Unknown            -> queue()
+      JobStatus.Unknown  -> queue()
       JobStatus.Failed _ ->
         queue()
         removeFile (FilePath (jobPath i "failed" k))
@@ -4734,7 +4795,7 @@ suswa.local.Inbox.runJob i answer =
     n +: _ ->
       k = JobKey n
       pending = jobPath i "pending" k
-      result = catchAll do answer (decodeFile codec.jobSpec pending)
+      result = IO.catchAll do answer (decodeFile codec.jobSpec pending)
       (kind, text) =
         match result with
           Right t -> ("done", t)
@@ -4874,7 +4935,7 @@ suswa.local.internal.replaceFile : Libc -> Text -> Text ->{IO, Exception} ()
 suswa.local.internal.replaceFile libc path text =
   replaceBytes libc path (Text.toUtf8 text)
 
-suswa.local.Live.add : Delta -> Live -> Live
+suswa.local.Live.add : model.Delta -> Live -> Live
 suswa.local.Live.add d l = match d with
   TextDelta t      -> Live.text.modify (old -> old Text.++ t) l
   ReasoningDelta t -> Live.reasoning.modify (old -> old Text.++ t) l
@@ -5000,7 +5061,7 @@ suswa.local.ModelApi.sampling t =
 What tells one model server from another.
 }}
 suswa.local.ModelServer.key : ModelServer -> ([Text], Text)
-suswa.local.ModelServer.key m = (command m, stamp m)
+suswa.local.ModelServer.key m = (command m, ModelServer.stamp m)
 
 {{
 Whether a server still takes connections. One that is busy does. One that
@@ -5009,7 +5070,7 @@ crashed doesn't, while its script may still be stopping the processes it left.
 suswa.local.ModelServer.listens : Nat ->{IO, Exception} Boolean
 suswa.local.ModelServer.listens port =
   open _ = Socket.client (HostName "127.0.0.1") (Port (Nat.toText port))
-  match catchAll do Socket.close open() with
+  match IO.catchAll do Socket.close open() with
     Right _ -> true
     Left _  -> false
 
@@ -5030,7 +5091,7 @@ suswa.local.ModelServer.rest slot mine =
   use Nat * - >=
   use Text ++
   why l =
-    if active l !== 0 then None
+    if Loaded.active l !== 0 then None
     else
       match mine with
         Some m| ModelServer.key m === Loaded.key l  ->
@@ -5041,7 +5102,7 @@ suswa.local.ModelServer.rest slot mine =
   match MVar.tryTake slot with
     None     -> ()
     Some now ->
-      r = catchAll do match now with
+      r = IO.catchAll do match now with
         Some l ->
           match why l with
             Some w ->
@@ -5180,7 +5241,7 @@ suswa.local.ModelServer.using slot log m f =
                 Some l ->
                   Loaded.key l === ModelServer.key m && listens (Loaded.port l)
                 None -> false
-            loaded = catchAll do match now with
+            loaded = IO.catchAll do match now with
               Some l | same -> l
               _      ->
                 Optional.foreach ModelServer.stop now
@@ -5212,7 +5273,7 @@ suswa.local.program : [tools.Tool {IO, Exception}] -> local.Settings -> Program
 suswa.local.program more s =
   carried = portable s
   settings : '{IO, Exception} local.Settings
-  settings = do match Settings.complete environment() carried with
+  settings = do match Settings.complete Settings.environment() carried with
     Right full -> full
     Left e     -> raiseGeneric e ()
   programWith settings (t -> callModel (api t) (Settings.model t)) more
@@ -5226,7 +5287,7 @@ suswa.local.programWith :
   '{IO, Exception} local.Settings
   -> (local.Settings
    -> Nat
-   -> (Delta ->{IO, Exception} ())
+   -> (model.Delta ->{IO, Exception} ())
    -> model.Request
    ->{IO, Exception} Response)
   -> [tools.Tool {IO, Exception}]
@@ -5256,7 +5317,7 @@ suswa.local.programWith settings answer more =
       ->{IO, Exception} ()
     work retired ready =
       usingShared sh@lock sh@live more s ask (Service.work rest retired ready)
-    Running {answer: api.respond site, work: work}
+    Running.Running {answer: api.respond site, work: work}
   Program start
 
 {{
@@ -5284,7 +5345,7 @@ their number.
 }}
 suswa.local.Service.advance : local.Service -> ChatId ->{IO, Exception} Nat
 suswa.local.Service.advance sv chat = 
-  GitStore.run (store sv) do
+  GitStore.run (Service.store sv) do
     Inbox.runRelay (Service.inbox sv) do
       turn.advance (turnConfig (Service.settings sv)) chat
 
@@ -5322,8 +5383,8 @@ suswa.local.Service.attempt sv chat tid =
       Service.model sv left (d -> update (Live.add d)) req
   change (insert (chat, tid) empty)
   result = 
-    catchAll do
-      GitStore.run (store sv) do
+    IO.catchAll do
+      GitStore.run (Service.store sv) do
         runRelayWith (inbox sv) thoughts do
           local.runModel call do
             Obsidian.run (obsidian s) 600000 do
@@ -5372,7 +5433,7 @@ suswa.local.Service.keepPrompt sv chat tid req =
     _                 -> None
   save =
     do
-      shown = if images s then attach named images.newest req else req
+      shown = if Settings.images s then attach named images.newest req else req
       names =
         List.filterMap
           attached (List.flatMap Message.content (Request.messages shown))
@@ -5382,7 +5443,7 @@ suswa.local.Service.keepPrompt sv chat tid req =
         tid
         (codec.promptJson
           nowMillis() (Config.model (Settings.model s)) names req)
-  match catchAll save with
+  match IO.catchAll save with
     Right _ -> ()
     Left e ->
       logLine
@@ -5410,7 +5471,7 @@ suswa.local.Service.readMemory sv chat =
       ++ (if runs then [toolSpec] else [])
       ++ map (cases Tool t -> t@spec) (Service.tools sv)
   known = 
-    GitStore.run (store sv) do
+    GitStore.run (Service.store sv) do
       memoryRequest (loopConfigWith sources runs) (turnConfig s) chat others
   match known with
     None     -> ()
@@ -5449,7 +5510,7 @@ suswa.local.Service.runChatUntil retired sv chat =
       if n > most then
         giveUp i chat tid "The service stopped each time it worked on this."
       else
-        match catchAll do Service.attempt sv chat tid with
+        match IO.catchAll do Service.attempt sv chat tid with
           Right outcome -> logLine (turnLog chat tid outcome)
           Left e ->
             why = internal.oneLine 1000 (Failure.message e)
@@ -5502,7 +5563,7 @@ suswa.local.Service.summarize sv job =
 suswa.local.Service.using :
   local.Settings
   -> (Nat
-   -> (Delta ->{IO, Exception} ())
+   -> (model.Delta ->{IO, Exception} ())
    -> model.Request
    ->{IO, Exception} Response)
   -> (local.Service ->{g, IO, Exception} a)
@@ -5519,7 +5580,7 @@ suswa.local.Service.usingShared :
   -> [tools.Tool {IO, Exception}]
   -> local.Settings
   -> (Nat
-   -> (Delta ->{IO, Exception} ())
+   -> (model.Delta ->{IO, Exception} ())
    -> model.Request
    ->{IO, Exception} Response)
   -> (local.Service ->{g, IO, Exception} a)
@@ -5554,7 +5615,7 @@ suswa.local.Service.usingWith :
   [tools.Tool {IO, Exception}]
   -> local.Settings
   -> (Nat
-   -> (Delta ->{IO, Exception} ())
+   -> (model.Delta ->{IO, Exception} ())
    -> model.Request
    ->{IO, Exception} Response)
   -> (local.Service ->{g, IO, Exception} a)
@@ -5573,7 +5634,7 @@ suswa.local.Service.withImages s i req =
   load name = match image i name with
     None               -> None
     Some (kind, bytes) -> Some (ImageBlock kind (fromUtf8 (toBase64 bytes)))
-  if images s then attach load images.newest req else req
+  if Settings.images s then attach load images.newest req else req
 
 {{
 Do the work of the service until `retired` is true and the last turn and
@@ -5601,7 +5662,7 @@ suswa.local.Service.work :
 suswa.local.Service.work rest retired ready sv =
   use Dispatcher dispatch
   use Failure message
-  use IO ref
+  use IO catchAll ref
   use Inbox chats
   use Nat + >
   use Ref read write
@@ -5723,9 +5784,10 @@ suswa.local.Settings.environment = do
   k -> Map.get k vars
 
 suswa.local.Settings.fromEnv : '{IO, Exception} local.Settings
-suswa.local.Settings.fromEnv = do match local.Settings.parse environment() with
-  Right s -> s
-  Left e  -> raiseGeneric ("suswa-local: " Text.++ e) ()
+suswa.local.Settings.fromEnv =
+  do match local.Settings.parse Settings.environment() with
+    Right s -> s
+    Left e  -> raiseGeneric ("suswa-local: " Text.++ e) ()
 
 {{
 Read the settings from a lookup function. `SUSWA_MODEL`, `SUSWA_MODEL_KEY` and
@@ -5911,7 +5973,8 @@ suswa.local.swap.add id running vs =
 {{
 The code of these definitions and of all they use, without builtins.
 }}
-suswa.local.swap.closure : [Link.Term] ->{IO, Exception} [(Link.Term, Code)]
+suswa.local.swap.closure :
+  [Link.Term] ->{IO, Exception} [(Link.Term, reflection.Code)]
 suswa.local.swap.closure roots =
   use List :+
   use Term toText
@@ -5954,7 +6017,7 @@ Load a version from a file, code included. Raises if it isn't one, or if it
 doesn't agree with this process on
 {{ docLink (docEmbedTermLink do swap.contract) }}.
 }}
-suswa.local.swap.decode : Bytes ->{IO, Exception} (Program, Map Text Text)
+suswa.local.swap.decode : Bytes ->{IO, Exception} (Program, Map Text Bytes)
 suswa.local.swap.decode bytes =
   use Link Term
   use List map
@@ -5970,7 +6033,7 @@ suswa.local.swap.decode bytes =
   if Bytes.take n bytes === header then ()
   else no "this is not a version of suswa that this service can read"
   body = zlib.decompress (Bytes.drop n bytes)
-  parts : (([Link.Type], [Term]), [(Text, Text)], [(Term, Bytes)], Bytes)
+  parts : (([Link.Type], [Term]), [(Text, Bytes)], [(Term, Bytes)], Bytes)
   parts = loaded (load (Value.deserialize body))
   (contract, page, codes, value) = parts
   if contract === swap.contract then ()
@@ -6001,13 +6064,13 @@ suswa.local.swap.drop id vs =
 A version as a file: the page, the program and the code of everything it uses,
 except the builtins of the runtime.
 }}
-suswa.local.swap.encode : Program -> Map Text Text ->{IO, Exception} Bytes
+suswa.local.swap.encode : Program -> Map Text Bytes ->{IO, Exception} Bytes
 suswa.local.swap.encode p page = encodeWith swap.contract p page
 
 suswa.local.swap.encodeWith :
   ([Link.Type], [Link.Term])
   -> Program
-  -> Map Text Text
+  -> Map Text Bytes
   ->{IO, Exception} Bytes
 suswa.local.swap.encodeWith contract p page =
   use Bytes ++
@@ -6059,7 +6122,7 @@ suswa.local.swap.header = Text.toUtf8 "suswa version 1\n"
 {{
 A version's ID, 12 hexadecimal digits: a hash of its code and its page.
 }}
-suswa.local.swap.idOf : Program -> Map Text Text -> Text
+suswa.local.swap.idOf : Program -> Map Text Bytes -> Text
 suswa.local.swap.idOf p page =
   both = Value.serialize 5 (Value.value (p, Map.toList page))
   Text.take 12 (Bytes.toHex (hashBytes Sha2_256 both))
@@ -6118,10 +6181,10 @@ that goes on. `page` has the page's files, `dir` is the state directory.
 * Nothing is unloaded: a page may stay open for days, and a version is small.
 }}
 suswa.local.swap.serve :
-  Nat -> Text -> Map Text Text -> Program ->{IO, Exception, Threads} ()
+  Nat -> Text -> Map Text Bytes -> Program ->{IO, Exception, Threads} ()
 suswa.local.swap.serve port dir page first =
   use Failure message
-  use IO ref
+  use IO catchAll ref
   use Nonempty head
   use Ref write
   use Text ++
@@ -6135,7 +6198,7 @@ suswa.local.swap.serve port dir page first =
   nobody : ChatId -> TurnId ->{IO} ()
   nobody _ _ = ()
   wake = ref nobody
-  open : Text -> Program -> Map Text Text ->{IO, Exception} Running
+  open : Text -> Program -> Map Text Bytes ->{IO, Exception} Running
   open id p files =
     (Program start) = p
     tell : ChatId -> TurnId ->{IO} ()
@@ -6157,7 +6220,7 @@ suswa.local.swap.serve port dir page first =
   ended = Promise.new()
   work _ =
     (now, running) = head (Ref.read versions)
-    (Running r) = running
+    (Running.Running r) = running
     use Ref read
     retired = do read stopped || at1 (head (read versions)) !== now
     ready f =
@@ -6183,6 +6246,7 @@ suswa.local.swap.serve port dir page first =
       ()
   concurrent.fork_ do write_ ended (catchAll work)
   answer req =
+    use Running Running
     now = Ref.read versions
     (_, Running current) = head now
     (id2, Running r, req2) = route now req
@@ -6228,7 +6292,7 @@ suswa.local.swap.serve port dir page first =
         unison_http_16_1_0.server.Config.default
           |> hostName.set (Some (HostName "127.0.0.1"))
           |> unison_http_16_1_0.server.Config.port.set (Port.number port)
-      runServer lc (toFunction routes)
+      server.runServer lc (toFunction routes)
   _ = race (do Either.toException (Threads.read ended)) web
   ()
 
@@ -6238,19 +6302,20 @@ A version goes to a file and back, and something else is refused.
 suswa.local.swap.tests.io.file : '{IO} [Result]
 suswa.local.swap.tests.io.file = do
   test.verify do
+    use Text toUtf8
     use swap decode idOf
     use test ensureEqual
-    page = Map.fromList [("index.html", "<p>é</p>")]
+    page = Map.fromList [("index.html", toUtf8 "<p>é</p>")]
     p = local.program [] (tests.settings "/d" 8790)
     bytes = swap.encode p page
     (q, page2) = decode bytes
     ensureEqual page2 page
     ensureEqual (idOf q page2) (idOf p page)
     ensure (idOf p Map.empty !== idOf p page)
-    refused b = match catchAll do decode b with
+    refused b = match IO.catchAll do decode b with
       Left _  -> true
       Right _ -> false
-    labeled "other bytes" do ensure (refused (Text.toUtf8 "hello"))
+    labeled "other bytes" do ensure (refused (toUtf8 "hello"))
     labeled "cut short" do ensure (refused (Bytes.take 1000 bytes))
     labeled "another contract" do ensure (refused (encodeWith ([], []) p page))
 
@@ -6276,7 +6341,7 @@ test> suswa.local.swap.tests.versions =
   test.verify do
     use swap add drop
     use test ensureEqual
-    run = Running {answer: _ -> bug "not called", work: _ _ -> ()}
+    run = Running.Running {answer: _ -> bug "not called", work: _ _ -> ()}
     one = List.Nonempty.singleton ("aa", run)
     two = add "bb" run one
     ids vs = List.map Tuple.at1 (List.Nonempty.toList vs)
@@ -6300,6 +6365,7 @@ suswa.local.swap.watch :
   Text -> (Bytes ->{IO, Exception} Text) ->{IO, Exception, Threads} ()
 suswa.local.swap.watch dir take =
   use Failure message
+  use IO catchAll
   use Text ++
   next = FilePath (dir ++ "/swap/next")
   look = do
@@ -6388,7 +6454,8 @@ suswa.local.tests.actingMain =
       pause()
       "added " ++ line
     spec =
-      ToolSpec "append" "Add a line to the log." (schema "text" "The line")
+      ToolSpec
+        "append" "Add a line to the log." (internal.schema "text" "The line")
     tool =
       tools.Tool.Tool {effect: Acts, most: Some 1000, run: append, spec: spec}
     main = mainWith [tool]
@@ -6402,13 +6469,13 @@ suswa.local.tests.brokenProgram s =
   start : Shared ->{IO, Exception} Running
   start shared =
     (Program real) = local.program [] s
-    (Running r) = real shared
+    (Running.Running r) = real shared
     work :
       '{IO} Boolean
       -> ((ChatId -> TurnId ->{IO} ()) ->{IO} ())
       ->{IO, Exception} ()
     work _ _ = raiseGeneric "broken on purpose" ()
-    Running {answer: r@answer, work: work}
+    Running.Running {answer: r@answer, work: work}
   Program start
 
 suswa.local.tests.chat : ChatId
@@ -6622,6 +6689,7 @@ suswa.local.tests.io.crashInClose =
             use Inbox open runRelay
             use Text ++
             use test ensureEqual
+            use turn begin
             cfg = testing.config
             c = tests.chat
             i = open dir
@@ -6692,7 +6760,7 @@ suswa.local.tests.io.failingModel =
             answer _ _ req =
               use Nat + <=
               use Text contains
-              use tests shown
+              use local.tests shown
               n = ref.atomically calls (k -> (k + 1, k + 1))
               if n <= 3 then raiseGeneric "engine down" ()
               else
@@ -6735,6 +6803,7 @@ suswa.local.tests.io.http =
             use Text ++ contains
             use Tuple at1
             use local.Settings stateDir
+            use local.tests waitFor
             use test ensureEqual
             use tests replies
             port = freePort()
@@ -6742,7 +6811,7 @@ suswa.local.tests.io.http =
             json = [("Content-Type", "application/json")]
             answer _ _ req =
               replying
-                (if contains "hello" (tests.shown req) then "saw hello"
+                (if contains "hello" (local.tests.shown req) then "saw hello"
                 else "left over")
             Service.using
               s
@@ -6797,7 +6866,7 @@ suswa.local.tests.io.jobs =
           let
             use Inbox postJobs
             use JobSpec prompt
-            use JobStatus Pending
+            use JobStatus Done Pending
             use Text ++
             use test ensureEqual
             i = Inbox.open dir
@@ -6806,7 +6875,7 @@ suswa.local.tests.io.jobs =
                 (tree.compactorId "m" "p") "m" (SummaryRequest "sys" p)
             (a, b) = (spec "a", spec "b")
             status s = jobStatus i (JobSpec.key s)
-            ensureEqual (status a) Unknown
+            ensureEqual (status a) JobStatus.Unknown
             postJobs i [a, b, a]
             ensureEqual (status a) Pending
             answer s =
@@ -6903,7 +6972,7 @@ suswa.local.tests.io.protocol = do
         use Inbox open submit
         use Text contains
         use test ensureEqual
-        use turn reply
+        use turn begin reply
         cfg = testing.config
         c = tests.chat
         i = open dir
@@ -6985,7 +7054,7 @@ suswa.local.tests.io.summaries =
             use test ensureEqual
             answer _ _ req =
               Response
-                [TextBlock (" sum of " ++ tests.shown req)]
+                [TextBlock (" sum of " ++ local.tests.shown req)]
                 EndTurn
                 (Usage 1 1 0 0)
                 "test-model"
@@ -7005,7 +7074,7 @@ suswa.local.tests.io.summaries =
                     (true, true)
                   ensureEqual
                     (List.map (j -> jobStatus i (JobSpec.key j)) jobs)
-                    [ Done "sum of text"
+                    [ JobStatus.Done "sum of text"
                     , JobStatus.Failed
                         "the job is for model other, this service runs test-model"
                     ]))
@@ -7410,7 +7479,7 @@ suswa.local.tests.swapMain =
     use local program
     use swap encode
     stamp input = "stamped " ++ textArg "text" input
-    spec = ToolSpec "stamp" "Stamp a text." (schema "text" "The text")
+    spec = ToolSpec "stamp" "Stamp a text." (internal.schema "text" "The text")
     tool =
       tools.Tool.Tool {effect: Reads, most: Some 1000, run: stamp, spec: spec}
     s = local.Settings.fromEnv()

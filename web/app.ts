@@ -17,20 +17,6 @@ interface Turn { turnId: string; closedAt: number; messages: Message[]; reasonin
 interface OpenTurn { size: number; elapsed: number; attempts: number; reasoning: string; text: string }
 interface Chat { turns: Turn[]; waiting: Message[]; turn: OpenTurn | null; problem: string | null }
 
-// What the model was given for a turn: its last request, which repeats the ones before.
-type Block =
-  | { type: "text"; text: string }
-  | { type: "call"; tool: string; input: string }
-  | { type: "result"; text: string; error: boolean }
-  | { type: "image"; kind: string }
-  | { type: "opaque"; json: unknown };
-interface Prompt {
-  at: number; model: string; system: string;
-  tools: { name: string; description: string; schema: unknown }[];
-  messages: { role: "user" | "assistant"; blocks: Block[] }[];
-  images: string[];
-}
-
 interface Outgoing { key: string; text: string; sent?: boolean; error?: string }
 // An image of the message being written, with no name until the service has it.
 interface Shot { name: string }
@@ -46,7 +32,6 @@ const isUnknown = (_v: unknown): _v is unknown => true;
 const isString = (v: unknown): v is string => typeof v === "string";
 const isNumber = (v: unknown): v is number => typeof v === "number";
 const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
-const literal = <T extends string>(expected: T): Check<T> => (v): v is T => v === expected;
 const nullOr = <T>(check: Check<T>): Check<T | null> => (v): v is T | null => v === null || check(v);
 const arrayOf = <T>(check: Check<T>): Check<T[]> => (v): v is T[] => Array.isArray(v) && v.every((x) => check(x));
 // An object with at least these fields. The compiler holds the checks to the fields of `T`.
@@ -63,19 +48,6 @@ const isTurn = shape<Turn>({ turnId: isString, closedAt: isNumber, messages: arr
 const isOpenTurn = shape<OpenTurn>({ size: isNumber, elapsed: isNumber, attempts: isNumber, reasoning: isString, text: isString });
 const isChat = shape<Chat>({ turns: arrayOf(isTurn), waiting: arrayOf(isMessage), turn: nullOr(isOpenTurn), problem: nullOr(isString) });
 
-const isTextBlock = shape<Extract<Block, { type: "text" }>>({ type: literal("text"), text: isString });
-const isCall = shape<Extract<Block, { type: "call" }>>({ type: literal("call"), tool: isString, input: isString });
-const isResult = shape<Extract<Block, { type: "result" }>>({ type: literal("result"), text: isString, error: isBoolean });
-const isImage = shape<Extract<Block, { type: "image" }>>({ type: literal("image"), kind: isString });
-const isOpaque = shape<Extract<Block, { type: "opaque" }>>({ type: literal("opaque"), json: isUnknown });
-const isBlock = (v: unknown): v is Block => isTextBlock(v) || isCall(v) || isResult(v) || isImage(v) || isOpaque(v);
-const isRole = (v: unknown): v is "user" | "assistant" => v === "user" || v === "assistant";
-const isPrompt = shape<Prompt>({
-  at: isNumber, model: isString, system: isString,
-  tools: arrayOf(shape<Prompt["tools"][number]>({ name: isString, description: isString, schema: isUnknown })),
-  messages: arrayOf(shape<Prompt["messages"][number]>({ role: isRole, blocks: arrayOf(isBlock) })),
-  images: arrayOf(isString),
-});
 const isAddedImage = shape<{ image: string }>({ image: isString });
 const isOutgoing = (v: unknown): v is Outgoing =>
   isRecord(v) && isString(v.key) && isString(v.text) && (v.sent === undefined || isBoolean(v.sent)) && (v.error === undefined || isString(v.error));
@@ -272,78 +244,42 @@ function reasoningNode(text: string, open: boolean): HTMLDetailsElement {
 
 // ---- What the model was given ----
 
-// The first message is the memory, one block for each entry, and an entry's first
-// line says what it is. Only that line counts: the text below it can say anything.
-function sortPrompt(p: Prompt, asked: readonly Message[]): [name: string, items: string[]][] {
-  const memory: string[] = [], lines: string[] = [], past: string[] = [], now: string[] = [];
-  const first = (p.messages[0]?.blocks ?? []).flatMap((b) => b.type === "text" ? [b.text] : []);
-  // This turn's messages, found from the end, since the same words may have been sent before.
-  const mineNow = new Set<number>();
-  for (const m of [...asked].reverse())
-    for (let i = first.length - 1; i >= 0; i--)
-      if (!mineNow.has(i) && first[i]!.startsWith("[user]\n") && first[i]!.endsWith("\n" + m.text + "\n")) { mineNow.add(i); break; }
-  first.forEach((text, i) => {
-    if (mineNow.has(i)) now.push(text);
-    // How to read the memory, then what stands for older messages, and the notes.
-    else if (i === 0 || /^\[((summary|node|leaf|report|tombstone) |assistant\]\nnote: )/.test(text)) memory.push(text);
-    // Its lines, `<id>|<text>`, as one list.
-    else if (/^[0-9a-f]{12}\|/.test(text)) lines.push(text);
-    else if (/^\[(user|assistant|system|tool)\]\n/.test(text)) past.push(text);
-    else now.push(text); // the end of the memory, and what a retry is told
-  });
-  const steps = p.messages.slice(1).flatMap((m) => m.blocks.map((b): string => {
-    switch (b.type) {
-      case "text": return b.text;
-      case "call": return b.tool + " " + b.input;
-      case "result": return (b.error ? "Error: " : "Result: ") + b.text;
-      case "image": return "(picture)";
-      case "opaque": {
-        const j = isRecord(b.json) ? b.json : {};
-        const said = j.thinking ?? j.text;
-        return typeof said === "string" ? "Reasoning: " + said : JSON.stringify(b.json);
-      }
-    }
-  }));
-  return [
-    ["System prompt", [p.system]],
-    ["Tools", p.tools.map((t) => t.name + "\n" + t.description + "\n" + JSON.stringify(t.schema))],
-    ["Memory", lines.length ? [...memory, lines.join("")] : memory],
-    ["Previous messages", past],
-    ["This message", now],
-    ["Tool calls and results", steps],
-  ];
+// The panel is written in Unison, as is the service, and compiled to WebAssembly
+// (`suswa.web`). It asks the service for the prompt itself. It is loaded when it
+// is first opened. The checks here are for the edge between the two languages.
+type Panel = (at: { element: HTMLElement; images: string; address: string }) => unknown;
+const isFunction = (v: unknown): v is (...args: unknown[]) => unknown => typeof v === "function";
+let panel: Promise<Panel> | null = null;
+async function loadPanel(): Promise<Panel> {
+  const script: unknown = await import(BASE + "panel.js");
+  const load = isModule(script) ? script.loadUnisonModule : null;
+  const loaded: unknown = isFunction(load) ? await load(fetch(BASE + "panel.wasm")) : null;
+  const given = isRecord(loaded) && isRecord(loaded.exports) ? loaded.exports.given : null;
+  if (!isFunction(given)) throw new Error("the panel can't be loaded");
+  return given;
 }
+const isModule = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 const contextBox = $("context", HTMLDialogElement), contextBody = $("context-body");
+let endPanel: (() => void) | null = null;
 let asking = 0; // the newest request, so that a late answer to another one isn't shown
 async function showContext(t: Turn): Promise<void> {
   const mine = ++asking;
   contextBody.replaceChildren(el("p", "quiet", "Loading"));
   contextBox.showModal();
-  let nodes: HTMLElement[];
   try {
-    const p = await call(CHAT + "/prompts/" + encodeURIComponent(t.turnId), isPrompt);
-    nodes = [el("p", "quiet", p.model + ", " + dayText(p.at) + " " + timeText(p.at))];
-    for (const [name, items] of sortPrompt(p, t.messages)) {
-      if (!items.length) continue;
-      const d = el("details"), s = el("summary", "", name);
-      s.append(el("span", "quiet", items.reduce((n, x) => n + x.length, 0).toLocaleString() + " characters"));
-      d.append(s, ...items.map((x) => el("div", "part", x.trimEnd())));
-      nodes.push(d);
-    }
-    if (p.images.length) {
-      const d = el("details"), s = el("summary", "", "Pictures"), row = el("div", "part pics");
-      s.append(el("span", "quiet", String(p.images.length)));
-      row.append(...p.images.map((n) => picture(n, "Picture the model was given")));
-      d.append(s, row);
-      nodes.push(d);
-    }
-  } catch (e) {
-    const old = e instanceof ServiceError && e.status === 404;
-    nodes = [el("p", "quiet", old ? "This wasn't recorded for this answer." : "The service can't be reached. Close this and try again.")];
+    const show = await (panel ??= loadPanel());
+    if (mine !== asking) return;
+    const element = el("div");
+    contextBody.replaceChildren(element);
+    const end = show({ element, images: BASE + "images/", address: CHAT + "/prompts/" + encodeURIComponent(t.turnId) + "/given" });
+    endPanel = isFunction(end) ? () => { end(); } : null;
+  } catch {
+    panel = null; // the next time tries again
+    if (mine === asking) contextBody.replaceChildren(el("p", "quiet", "This can't be shown. Close it and try again."));
   }
-  if (mine === asking) contextBody.replaceChildren(...nodes);
 }
+contextBox.addEventListener("close", () => { asking++; endPanel?.(); endPanel = null; });
 $("context-close").addEventListener("click", () => contextBox.close());
 contextBox.addEventListener("click", (e) => { if (e.target === contextBox) contextBox.close(); }); // beside the box
 

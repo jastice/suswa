@@ -22,7 +22,11 @@ it runs, and returns the function that records its result.
 }}
 type suswa.tools.Journal g
   = Journal
-      {earlier: [Action], start: Text -> Json ->{g} Either Text Text ->{g} ()}
+      { earlier: [tools.Action],
+        start: Text
+      -> Json
+      ->{g} Either Text Text
+      ->{g} ()}
 
 {{
 A tool the model may call.
@@ -36,7 +40,7 @@ A tool the model may call.
 }}
 type suswa.tools.Tool g
   = Tool
-      { effect: Effect,
+      { effect: tools.Effect,
         most: Optional Nat,
         run: Json
       ->{g, Exception} Text,
@@ -51,14 +55,14 @@ The tools a turn has besides those for its own memory.
 }}
 ability suswa.tools.Tools where
   call : Text -> Json ->{Tools} Either Text Text
-  earlier : {Tools} [Action]
+  earlier : {Tools} [tools.Action]
   offered : {Tools} [ToolSpec]
 
 {{
 What the model is told about the calls of earlier tries. `None` if there are
 none.
 }}
-suswa.tools.earlierText : [Action] -> Optional Text
+suswa.tools.earlierText : [tools.Action] -> Optional Text
 suswa.tools.earlierText = cases
   [] -> None
   actions ->
@@ -91,10 +95,10 @@ runs.
 suswa.tools.internal.callOne :
   Journal {g}
   -> [tools.Tool {g}]
-  -> [Action]
+  -> [tools.Action]
   -> Text
   -> Json
-  ->{g} (Either Text Text, [Action])
+  ->{g} (Either Text Text, [tools.Action])
 suswa.tools.internal.callOne journal ts left name input =
   use List find
   use Text ++
@@ -156,7 +160,7 @@ suswa.tools.internal.optionalArg k = cases
 What a call gives that an earlier try already made: its result, without running
 it again.
 }}
-suswa.tools.internal.replay : Action -> Either Text Text
+suswa.tools.internal.replay : tools.Action -> Either Text Text
 suswa.tools.internal.replay = cases
   Action a ->
     match a@result with
@@ -252,7 +256,7 @@ suswa.tools.run journal ts thunk =
 suswa.tools.run.handler :
   Journal {g}
   -> [tools.Tool {g}]
-  -> [Action]
+  -> [tools.Action]
   -> abilities.Request {Tools} a
   ->{g} a
 suswa.tools.run.handler journal ts left = cases
@@ -260,7 +264,7 @@ suswa.tools.run.handler journal ts left = cases
   { offered -> resume }               ->
     r = List.map (cases tools.Tool.Tool t -> t@spec) ts
     handle resume r with suswa.tools.run.handler journal ts left
-  { earlier -> resume }               ->
+  { Tools.earlier -> resume }         ->
     (Journal j) = journal
     r = j@earlier
     handle resume r with suswa.tools.run.handler journal ts left
@@ -272,7 +276,7 @@ suswa.tools.run.handler journal ts left = cases
 The results of calls, and what happened meanwhile.
 }}
 suswa.tools.tests.calls :
-  [Action] -> [(Text, Text)] -> ([Either Text Text], [Text])
+  [tools.Action] -> [(Text, Text)] -> ([Either Text Text], [Text])
 suswa.tools.tests.calls before cs =
   use tests tool
   ts = [tool "act" Acts None, tool "look" Reads (Some 6)]
@@ -288,7 +292,7 @@ test> suswa.tools.tests.cuts = test.verify do
 {{
 A journal that emits what it is told, after the given earlier actions.
 }}
-suswa.tools.tests.journal : [Action] -> Journal {g, Stream Text}
+suswa.tools.tests.journal : [tools.Action] -> Journal {g, Stream Text}
 suswa.tools.tests.journal before =
   use Stream emit
   use Text ++
@@ -414,7 +418,7 @@ test> suswa.tools.tests.sameInput =
 A tool for tests: it emits what it does.
 }}
 suswa.tools.tests.tool :
-  Text -> Effect -> Optional Nat -> tools.Tool {g, Stream Text}
+  Text -> tools.Effect -> Optional Nat -> tools.Tool {g, Stream Text}
 suswa.tools.tests.tool name effect most =
   run input =
     use Text ++

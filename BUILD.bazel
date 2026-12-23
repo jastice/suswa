@@ -100,6 +100,7 @@ ts_project(
     name = "web_js",
     srcs = [
         "web/app.ts",
+        "web/panel_test.ts",
         "web/render.ts",
         "web/render_test.ts",
     ],
@@ -109,6 +110,23 @@ ts_project(
     tsconfig = "web/tsconfig.json",
 )
 
+# The part of the page that is written in Unison, compiled to WebAssembly.
+unison_binary(
+    name = "web_build",
+    codebase = "//codebase:suswa",
+    main = "suswa.web.buildMain",
+)
+
+genrule(
+    name = "web_panel",
+    outs = [
+        "web/panel.js",
+        "web/panel.wasm",
+    ],
+    cmd = "$(execpath :web_build) $(RULEDIR)/web",
+    tools = [":web_build"],
+)
+
 filegroup(
     name = "web",
     srcs = [
@@ -116,6 +134,8 @@ filegroup(
         "web/app.js",
         "web/favicon.svg",
         "web/index.html",
+        "web/panel.js",
+        "web/panel.wasm",
         "web/render.js",
     ],
 )
@@ -217,6 +237,25 @@ unison_program_test(
         "web/render_test.js",
     ],
     main = "suswa.web.renderTest",
+    tags = [
+        "external",
+        "manual",
+        "no-sandbox",
+    ],
+)
+
+# The Unison panel as it ships, in headless Chrome. Manual, for the same reason.
+unison_program_test(
+    name = "web_panel_test",
+    size = "small",
+    codebase = "//codebase:suswa",
+    data = [
+        "web/panel.js",
+        "web/panel.wasm",
+        "web/panel_test.html",
+        "web/panel_test.js",
+    ],
+    main = "suswa.web.panelTest",
     tags = [
         "external",
         "manual",

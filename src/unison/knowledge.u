@@ -113,7 +113,7 @@ suswa.knowledge.Obsidian.find o source query limit =
                   map
                     (cases
                       (h, l, body) ->
-                        (negate (score weighted body), h, l, body))
+                        (negate (text.score weighted body), h, l, body))
                     (text.sections lines)
                 match sortBy (cases (x, _, _, _) -> x) scored with
                   (x, h, l, body) +: _ ->
@@ -728,7 +728,12 @@ suswa.knowledge.tools.runSearch input =
     section =
       if Text.isEmpty (heading h) then ""
       else ", section \"" ++ heading h ++ "\""
-    id ++ " (page " ++ Nat.toText (Hit.page h) ++ section ++ ")\n" ++ snippet h
+    id
+      ++ " (page "
+      ++ Nat.toText (Hit.page h)
+      ++ section
+      ++ ")\n"
+      ++ Hit.snippet h
   match Knowledge.search source query limit with
     Left e -> fail e
     Right [] ->

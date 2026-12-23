@@ -14,6 +14,8 @@ The Unison codebase stores the libraries the project depends on, as published on
 | `@unison/http` | 16.1.0 | MIT, Unison Computing and Alvaro Carrasco |
 | `@unison/json` | 1.4.2 | none declared |
 | `@runarorama/unisodium` | 0.0.1 | none declared |
+| `@dfreeman/proscenium` | 0.4.3 | none declared |
+| `@dfreeman/warp` | 1.3.0 | none declared |
 
 ## Other files
 

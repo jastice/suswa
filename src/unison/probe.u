@@ -16,7 +16,7 @@ suswa.probe.libc = do
   closeC = getSymbol libc "close" (fnIO1 int32 int32)
   linkC = getSymbol libc "link" (fnIO2 pinnedByteArray pinnedByteArray int32)
   flags = +2561
-  suffix = Bytes.toHex (randomBytes 6)
+  suffix = Bytes.toHex (IO.randomBytes 6)
   path = "/tmp/suswa-probe-" ++ suffix
   path2 = path ++ ".link"
   report label v = printLine (label ++ " = " ++ Int.toText v)
@@ -108,7 +108,7 @@ suswa.probe.platform.runSuite :
   Text -> '{IO, Exception} [Result] ->{IO, Exception} Boolean
 suswa.probe.platform.runSuite name suite =
   use Text ++
-  results = match catchAll suite with
+  results = match IO.catchAll suite with
     Right rs -> rs
     Left f   -> [Fail ("raised: " ++ Failure.message f)]
   passed = cases

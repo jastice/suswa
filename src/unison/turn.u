@@ -1,5 +1,5 @@
 {{
-The result of {{ docLink (docEmbedTermLink do begin) }}.
+The result of {{ docLink (docEmbedTermLink do turn.begin) }}.
 
 * `NoOpenTurn`: the Worker has no open turn for the chat; nothing was done.
 * `Began turn head appended memory`: the turn's messages are in memory. `head`
@@ -134,7 +134,7 @@ type suswa.turn.TurnConfig
       casAttempts : Nat }
 
 {{
-What {{ docLink (docEmbedTermLink do begin) }} gives the run for a turn it
+What {{ docLink (docEmbedTermLink do turn.begin) }} gives the run for a turn it
 began: the parts of the memory text.
 
 * `header`: names the chat, the turn and the head, and counts this turn's
@@ -176,7 +176,7 @@ message (written by {{ docLink (docEmbedTermLink do toMessage) }}, read by
   message has been appended after it (appending one clears it; notes and
   commits that append nothing keep it). While it is set and every message of
   the open turn is in `openUpdates`, the open turn's messages are already
-  answered by that reply: {{ docLink (docEmbedTermLink do begin) }} and {{
+  answered by that reply: {{ docLink (docEmbedTermLink do turn.begin) }} and {{
   docLink (docEmbedTermLink do turn.reply) }} then deliver the recorded reply
   instead of answering again.
 
@@ -194,8 +194,8 @@ type suswa.turn.TurnRecord
       replied : Optional (Text, ObjectId) }
 
 {{
-What one attempt of {transact} decided: leave the head alone (`Keep`), or write
-a commit with this state and record (`Write`). Both carry the operation's
+What one attempt of {turn.transact} decided: leave the head alone (`Keep`), or
+write a commit with this state and record (`Write`). Both carry the operation's
 result.
 }}
 type suswa.turn.TurnStep r
@@ -280,10 +280,13 @@ suswa.turn.appendMessage cfg acc m =
   if List.contains u (openUpdates rec) then acc
   else
     (sp2, _) = tree.append (treeConfig cfg) (userLeaf m) sp
-    last = match lastUpdate rec with
+    last = match TurnRecord.lastUpdate rec with
       Some l -> Some (Nat.max l u)
       None   -> Some u
-    rec2 = rec |> openUpdates.modify (us -> us :+ u) |> lastUpdate.set last
+    rec2 =
+      rec
+        |> openUpdates.modify (us -> us :+ u)
+        |> TurnRecord.lastUpdate.set last
     (sp2, rec2, n + 1)
 
 {{
@@ -352,7 +355,8 @@ suswa.turn.begin cfg chat =
       tid = Turn.turnId turn
       msgs = Turn.messages turn
       (_, head, r) =
-        transact cfg chat tid "begin" (turnTime cfg msgs) (begin.step cfg msgs)
+        turn.transact
+          cfg chat tid "begin" (turnTime cfg msgs) (begin.step cfg msgs)
       match r with
         Left (leaf, st, since) ->
           h = match head with
@@ -375,13 +379,13 @@ suswa.turn.begin cfg chat =
           Began tid head appended memory
 
 {{
-One commit attempt of {begin}. If the head's reply already answers the turn
-({answeredBy}), keep the head and return `Left` with the reply leaf, the state
-and `sinceView`. Otherwise append the turn's new messages ({appendTurn}), fold
-in finished summaries (re-posting failed jobs: begin is the one place per turn
-that does), and write a commit if anything changed; `Right` with the number
-appended, the jobs to post, and the state with its leaves since the view, for
-rendering.
+One commit attempt of {turn.begin}. If the head's reply already answers the
+turn ({answeredBy}), keep the head and return `Left` with the reply leaf, the
+state and `sinceView`. Otherwise append the turn's new messages ({appendTurn}),
+fold in finished summaries (re-posting failed jobs: begin is the one place per
+turn that does), and write a commit if anything changed; `Right` with the
+number appended, the jobs to post, and the state with its leaves since the
+view, for rendering.
 }}
 suswa.turn.begin.step :
   TurnConfig
@@ -449,9 +453,9 @@ suswa.turn.BeginResult.toText = cases
       Text.++ "\n"
 
 {{
-The memory section {{ docLink (docEmbedTermLink do begin) }} returns: a header
-naming the chat, the turn, the head, the number of this turn's messages and how
-many of them were new to memory, then the view text.
+The memory section {{ docLink (docEmbedTermLink do turn.begin) }} returns: a
+header naming the chat, the turn, the head, the number of this turn's messages
+and how many of them were new to memory, then the view text.
 }}
 suswa.turn.beginText :
   ChatId -> TurnId -> Optional ObjectId -> Nat -> Nat -> Text -> Text
@@ -707,7 +711,7 @@ suswa.turn.note cfg chat expect text =
   tid = Turn.turnId turn
   time = turnTime cfg (Turn.messages turn)
   (_, head, _) =
-    transact
+    turn.transact
       cfg chat tid "note" time (appendOne.step cfg (noteLeaf tid time text))
   match head with
     Some id -> id
@@ -727,7 +731,7 @@ suswa.turn.noteLeaf tid time text =
     (TurnId x) = tid
     x
   Leaf.message
-    (Meta
+    (Meta.Meta
       mem.Role.Assistant Kind.Message (time * +1000) (Some (ToolCall t "note")))
     (LeafBody.Plain (Text.toUtf8 ("note: " ++ text)))
 
@@ -749,9 +753,9 @@ suswa.turn.pendingJobs : Snapshot -> AgentState ->{MemStore, Throw Text} [Job]
 suswa.turn.pendingJobs snap st =
   use List ++ filterMap
   entryNode e = match ViewEntry.rendering e with
-    Line      -> None
-    Tombstone -> None
-    _         -> Some (ViewEntry.node e)
+    Rendering.Line -> None
+    Tombstone      -> None
+    _              -> Some (ViewEntry.node e)
   shown = filterMap entryNode (ViewManifest.entries (AgentState.view st))
   withHeight n = match Node.height n with
     Right h -> Some (n, h)
@@ -858,7 +862,7 @@ suswa.turn.reply cfg chat expect text =
   msgs = Turn.messages turn
   time = turnTime cfg msgs
   (_, head, r) =
-    transact
+    turn.transact
       cfg
       chat
       tid
@@ -896,12 +900,12 @@ suswa.turn.reply.again cfg st rec leaf =
 
 {{
 A reply commit attempt: append the turn's messages that memory doesn't have yet
-({appendTurn}; normally {{ docLink (docEmbedTermLink do begin) }} did that),
-then the reply leaf, fold in finished summaries, build the next view from the
-stored manifest and the leaves appended since, settle that view's jobs too, and
-write the commit with the new manifest, `frames/` and the reply recorded. The
-result is `None` (the given reply was recorded), the view text and the jobs to
-post.
+({appendTurn}; normally {{ docLink (docEmbedTermLink do turn.begin) }} did
+that), then the reply leaf, fold in finished summaries, build the next view
+from the stored manifest and the leaves appended since, settle that view's jobs
+too, and write the commit with the new manifest, `frames/` and the reply
+recorded. The result is `None` (the given reply was recorded), the view text
+and the jobs to post.
 }}
 suswa.turn.reply.fresh :
   TurnConfig
@@ -952,7 +956,7 @@ suswa.turn.replyLeaf : Int -> Text -> Leaf
 suswa.turn.replyLeaf time text =
   use Int *
   Leaf.message
-    (Meta mem.Role.Assistant Kind.Message (time * +1000) None)
+    (Meta.Meta mem.Role.Assistant Kind.Message (time * +1000) None)
     (LeafBody.Plain (Text.toUtf8 text))
 
 {{
@@ -1033,6 +1037,7 @@ suswa.turn.settle :
   -> [Job]
   ->{Relay, MemStore} Fold
 suswa.turn.settle cfg repostFailed frames0 statuses0 jobs =
+  use JobStatus Done
   use Set empty
   doneTexts : Map Text JobStatus -> Map Text Text
   doneTexts m =
@@ -1080,7 +1085,7 @@ suswa.turn.settle cfg repostFailed frames0 statuses0 jobs =
       loop (fuel - 1) (Round.frames st) (Round.completed st) statuses2
     else
       postable s = match get (keyText s) statuses2 with
-        Some Unknown              -> true
+        Some JobStatus.Unknown    -> true
         None                      -> true
         Some (JobStatus.Failed _) -> repostFailed
         _                         -> false
@@ -1102,11 +1107,12 @@ suswa.turn.settle.round cfg done st = cases
   [] -> st
   j +: rest ->
     use List ++ +: :+
+    use Round completed.modify
     use Set contains insert
     use TurnConfig compactorId
     use suswa.turn.settle round
     n = Job.node j
-    if contains n (completed st) then round cfg done st rest
+    if contains n (Round.completed st) then round cfg done st rest
     else
       ctx =
         JobContext
@@ -1193,7 +1199,7 @@ suswa.turn.testing.FakeRelay.finish r =
         |> failing.modify (Set.delete k)
     else
       req = SummaryRequest (JobSpec.system s) (JobSpec.prompt s)
-      jobs.modify (insert k (Done (fake.summary req))) acc
+      jobs.modify (insert k (JobStatus.Done (fake.summary req))) acc
   done = List.foldLeft one r (finishing r)
   finishing.set [] done
 
@@ -1334,7 +1340,7 @@ Alice, `begin`, and a reply. The fake fails the first run of each key in
 `failing`. Returns the fake Worker's state and the store.
 }}
 suswa.turn.testing.longChat :
-  TurnConfig -> Set Text -> Nat ->{Exception} (FakeRelay, Mem)
+  TurnConfig -> Set Text -> Nat ->{Exception} (FakeRelay, MemStore.Mem)
 suswa.turn.testing.longChat cfg failing n =
   use Nat + >= toText
   use Text ++
@@ -1350,7 +1356,7 @@ suswa.turn.testing.longChat cfg failing n =
   go i =
     if i >= n then ()
     else
-      _ = begin cfg chat
+      _ = turn.begin cfg chat
       _ = turn.reply cfg chat None ("reply " ++ toText i ++ pad)
       go (i + 1)
   ((_, relay1), mem) = testing.run relay0 Mem.empty do go 0
@@ -1449,7 +1455,10 @@ suswa.turn.testing.racing.handler cfg other ref armed = cases
 Run a protocol computation on the pure store `mem` and the fake Worker `relay`.
 }}
 suswa.turn.testing.run :
-  FakeRelay -> Mem -> '{g, Relay, MemStore} a ->{g} ((a, FakeRelay), Mem)
+  FakeRelay
+  -> MemStore.Mem
+  -> '{g, Relay, MemStore} a
+  ->{g} ((a, FakeRelay), MemStore.Mem)
 suswa.turn.testing.run relay mem thunk = 
   runPureFrom mem do testing.runRelay relay thunk
 
@@ -1502,7 +1511,8 @@ suswa.turn.testing.runRelay.handler s = cases
     handle resume()
     with suswa.turn.testing.runRelay.handler (List.foldLeft queue s1 specs)
   { jobResults keys -> resume } ->
-    status = cases JobKey t -> Map.getOrElse Unknown t (FakeRelay.jobs s)
+    status = cases
+      JobKey t -> Map.getOrElse JobStatus.Unknown t (FakeRelay.jobs s)
     handle resume (List.map status keys)
     with suswa.turn.testing.runRelay.handler s
 
@@ -1577,7 +1587,7 @@ test> suswa.turn.tests.batchInOrder =
     relay0 = withTurn chat (turnOf "t1" ms) FakeRelay.empty
     scenario _ =
       use testing config
-      b = begin config chat
+      b = turn.begin config chat
       ( b
       , leafTexts config
       , orFail
@@ -1595,7 +1605,7 @@ test> suswa.turn.tests.batchInOrder =
         , "from: Alice Example\nold"
         , "from: Alice Example\nseven"
         ]
-      ensureEqual (lastUpdate rec) (Some 7)
+      ensureEqual (TurnRecord.lastUpdate rec) (Some 7)
       ensureEqual (openUpdates rec) [5, 6, 4, 7]
       ensureEqual (sinceView rec) 4
     labeled "begin reports four appended" do match b with
@@ -1622,7 +1632,7 @@ test> suswa.turn.tests.beginView =
         |> withTurn chat (turnOf "t3" [msg 4 "fourth"])
     scenario _ =
       use testing config
-      use turn reply
+      use turn begin reply
       b1 = begin config chat
       h1 = reply config chat None "r1"
       b2 = begin config chat
@@ -1659,7 +1669,7 @@ test> suswa.turn.tests.beginView =
       Began tid head n m ->
         t = TurnMemory.toText m
         labeled "the footer names the turn and the head" do
-          f = footer m
+          f = TurnMemory.footer m
           ensure (startsWith "(End of memory: chat -1001234, turn t2, head " f)
           ensure (has (toHex (getOrElse h1 head)) f)
         labeled "the header names the chat, turn and head" do
@@ -1692,6 +1702,7 @@ test> suswa.turn.tests.casConflictRetries =
   test.verify do
     use test ensureEqual raiseFailure
     use testing chat config msg runRelay
+    use turn begin
     ref = TurnConfig.refName config chat
     meta = TurnConfig.meta config
     relay0 =
@@ -1752,7 +1763,7 @@ test> suswa.turn.tests.concurrentReplies =
       withTurn chat (turnOf "t1" [testing.msg 1 "hello"]) FakeRelay.empty
     ((r, relay1), _) =
       testing.run relay0 Mem.empty do
-        _ = begin config chat
+        _ = turn.begin config chat
         e = 
           catch do
             racing config "first" ref do turn.reply config chat None "second"
@@ -1778,7 +1789,7 @@ test> suswa.turn.tests.entriesOnOwnLines =
       withTurn chat (turnOf "t1" [testing.msg 1 "hello"]) FakeRelay.empty
     ((b, relay1), _) =
       testing.run relay0 Mem.empty do
-        b = begin cfg chat
+        b = turn.begin cfg chat
         _ = turn.reply cfg chat None "hi"
         b
     labeled "a system prompt without a newline still ends its line" do
@@ -1813,7 +1824,7 @@ test> suswa.turn.tests.everyNodeSummarised =
       withTurn chat (turnOf "quiet" [testing.msg 500 "anything new?"]) relay
     ((r, _), _) =
       testing.run relay2 mem do
-        _ = map (_ -> begin cfg chat) (Nat.range 0 10)
+        _ = map (_ -> turn.begin cfg chat) (Nat.range 0 10)
         nodes = closedNodes cfg
         missing = List.filter (p -> not (testing.hasSummary cfg p)) nodes
         fr = AgentState.frames (AgentCommit.state (headCommit cfg))
@@ -1846,8 +1857,8 @@ test> suswa.turn.tests.failedJobsRepostedOnce =
       ensure (all (k -> Set.contains k failing || times k === 1) keys2)
     labeled "the failed jobs finished on the second run" do
       isDone = cases
-        Some (Done _) -> true
-        _             -> false
+        Some (JobStatus.Done _) -> true
+        _                       -> false
       ensure
         (all (k -> isDone (Map.get k (FakeRelay.jobs relay))) (toList failing))
 
@@ -1861,7 +1872,7 @@ test> suswa.turn.tests.firstTurn =
       withTurn chat (turnOf "t1" [testing.msg 1 "hello there"]) FakeRelay.empty
     scenario _ =
       use testing config
-      b = begin config chat
+      b = turn.begin config chat
       h = turn.reply config chat None "hi Alice"
       c = headCommit config
       ( b
@@ -1889,7 +1900,8 @@ test> suswa.turn.tests.firstTurn =
     labeled "the commit records the update and the view" do
       rec = orFail "record" (TurnRecord.parse (AgentCommit.message c))
       ensureEqual
-        (lastUpdate rec, openUpdates rec, sinceView rec) (Some 1, [1], 0)
+        (TurnRecord.lastUpdate rec, openUpdates rec, sinceView rec)
+        (Some 1, [1], 0)
       ensureEqual (Optional.map Tuple.at1 (TurnRecord.replied rec)) (Some "t1")
       ensure
         (not
@@ -1958,6 +1970,7 @@ test> suswa.turn.tests.longMessageInFull =
     use Text ++
     use test ensureEqual
     use testing chat count msg run
+    use turn begin
     long = "LONGSTART " ++ Text.repeat 300 "words " ++ "LONGEND"
     check : TurnConfig -> Nat ->{Exception, Label} ()
     check cfg n =
@@ -1996,7 +2009,7 @@ test> suswa.turn.tests.lostCasReply =
     relay0 =
       FakeRelay.empty |> withTurn chat (turnOf "t1" [msg 1 "one", msg 2 "two"])
     scenario _ =
-      b = begin config chat
+      b = turn.begin config chat
       hb = MemStore.ref ref
       h = turn.reply config chat None "r1"
       c = headCommit config
@@ -2021,6 +2034,7 @@ test> suswa.turn.tests.lostCloseNextTurn =
     use BeginResult toText
     use test ensureEqual raiseFailure
     use testing chat config msg run
+    use turn begin
     ms = [msg 1 "hello", msg 2 "anyone?"]
     relay0 = withTurn chat (turnOf "t1" ms) FakeRelay.empty
     ((h1, relay1), mem1) =
@@ -2068,6 +2082,7 @@ test> suswa.turn.tests.lostCloseNextTurn =
 test> suswa.turn.tests.malformedHeadFails = 
   test.verify do
     use testing chat config msg
+    use turn begin
     ref = TurnConfig.refName config chat
     relay0 =
       FakeRelay.empty
@@ -2103,7 +2118,7 @@ test> suswa.turn.tests.noOpenTurn =
   test.verify do
     scenario _ =
       use testing chat config
-      b = begin config chat
+      b = turn.begin config chat
       n = catch do turn.note config chat None "x"
       r = catch do turn.reply config chat None "x"
       (b, n, r)
@@ -2125,7 +2140,7 @@ test> suswa.turn.tests.noteKeepsReplyRecord =
     relay0 = withTurn chat (turnOf "t1" [msg 1 "hello"]) FakeRelay.empty
     ((h1, relay1), mem1) =
       run relay0 Mem.empty do
-        _ = begin config chat
+        _ = turn.begin config chat
         turn.reply config chat None "hi"
     relay2 = FakeRelay.open.set [(chat, turnOf "t1" [msg 1 "hello"])] relay1
     ((r, relay3), _) =
@@ -2150,7 +2165,7 @@ test> suswa.turn.tests.outOfOrderUpdate =
   test.verify do
     use test ensureEqual
     use testing chat config msg
-    use turn reply
+    use turn begin reply
     relay0 =
       FakeRelay.empty
         |> withTurn chat (turnOf "t1" [msg 7 "seven"])
@@ -2180,7 +2195,7 @@ test> suswa.turn.tests.outOfOrderUpdate =
         Began _ _ n _ -> ensureEqual n 1
         _ -> test.raiseFailure "expected Began" (BeginResult.toText b)
     labeled "closed turns leave the open set" do
-      ensureEqual (openUpdates rec, lastUpdate rec) ([6], Some 7)
+      ensureEqual (openUpdates rec, TurnRecord.lastUpdate rec) ([6], Some 7)
 
 test> suswa.turn.tests.refNames = test.verify do
   use Boolean not
@@ -2199,6 +2214,7 @@ test> suswa.turn.tests.replayAppendsNothing =
   test.verify do
     use test ensureEqual raiseFailure
     use testing chat config msg run
+    use turn begin
     ms = [msg 1 "one", msg 2 "two"]
     relay0 = withTurn chat (turnOf "t1" ms) FakeRelay.empty
     ((b1, relay1), mem1) = run relay0 Mem.empty do begin config chat
@@ -2238,7 +2254,7 @@ test> suswa.turn.tests.replyRetry = test.verify do
   relay0 = withTurn chat (turnOf "t1" [msg 1 "hello"]) FakeRelay.empty
   ((h1, relay1), mem1) =
     run relay0 Mem.empty do
-      _ = begin config chat
+      _ = turn.begin config chat
       reply config chat None "hi"
   relay2 = FakeRelay.open.set [(chat, turnOf "t1" [msg 1 "hello"])] relay1
   ((h2, relay3), mem2) =
@@ -2285,7 +2301,7 @@ test> suswa.turn.tests.retriedReplyOtherText = test.verify do
   relay0 = withTurn chat (turnOf "t1" [msg 1 "hello"]) FakeRelay.empty
   ((h1, relay1), mem1) =
     run relay0 Mem.empty do
-      _ = begin config chat
+      _ = turn.begin config chat
       turn.reply config chat None "hi"
   relay2 = FakeRelay.open.set [(chat, turnOf "t1" [msg 1 "hello"])] relay1
   ((r, relay3), _) =
@@ -2312,7 +2328,7 @@ test> suswa.turn.tests.toolErrors =
       Right _              -> "no failure"
     ((r, relay1), _) =
       testing.run relay0 Mem.empty do
-        _ = begin config chat
+        _ = turn.begin config chat
         stale = catch do reply config chat (Some (TurnId "t0")) "hi"
         staleNote = catch do note config chat (Some (TurnId "t0")) "x"
         empty = catch do reply config chat None "  \n"
@@ -2396,7 +2412,7 @@ test> suswa.turn.tests.userLeafMeta =
   test.verify do
     l = userLeaf (testing.msg 3 "hi")
     test.ensureEqual
-      (Leaf.meta l) (Meta mem.Role.User Kind.Message +1700000003000 None)
+      (Leaf.meta l) (Meta.Meta mem.Role.User Kind.Message +1700000003000 None)
 
 test> suswa.turn.tests.zoomAndNote = 
   test.verify do
@@ -2417,7 +2433,7 @@ test> suswa.turn.tests.zoomAndNote =
       z = zoom cfg chat node
       child = Text.take 40 (Text.dropUntil (c -> c === ?\n) z)
       z2 = zoom cfg chat child
-      _ = begin cfg chat
+      _ = turn.begin cfg chat
       _ = turn.note cfg chat None "the key is under the blue mat"
       h = turn.reply cfg chat None "Under the mat."
       (z, z2, h, leafTexts cfg)
@@ -2471,10 +2487,10 @@ suswa.turn.transact :
   -> (Head ->{Relay, MemStore, Exception} TurnStep r)
   ->{Relay, MemStore, Exception} (Optional ObjectId, Optional ObjectId, r)
 suswa.turn.transact cfg chat tid op time step =
-  loop cfg chat tid op time step 1
+  transact.loop cfg chat tid op time step 1
 
 {{
-Attempt number `attempt` of {transact}.
+Attempt number `attempt` of {turn.transact}.
 }}
 suswa.turn.transact.loop :
   TurnConfig
@@ -2520,7 +2536,7 @@ params.
 suswa.turn.TurnConfig.compactorId : TurnConfig -> CompactorId
 suswa.turn.TurnConfig.compactorId cfg =
   s = TurnConfig.compactor cfg
-  tree.compactorId (CompactorSetup.model s) (params s)
+  tree.compactorId (CompactorSetup.model s) (CompactorSetup.params s)
 
 {{
 A starting configuration: `TreeConfig.default` (a tree of pairs, 128 KB
@@ -2618,9 +2634,9 @@ suswa.turn.TurnRecord.empty = TurnRecord None [] 0 None
 Read the record from a commit message written by
 {{ docLink (docEmbedTermLink do toMessage) }}. Strict, because a lenient
 default would be dangerous: a missing `open-updates` would make {{
-docLink (docEmbedTermLink do begin) }} append the open turn's messages again.
-So `Left` on a first line that is not `suswa ...` (or `agentmem ...`, which
-commits from before the rename have), a missing blank line, an unknown or
+docLink (docEmbedTermLink do turn.begin) }} append the open turn's messages
+again. So `Left` on a first line that is not `suswa ...` (or `agentmem ...`,
+which commits from before the rename have), a missing blank line, an unknown or
 repeated field, a missing `open-updates` or `since-view`, a number or ID that
 is not canonical, bad escaping, or `reply-turn` without `reply-leaf` (or the
 other way round).
@@ -2699,7 +2715,7 @@ suswa.turn.TurnRecord.toMessage op tid r =
   t =
     (TurnId x) = tid
     escape x
-  upd = match lastUpdate r with
+  upd = match TurnRecord.lastUpdate r with
     Some n -> line "last-update" (toText n)
     None   -> ""
   opens = line "open-updates" (Text.join " " (List.map toText (openUpdates r)))
@@ -2712,11 +2728,11 @@ suswa.turn.TurnRecord.toMessage op tid r =
   "suswa " ++ op ++ " " ++ t ++ "\n\n" ++ upd ++ opens ++ since ++ rep
 
 {{
-The part of {begin}'s text that makes sure the run sees this turn's messages in
-full: each message ({turnMessages}) that the view does not show raw (stubbed to
-fit the budget, or inside a node shown as a stub or summary), rendered as its
-leaf would be, under a header line. Empty when the view shows them all, which
-is the usual case.
+The part of {turn.begin}'s text that makes sure the run sees this turn's
+messages in full: each message ({turnMessages}) that the view does not show raw
+(stubbed to fit the budget, or inside a node shown as a stub or summary),
+rendered as its leaf would be, under a header line. Empty when the view shows
+them all, which is the usual case.
 }}
 suswa.turn.turnSection : [InMessage] -> ViewManifest -> Text
 suswa.turn.turnSection msgs manifest =
@@ -2758,7 +2774,8 @@ suswa.turn.userLeaf m =
   use Text ++
   body = "from: " ++ InMessage.from m ++ "\n" ++ InMessage.text m
   Leaf.message
-    (Meta mem.Role.User Kind.Message (Nat.toInt (InMessage.date m * 1000)) None)
+    (Meta.Meta
+      mem.Role.User Kind.Message (Nat.toInt (InMessage.date m * 1000)) None)
     (LeafBody.Plain (Text.toUtf8 body))
 
 {{

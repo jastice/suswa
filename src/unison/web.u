@@ -1,45 +1,643 @@
 {{
+What the model was given for a turn, sorted for the page:
+
+* `at`: when the request was sent, in Unix milliseconds.
+* `model`, `system`, `tools`: as in the request.
+* `memory`: how to read the memory, its lines (as one text), and the notes.
+* `earlier`: older messages in full, whose line isn't written yet.
+* `asked`: this turn's messages, and what the harness adds after them.
+* `steps`: what followed.
+* `images`: the names of the pictures the model saw.
+
+The service makes it ({given.ofPrompt}) and the page shows it ({given.view}).
+Both are Unison and share this type, so nothing in between has to be described
+or checked twice ({given.encode}, {given.decode}).
+}}
+type suswa.web.Given
+  = { at : Nat,
+      model : Text,
+      system : Text,
+      tools : [given.Tool],
+      memory : [Text],
+      earlier : [Text],
+      asked : [Text],
+      steps : [given.Step],
+      images : [Text] }
+
+{{
+Where a block of a turn's first message belongs.
+}}
+type suswa.web.given.Entry
+  = Remembered Text
+  | Line Text
+  | Earlier Text
+  | Now Text
+
+{{
+What the panel needs from around it: the prompt at an address, a time (Unix
+milliseconds) as the reader writes it, and a number likewise. {{
+docLink (docEmbedTermLink do browser) }} answers with the browser, and the
+tests with fixed values.
+}}
+ability suswa.web.given.Host where
+  fetch : Text -> Suspended (Either Trouble Given) ->{Host} ()
+  time : Nat ->{Host} Text
+  number : Nat ->{Host} Text
+
+{{
+What happened after the first message of a turn, in order: text the model
+wrote, its reasoning, a tool call (the tool and its input as JSON text), a
+tool's result (whether it is an error, and the text), a picture, or a block
+that only the provider reads, as JSON text.
+}}
+type suswa.web.given.Step
+  = Called Text Text
+  | Pictured
+  | Returned Boolean Text
+  | Said Text
+  | Reasoned Text
+  | Other Text
+
+{{
+A tool the model could call: its name, what it was told about it, and the JSON
+Schema of its input as text.
+}}
+type suswa.web.given.Tool
+  = { name : Text, description : Text, schema : Text }
+
+{{
+Why the panel has nothing to show: the turn's prompt wasn't kept, the page is
+of another version than the service, or the service didn't answer.
+}}
+type suswa.web.given.Trouble
+  = Unrecorded
+  | OtherVersion
+  | Unreachable
+
+{{
+Build the page's Unison part into a directory: `panel.wasm` and `panel.js`,
+which loads it. `esbuild` is the program that makes the script smaller.
+
+The module has one function, `given({element, images, address})`. It shows {{
+docLink (docEmbedTermLink do given.view) }} in the element and returns a
+function that ends it.
+}}
+suswa.web.build : [Optimizer] -> Text ->{IO, Exception} ()
+suswa.web.build optimizers dir =
+  use Text ++
+  out = 
+    warp.silent (BuildConfig optimizers ValueSerialization false false) do
+      exposeFunction
+        "given"
+        (a ->
+          let
+            root = create (a :: "element") browser
+            Root.render
+              root
+              (given.view (asText! (a :: "images")) (asText! (a :: "address")))
+            function_ do destroy root)
+  writeFile (FilePath (dir ++ "/panel.js")) (loaderBytes out)
+  writeFile (FilePath (dir ++ "/panel.wasm")) (moduleBytes out)
+
+{{
+Build the page's Unison part ({suswa.web.build}) into the directory given as
+the argument.
+}}
+suswa.web.buildMain : '{IO, Exception} ()
+suswa.web.buildMain = do match IO.getArgs() with
+  [dir] -> web.build [] dir
+  _     -> raiseGeneric "usage: <directory>" ()
+
+{{
+What a page has once it has loaded, as headless Chrome writes it down.
+`options` are further ones for Chrome. CHROME names another browser binary.
+}}
+suswa.web.chrome : [Text] -> Text ->{IO, Exception} Text
+suswa.web.chrome options url =
+  binary =
+    match getEnv.impl "CHROME" with
+      Right path| path !== ""  -> path
+      _ -> "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  testing.withDir
+    (profile ->
+      let
+        command =
+          [ "/bin/bash"
+          , "-c"
+          , "exec \"$@\" 2>\"$0/err\""
+          , profile
+          , binary
+          , "--headless"
+          , "--disable-gpu"
+          , "--no-first-run"
+          , "--use-mock-keychain"
+          , "--user-data-dir=" Text.++ profile
+          , "--dump-dom"
+          ]
+            List.++ options
+            List.++ [url]
+        (code, page) = testing.capture [] command
+        use Text ++
+        testing.check
+          (code === 0)
+          ("Chrome failed:\n" ++ testing.tail 4000 (profile ++ "/err"))
+        page)
+
+{{
+{type Host} in a browser. Requests are `fetch`es, and times and numbers are
+written in the browser's language.
+}}
+suswa.web.given.browser : Provider JS Host
+suswa.web.given.browser =
+  use Float fromNat
+  use Trouble Unreachable
+  get : Text ->{Exception, JS, Async} Either Trouble Given
+  get address =
+    use JSValue await
+    r = await (global "fetch" :$ [string address])
+    match asNat! (r :: "status") with
+      200 ->
+        bytes = asBytes! (await (r :: "arrayBuffer" :$ []))
+        match decodeWith loadValue bytes with
+          Some g -> Right g
+          None   -> Left OtherVersion
+      404 -> Left Unrecorded
+      _   -> Left Unreachable
+  time : Nat ->{JS} Text
+  time ms =
+    d = JSValue.new! [JSValue.number (fromNat ms)] (global "Date")
+    options =
+      JSValue.object
+        [("dateStyle", string "medium"), ("timeStyle", string "short")]
+    asText! (d :: "toLocaleString" :$ [undefined(), options])
+  handler : abilities.Request Host () ->{JS, Schedule JS {g, Host}} ()
+  handler = cases
+    { Host.fetch address waiting -> resume } ->
+      schedule = getJSScheduler()
+      answer r = schedule do Schedule.resume waiting r
+      ignore <| (promise do
+        match Async.catchAll do get address with
+          Right r -> answer r
+          Left e  ->
+            global "console" :: "error" :$> [string (Failure.message e)]
+            answer (Left Unreachable)
+        undefined())
+      handle resume() with handler
+    { Host.time ms -> resume } -> handle resume (time ms) with handler
+    { Host.number n -> resume } ->
+      t = asText! (JSValue.number (fromNat n) :: "toLocaleString" :$ [])
+      handle resume t with handler
+    { a } -> a
+  Provider.define handler
+
+{{
+{{ docLink (docEmbedTermLink do decodeWith) }} for a program, such as a test.
+}}
+suswa.web.given.decode : Bytes ->{IO, Exception} Optional Given
+suswa.web.given.decode bytes = decodeWith Value.load bytes
+
+{{
+Read what {given.encode} wrote, with `load` to make a value of it: {{
+docLink (docEmbedTermLink do given.decode) }} in a program, and {loadValue} in
+the page.
+
+A value doesn't say whether it has the type that is asked for, so its type
+comes with it. A type's link is the hash of its definition, with all the types
+in it. If it is another one than here, the page and the service are of
+different versions, and this is `None`.
+}}
+suswa.web.given.decodeWith :
+  (Value ->{g} Either [Link.Term] (Link.Type, Any))
+  -> Bytes
+  ->{g, Exception} Optional Given
+suswa.web.given.decodeWith load bytes =
+  match load (Value.deserialize bytes) with
+    Right (t, a) | t === typeLink Given -> Some (unsafeExtract a)
+    _            -> None
+
+{{
+What the service sends the page: the type of the value and the value, as Unison
+serializes them. {decodeWith} reads it. The format is version 4, the newest
+that the page's compiler (Warp) can read; UCM also writes 5.
+}}
+suswa.web.given.encode : Given -> Bytes
+suswa.web.given.encode g =
+  Value.serialize 4 (Value.value (typeLink Given, Any g))
+
+{{
+Sort the blocks of a turn's first message, whose first says how to read the
+memory. `asked` are the texts of the turn's own messages. They are looked for
+from the end, because the same words may have been sent before.
+}}
+suswa.web.given.entries : [Text] -> [Text] -> [given.Entry]
+suswa.web.given.entries asked blocks =
+  use List +:
+  use Text ++
+  go left todo done =
+    match todo with
+      [] -> done
+      rest :+ b ->
+        match List.unsnoc left with
+          Some (others, m)| startsWith "[user]\n" b
+            && endsWith ("\n" ++ m ++ "\n") b  ->
+            go others rest (Now b +: done)
+          _ ->
+            go
+              left
+              rest
+              ((if List.isEmpty rest then Remembered b else given.sort b)
+                +: done)
+  go asked blocks []
+
+{{
+A kept prompt ({suswa.local.codec.promptJson}) as the page shows it. `asked`
+are the texts of the turn's messages, oldest first.
+}}
+suswa.web.given.ofPrompt : [Text] -> '{Decoder} Given
+suswa.web.given.ofPrompt asked =
+  do
+    use Decoder array text value
+    use Json toText
+    use List :+ filterMap
+    use given.Step Said
+    use object at!
+    said = cases
+      Said t -> Some t
+      _      -> None
+    line = cases
+      Entry.Line t -> Some t
+      _            -> None
+    remembered = cases
+      Remembered t -> Some t
+      _            -> None
+    older = cases
+      Earlier t -> Some t
+      _         -> None
+    now = cases
+      Now t -> Some t
+      _     -> None
+    tool =
+      do
+        given.Tool.Tool
+          (at! "name" text)
+          (at! "description" text)
+          (toText (at! "schema" value))
+    block = do match at! "type" text with
+      "text"   -> Said (at! "text" text)
+      "call"   -> Called (at! "tool" text) (at! "input" text)
+      "result" -> Returned (at! "error" Decoder.boolean) (at! "text" text)
+      "image"  -> Pictured
+      "opaque" ->
+        j = at! "json" value
+        field k = Either.toOptional (tryRunParsed (object.at k text) j)
+        match (field "thinking", field "text") with
+          (Some t, _) -> Reasoned t
+          (_, Some t) -> Reasoned t
+          _           -> Other (toText j)
+      other    -> Other other
+    messages = at! "messages" (array do at! "blocks" (array block))
+    texts = filterMap said (Optional.getOrElse [] (List.head messages))
+    sorted = given.entries asked texts
+    pick f = List.map trimEnd (filterMap f sorted)
+    lines = pick line
+    notes = pick remembered
+    Given
+      (at! "at" Decoder.nat)
+      (at! "model" text)
+      (trimEnd (at! "system" text))
+      (at! "tools" (array tool))
+      (if List.isEmpty lines then notes else notes :+ Text.join "\n" lines)
+      (pick older)
+      (pick now)
+      (List.join (List.drop 1 messages))
+      (at! "images" (array text))
+
+{{
+Sort one block of a turn's first message, by its first line. Only that line
+counts, since the text below it can say anything. {render.leaf} and
+{render.line} write these lines. The kinds in `old` are those of prompts kept
+before the memory was made of lines.
+}}
+suswa.web.given.sort : Text -> given.Entry
+suswa.web.given.sort t =
+  use List +:
+  use Text take
+  old = ["[summary ", "[node ", "[leaf ", "[report ", "[tombstone "]
+  roles = ["[user]\n", "[assistant]\n", "[system]\n", "[tool]\n"]
+  begins = List.any (p -> startsWith p t)
+  hex = toCharList "0123456789abcdef"
+  id = take 12 t
+  if begins ("[assistant]\nnote: " +: old) then Remembered t
+  else
+    if
+      Text.size id === 12
+        && List.all (c -> List.contains c hex) (toCharList id)
+        && take 1 (Text.drop 12 t) === "|" then Entry.Line t
+    else if begins roles then Earlier t else Now t
+
+{{
+{type Host} for tests: every address has `answer`.
+}}
+suswa.web.given.tests.host : Either Trouble Given -> Provider s Host
+suswa.web.given.tests.host answer =
+  use Nat toText
+  use Text ++
+  handler : abilities.Request Host () ->{s, Schedule s {g, Host}} ()
+  handler = cases
+    { Host.fetch _ waiting -> resume } ->
+      Schedule.resume waiting answer
+      handle resume() with handler
+    { Host.time ms -> resume } ->
+      handle resume ("at " ++ toText ms) with handler
+    { Host.number n -> resume } -> handle resume (toText n) with handler
+    { a } -> a
+  Provider.define handler
+
+{{
+A prompt as {codec.promptJson} keeps it, for the tests here.
+}}
+suswa.web.given.tests.kept : Json
+suswa.web.given.tests.kept =
+  use Json object text
+  use model.Message Message
+  use model.Role User
+  codec.promptJson
+    5
+    "m"
+    ["x.png"]
+    (Request
+      "sys\n"
+      [ Message
+          User
+          [ CachedText "How to read\n"
+          , CachedText "0123456789ab|user: 😀\n"
+          , TextBlock "ba9876543210|user: b\n"
+          , TextBlock "[user]\nfrom: User\nGrüße 🙂\n"
+          , TextBlock "Footer\n"
+          ]
+      , Message
+          model.Role.Assistant
+          [ Opaque (object [("thinking", text "hm")])
+          , Opaque (Json.nat 1)
+          , TextBlock "Looking"
+          , ToolUse "1" "zoom" (object [("id", text "ä")])
+          ]
+      , Message
+          User [Block.ToolResult "1" "no" true, ImageBlock "image/png" "x"]
+      ]
+      [ToolSpec "zoom" "look" (object [])]
+      9)
+
+test> suswa.web.given.tests.ofPrompt = 
+  test.verify do
+    test.ensureEqual
+      (tryRunParsed (given.ofPrompt ["Grüße 🙂"]) kept)
+      (Right given.tests.shown)
+
+{{
+{kept} as the panel gets it.
+}}
+suswa.web.given.tests.shown : Given
+suswa.web.given.tests.shown =
+  Given
+    5
+    "m"
+    "sys"
+    [given.Tool.Tool "zoom" "look" "{}"]
+    ["How to read", "0123456789ab|user: 😀\nba9876543210|user: b"]
+    []
+    ["[user]\nfrom: User\nGrüße 🙂", "Footer"]
+    [ Reasoned "hm"
+    , Other "1"
+    , given.Step.Said "Looking"
+    , Called "zoom" "{\"id\":\"ä\"}"
+    , Returned true "no"
+    , Pictured
+    ]
+    ["x.png"]
+
+suswa.web.given.tests.sort.doc = {{
+The sorter reads what the memory's renderer writes.
+}}
+
+test> suswa.web.given.tests.sort = 
+  test.verify do
+    use Entry Line
+    use given sort
+    use mem.Role User
+    use test ensureEqual
+    id = ObjectId (Bytes.fromList (Nat.range 1 21))
+    leaf role t =
+      render.leaf
+        id
+        (Leaf.message
+          (Meta.Meta role Kind.Message +0 None)
+          (LeafBody.Plain (Text.toUtf8 t)))
+    line = render.line id "user: 😀 hi"
+    ensureEqual (sort line) (Line line)
+    note = leaf mem.Role.Assistant "note: the key is blue"
+    ensureEqual (sort note) (Remembered note)
+    said = leaf User "0123456789ab|not a line"
+    ensureEqual (sort said) (Earlier said)
+    ensureEqual (sort "The end.") (Now "The end.")
+    labeled "of the same words sent twice, the later ones are this turn's" do
+      again = leaf User "hi"
+      ensureEqual
+        (given.entries ["hi"] ["How to read", again, line, again, "Footer"])
+        [ Remembered "How to read"
+        , Earlier again
+        , Line line
+        , Now again
+        , Now "Footer"
+        ]
+
+test> suswa.web.given.tests.trouble = 
+  app.verify (tests.host (Left OtherVersion)) do
+    TestUI.render (given.view "images/" "p")
+    ensure (Text.contains "Reload the page" (innerText dom))
+
+test> suswa.web.given.tests.view = 
+  app.verify (tests.host (Right given.tests.shown)) do
+    use Text contains
+    use test ensureEqual
+    TestUI.render (given.view "images/" "p")
+    shown = innerText dom
+    has t = ensureEqual (contains t shown, t) (true, t)
+    List.foreach
+      has
+      [ "m, at 5"
+      , "System prompt3 characterssys"
+      , "zoom\nlook\n{}"
+      , "Grüße 🙂"
+      , "Reasoning: hm"
+      , "zoom {\"id\":\"ä\"}"
+      , "Error: no"
+      , "(picture)"
+      , "Pictures1"
+      ]
+    ensure (Boolean.not (contains "Previous messages" shown))
+    ensureEqual
+      (valuesForAttribute (Unqualified "src") (dom.find (hasTagName "img")))
+      ["images/x.png"]
+
+{{
+The panel "What the model was given". `images` is where the pictures are, and
+`address` where the prompt is.
+}}
+suswa.web.given.view : Text -> Text -> '{Host, Render Host} ()
+suswa.web.given.view images address =
+  do
+    use Host number
+    use List foreach map
+    use Render text
+    use Text ++
+    use el div
+    (answer, update) = useState do None
+    useEffect do
+      got = Suspend.await (Host.fetch address)
+      update (_ -> Some got)
+    quiet : Text ->{Host, Render Host} ()
+    quiet t = p [class "quiet"] do text t
+    section : Text -> Text -> '{Host, Render Host} () ->{Host, Render Host} ()
+    section name note body = details [] do
+      el.summary [] do
+        text name
+        el.span [class "quiet"] do text note
+      body()
+    part : Text ->{Host, Render Host} ()
+    part t = div [class "part"] do text t
+    written : Text -> [Text] ->{Host, Render Host} ()
+    written name parts =
+      if List.isEmpty parts then ()
+      else
+        size = Nat.sum (map Text.size parts)
+        section name (number size ++ " characters") do foreach part parts
+    tool t =
+      given.Tool.name t
+        ++ "\n"
+        ++ given.Tool.description t
+        ++ "\n"
+        ++ Tool.schema t
+    step = cases
+      given.Step.Said t -> t
+      Reasoned t        -> "Reasoning: " ++ t
+      Called name input -> name ++ " " ++ input
+      Returned true t   -> "Error: " ++ t
+      Returned false t  -> "Result: " ++ t
+      Pictured          -> "(picture)"
+      Other t           -> t
+    picture : Text ->{Host, Render Host} ()
+    picture name =
+      img
+        [ attribute "src" (images ++ name)
+        , attribute "alt" "Picture the model was given"
+        ]
+    match answer with
+      None -> quiet "Loading"
+      Some (Left Unrecorded) -> quiet "This wasn't recorded for this answer."
+      Some (Left OtherVersion) ->
+        quiet
+          "The service has a newer version than this page. Reload the page."
+      Some (Left Trouble.Unreachable) ->
+        quiet "The service can't be reached. Close this and try again."
+      Some (Right g) ->
+        quiet (Given.model g ++ ", " ++ Host.time (Given.at g))
+        written "System prompt" [Given.system g]
+        written "Tools" (map tool (Given.tools g))
+        written "Memory" (Given.memory g)
+        written "Previous messages" (Given.earlier g)
+        written "This message" (Given.asked g)
+        written "Tool calls and results" (map step (Given.steps g))
+        match Given.images g with
+          [] -> ()
+          names ->
+            section "Pictures" (number (List.size names)) do
+              div [class "part pics"] do foreach picture names
+
+{{
+The panel ({given.view}) as it ships, in headless Chrome: `web/panel_test.html`
+under the service's own content policy. It has to read what the service writes
+({given.encode}), refuse a value of another type, show text as text, and keep
+emoji whole.
+
+Chrome writes a page down once everything in it has loaded. So the test page
+has a picture, `/held`, that is held back until the page asks for `/ready`.
+}}
+suswa.web.panelTest : '{IO, Exception} ()
+suswa.web.panelTest =
+  do
+    use Req path
+    use Text ++
+    hostile = "<img src=x onerror=alert(1)> 👩\8205👩\8205👧 😀"
+    shown = Given.memory.set [hostile] given.tests.shown
+    other = Value.serialize 4 (Value.value (typeLink Trouble, Any 1))
+    file kind name = (200, kind, readFile (FilePath ("web/" ++ name)))
+    pairs =
+      [ ("/panel_test.html", file "text/html; charset=utf-8" "panel_test.html")
+      , ( "/panel_test.js"
+        , file "text/javascript; charset=utf-8" "panel_test.js"
+        )
+      , ("/panel.js", file "text/javascript; charset=utf-8" "panel.js")
+      , ("/panel.wasm", file "application/wasm" "panel.wasm")
+      , ("/given/given", (200, "application/octet-stream", given.encode shown))
+      , ("/old/given", (200, "application/octet-stream", other))
+      ]
+    files = Map.fromList pairs
+    ready = IO.ref false
+    port =
+      testing.serve
+        (req sock ->
+          let
+            match path req with
+              "/ready" -> Ref.write ready true
+              "/held" ->
+                testing.until 20 "the page to be ready" (do "") do
+                  Ref.read ready
+              _ -> ()
+            (status, kind, body) =
+              Map.getOrElse (404, "text/plain", Bytes.empty) (path req) files
+            testing.respond
+              sock
+              status
+              [ ("content-type", kind)
+              , ("content-security-policy", contentPolicy)
+              ]
+              body)
+    page =
+      chrome [] ("http://127.0.0.1:" ++ Nat.toText port ++ "/panel_test.html")
+    wanted =
+      [ "&lt;img src=x onerror=alert(1)&gt; 👩\8205👩\8205👧 😀"
+      , "Grüße 🙂"
+      , "zoom {\"id\":\"ä\"}"
+      , "src=\"images/x.png\""
+      , "The service has a newer version than this page"
+      , "This wasn't recorded for this answer."
+      ]
+    List.foreach
+      (t ->
+        testing.check
+          (Text.contains t page)
+          ("the page doesn't have " ++ t ++ ":\n" ++ page))
+      wanted
+
+{{
 The page's Markdown and HTML rendering, attacks included: runs
-`web/render_test.html` in headless Chrome. CHROME names another browser binary.
+`web/render_test.html` in headless Chrome ({web.chrome}).
 }}
 suswa.web.renderTest : '{IO, Exception} ()
 suswa.web.renderTest =
   do
     use Text ++
-    use testing capture check
-    chrome =
-      match getEnv.impl "CHROME" with
-        Right path| path !== ""  -> path
-        _ -> "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    (_, here) = capture [] ["/bin/pwd"]
+    (_, here) = testing.capture [] ["/bin/pwd"]
     root = Text.join "" (Text.split ?\n here)
-    testing.withDir
-      (profile ->
-        let
-          (code, page) =
-            capture
-              []
-              [ "/bin/bash"
-              , "-c"
-              , "exec \"$@\" 2>\"$0/err\""
-              , profile
-              , chrome
-              , "--headless"
-              , "--disable-gpu"
-              , "--no-first-run"
-              , "--use-mock-keychain"
-              , "--user-data-dir=" ++ profile
-              , "--virtual-time-budget=60000"
-              , "--dump-dom"
-              , "file://" ++ root ++ "/web/render_test.html"
-              ]
-          check
-            (code === 0)
-            ("Chrome failed:\n" ++ testing.tail 4000 (profile ++ "/err"))
-          log =
-            match splitOnText "<pre id=\"log\">" page with
-              _ +: (rest +: _) ->
-                Optional.getOrElse "" (List.head (splitOnText "</pre>" rest))
-              _ -> ""
-          printLine log
-          check (startsWith "PASSED" log) "the page's checks failed")
+    page =
+      chrome
+        ["--virtual-time-budget=60000"]
+        ("file://" ++ root ++ "/web/render_test.html")
+    log =
+      match splitOnText "<pre id=\"log\">" page with
+        _ +: (rest +: _) ->
+          Optional.getOrElse "" (List.head (splitOnText "</pre>" rest))
+        _ -> ""
+    printLine log
+    testing.check (startsWith "PASSED" log) "the page's checks failed"

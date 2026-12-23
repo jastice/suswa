@@ -145,7 +145,7 @@ come.
 }}
 type suswa.model.sse.Reader s
   = { start : s,
-      step : Json -> s -> (s, Optional Delta),
+      step : Json -> s -> (s, Optional model.Delta),
       finish : s -> Optional Json }
 
 {{
@@ -658,7 +658,8 @@ A natural-number field of an object, 0 when it is missing, null or not a number
 }}
 suswa.model.anthropic.internal.natField : Text -> Json -> Nat
 suswa.model.anthropic.internal.natField k j =
-  Optional.getOrElse 0 (Optional.flatMap asNat (anthropic.internal.field k j))
+  Optional.getOrElse
+    0 (Optional.flatMap internal.asNat (anthropic.internal.field k j))
 
 {{
 Makes a conversation acceptable to the Messages API: blank text blocks are
@@ -736,7 +737,7 @@ Unknown events and deltas are skipped, as the API's documentation asks.
 suswa.model.anthropic.internal.Partial.step :
   Json
   -> anthropic.internal.Partial
-  -> (anthropic.internal.Partial, Optional Delta)
+  -> (anthropic.internal.Partial, Optional model.Delta)
 suswa.model.anthropic.internal.Partial.step j p =
   use Json object
   use Optional getOrElse
@@ -926,7 +927,7 @@ begun ({sse.transport}).
 }}
 suswa.model.anthropic.stream :
   anthropic.Config
-  -> (Delta ->{IO, Exception} ())
+  -> (model.Delta ->{IO, Exception} ())
   -> model.Request
   ->{IO, Exception} Response
 suswa.model.anthropic.stream cfg hear req =
@@ -1849,7 +1850,8 @@ suswa.model.openai.internal.Partial.addCall calls piece =
   use Optional getOrElse
   use anthropic.internal field
   index =
-    getOrElse (List.size calls) (Optional.flatMap asNat (field "index" piece))
+    getOrElse
+      (List.size calls) (Optional.flatMap internal.asNat (field "index" piece))
   match List.at index calls with
     None -> calls :+ piece
     Some old ->
@@ -1870,7 +1872,9 @@ suswa.model.openai.internal.Partial.empty =
 Take in one event of the stream. Returns the piece of text it brought, if any.
 }}
 suswa.model.openai.internal.Partial.step :
-  Json -> openai.internal.Partial -> (openai.internal.Partial, Optional Delta)
+  Json
+  -> openai.internal.Partial
+  -> (openai.internal.Partial, Optional model.Delta)
 suswa.model.openai.internal.Partial.step j p =
   use Json text
   use Optional getOrElse
@@ -2030,7 +2034,7 @@ reasoning, but sends the text in one piece when the request offers tools.
 }}
 suswa.model.openai.stream :
   openai.Config
-  -> (Delta ->{IO, Exception} ())
+  -> (model.Delta ->{IO, Exception} ())
   -> model.Request
   ->{IO, Exception} Response
 suswa.model.openai.stream cfg hear req =
@@ -2350,7 +2354,8 @@ test> suswa.model.sse.tests.events =
 Feed a stream's events to a reader: the body it puts together, and the pieces
 of text it reports.
 }}
-suswa.model.sse.tests.feed : Reader s -> [Json] -> (Optional Json, [Delta])
+suswa.model.sse.tests.feed :
+  Reader s -> [Json] -> (Optional Json, [model.Delta])
 suswa.model.sse.tests.feed reader js =
   use List ++
   go acc j =
@@ -2360,7 +2365,7 @@ suswa.model.sse.tests.feed reader js =
   (s, ds) = List.foldLeft go (Reader.start reader, []) js
   (Reader.finish reader s, ds)
 
-suswa.model.sse.tests.heard : [Delta]
+suswa.model.sse.tests.heard : [model.Delta]
 suswa.model.sse.tests.heard =
   [ ReasoningDelta "Need"
   , ReasoningDelta " a note"
@@ -2380,7 +2385,7 @@ stream that stops before its last event raises too.
 }}
 suswa.model.sse.transport :
   Reader s
-  -> (Delta ->{IO, Exception} ())
+  -> (model.Delta ->{IO, Exception} ())
   -> Duration
   -> HttpRequest
   ->{IO, Exception} Either Text (Nat, Optional Nat, Bytes)
@@ -2409,7 +2414,7 @@ suswa.model.sse.transport reader hear limit req =
       s2 = foldLeft take s js
       if isSome (finish reader s2) then s2 else readChunks s2 rest2
   exchange conn = 
-    withConnection conn do
+    unison_codec_2_3_0.withConnection conn do
       use Bytes ++
       Stream.emit (HttpRequest.encode NoProxy req)
       head = HttpResponse.decode true

@@ -276,10 +276,10 @@ suswa.remote.codec.jobResult = do
   key = at! "key" text
   status = at! "status" text
   s = match status with
-    "done"    -> Done (getOrElse "" (optionalAt! "text" text))
+    "done"    -> JobStatus.Done (getOrElse "" (optionalAt! "text" text))
     "failed"  -> JobStatus.Failed (getOrElse "" (optionalAt! "error" text))
     "pending" -> JobStatus.Pending
-    "unknown" -> Unknown
+    "unknown" -> JobStatus.Unknown
     other     -> Decoder.fail ("unknown job status '" ++ other ++ "'")
   (JobKey key, s)
 
@@ -291,10 +291,10 @@ suswa.remote.codec.jobResultJson key status =
   use Json text
   k = ("key", text (codec.keyText key))
   fields = match status with
-    Done t             -> [k, ("status", text "done"), ("text", text t)]
+    JobStatus.Done t   -> [k, ("status", text "done"), ("text", text t)]
     JobStatus.Failed e -> [k, ("status", text "failed"), ("error", text e)]
     JobStatus.Pending  -> [k, ("status", text "pending")]
-    Unknown            -> [k, ("status", text "unknown")]
+    JobStatus.Unknown  -> [k, ("status", text "unknown")]
   Json.object fields
 
 {{
@@ -697,7 +697,7 @@ suswa.remote.internal.cachedHandler cache = cases
     r = getRef (Cache.config cache) name
     handle resume r with suswa.remote.internal.cachedHandler cache
   { MemStore.casRef name expected new -> resume } ->
-    _ = flush cache
+    _ = Cache.flush cache
     ok = casRefRemote (Cache.config cache) name expected new
     handle resume ok with suswa.remote.internal.cachedHandler cache
 
@@ -1002,7 +1002,7 @@ suswa.remote.internal.writeLocal cache id bytes =
   final = internal.objectPath cache id
   createDirectory
     (FilePath (dir cache ++ "/objects/" ++ Text.take 2 (ObjectId.toHex id)))
-  tmp = FilePath (dir cache ++ "/tmp/" ++ Bytes.toHex (randomBytes 12))
+  tmp = FilePath (dir cache ++ "/tmp/" ++ Bytes.toHex (IO.randomBytes 12))
   writeFile tmp bytes
   renameFile tmp (FilePath final)
 
@@ -1271,7 +1271,8 @@ test> suswa.remote.tests.codecsEdge =
       (run
         jobResultsReply
         "{\"results\":[{\"key\":\"k\",\"status\":\"done\",\"extra\":1},{\"key\":\"j\",\"status\":\"failed\"}],\"more\":true}")
-      (Right [(JobKey "k", Done ""), (JobKey "j", JobStatus.Failed "")])
+      (Right
+        [(JobKey "k", JobStatus.Done ""), (JobKey "j", JobStatus.Failed "")])
     ensure
       (isLeft
         (run
@@ -1353,6 +1354,7 @@ test> suswa.remote.tests.codecsEncode =
 
 test> suswa.remote.tests.codecsRoundTrip = 
   test.verify do
+    use JobStatus Done
     use Json toText
     use List map
     use Nat +
@@ -1393,7 +1395,7 @@ test> suswa.remote.tests.codecsRoundTrip =
       , Done ""
       , JobStatus.Failed "model said \"no\""
       , JobStatus.Pending
-      , Unknown
+      , JobStatus.Unknown
       ]
     entries = map (s -> (JobKey (statusKey s), s)) statuses
     reply =
@@ -1475,7 +1477,7 @@ suswa.remote.tests.io.batchScenario cfg dir =
   use Nat +
   use Optional getOrBug
   use Text ++
-  use io count
+  use io count reset
   use remote.tests.io http
   use test ensureEqual
   cache = Cache.open cfg (dir ++ "/a")
@@ -1718,8 +1720,8 @@ suswa.remote.tests.io.httpLaws = do
 
 suswa.remote.tests.io.isDone : JobStatus -> Boolean
 suswa.remote.tests.io.isDone = cases
-  Done _ -> true
-  _      -> false
+  JobStatus.Done _ -> true
+  _                -> false
 
 {{
 `Relay` jobs end to end against the fake: posting, status, re-queueing,
@@ -1731,11 +1733,12 @@ suswa.remote.tests.io.jobs = do withFake jobsScenario
 suswa.remote.tests.io.jobsScenario : remote.Config ->{IO, Exception} [Result]
 suswa.remote.tests.io.jobsScenario cfg =
   use JobSpec key
+  use JobStatus Unknown
   use List +: all map replicate size
   use Nat >= range
   use Relay postJobs
   use Text repeat
-  use io count failure
+  use io count failure reset
   use remote jobSpec runRelay
   use test ensureEqual
   c = tests.compactor
@@ -1781,7 +1784,7 @@ suswa.remote.tests.io.jobsScenario cfg =
     failure do
       runRelay cfg do postJobs [jobSpec c model "s" (repeat 250000 "word ")]
   test.verify do
-    summary n = Done ("summary:" Text.++ Text.take 40 (prompt n))
+    summary n = JobStatus.Done ("summary:" Text.++ Text.take 40 (prompt n))
     labeled "postJobs and jobResults" do
       use List ++
       ensureEqual before (replicate 4 do Unknown)
@@ -1920,7 +1923,7 @@ suswa.remote.tests.io.resumeScenario cfg dir =
   ok = runCached second do casRef name None id
   workerNow = http cfg do get id
   blobs = map (n -> blob n 100000) (Nat.range 0 30)
-  reset cfg
+  io.reset cfg
   bigIds = runCached second do map put blobs
   bigOk = 
     runCached second do casRef name (Some id) (getOrBug "ids" (head bigIds))
@@ -1956,7 +1959,7 @@ suswa.remote.tests.io.sharedScenario cfg dir =
   use Object Blob
   use Optional getOrBug
   use Text toUtf8
-  use io count
+  use io count reset
   use test ensureEqual
   a = open cfg (dir Text.++ "/a")
   b = open cfg (dir Text.++ "/b")
@@ -2095,10 +2098,10 @@ The text of a status, to make distinct keys.
 }}
 suswa.remote.tests.statusKey : JobStatus -> Text
 suswa.remote.tests.statusKey = cases
-  Done t             -> "done" Text.++ t
+  JobStatus.Done t   -> "done" Text.++ t
   JobStatus.Failed t -> "failed" Text.++ t
   JobStatus.Pending  -> "pending"
-  Unknown            -> "unknown"
+  JobStatus.Unknown  -> "unknown"
 
 {{
 The most bytes in one request body: the contract caps every body at 1 MB (413

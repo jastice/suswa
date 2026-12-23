@@ -61,7 +61,7 @@ suswa.code.compile ucm source =
   else
     whole = source ++ "\n\nsuswaEmitSnippet = suswa.code.internal.emit main\n"
     (result, answers) =
-      session
+      internal.session
         ucm compileSeconds whole ["load source.u", "run suswaEmitSnippet"]
     if Bytes.isEmpty result then
       match answers with
@@ -84,12 +84,13 @@ can't, and no request is ever cut off in the middle, because none runs in that
 thread.
 }}
 suswa.code.execute :
-  Limits
+  code.Limits
   -> '{Exception, Knowledge, Codebase} Text
   ->{IO, Exception, Knowledge, Codebase} Text
 suswa.code.execute limits snippet =
   use Exception raise
   use Nat >=
+  use internal Event
   (Limits most) = limits
   events : MVar Event
   events = MVar.newEmpty()
@@ -398,7 +399,8 @@ suswa.code.internal.hints ucm source why =
       use Text contains
       last n = Optional.getOrElse n (List.last (Text.split ?. n))
       (_, answers) =
-        session ucm 30 "" (List.map (n -> "find.all " ++ last n) names)
+        internal.session
+          ucm 30 "" (List.map (n -> "find.all " ++ last n) names)
       exact = cases
         (name, answer) ->
           isIt entry = match splitOnText " : " entry with
@@ -518,26 +520,26 @@ suswa.code.internal.namesAt source numbers =
 The snippet's thread: runs it, passes its requests on, and reports its end.
 }}
 suswa.code.internal.perform :
-  MVar Event -> '{Exception, Knowledge, Codebase} Text ->{IO} ()
+  MVar internal.Event -> '{Exception, Knowledge, Codebase} Text ->{IO} ()
 suswa.code.internal.perform events snippet =
   run : '{IO, Exception} Text
   run =
     do
       handle handle snippet() with codebase events
       with perform.knowledge events
-  r = catchAll run
+  r = IO.catchAll run
   _ = put.impl events (Ended r)
   ()
 
 suswa.code.internal.perform.ask :
-  MVar Event -> (MVar a -> Event) ->{IO, Exception} a
+  MVar internal.Event -> (MVar a -> internal.Event) ->{IO, Exception} a
 suswa.code.internal.perform.ask events event =
   to = MVar.newEmpty()
   MVar.put events (event to)
   MVar.take to
 
 suswa.code.internal.perform.codebase :
-  MVar Event -> abilities.Request {Codebase} a ->{IO, Exception} a
+  MVar internal.Event -> abilities.Request {Codebase} a ->{IO, Exception} a
 suswa.code.internal.perform.codebase events = cases
   { a }                              -> a
   { Codebase.find q -> resume }      ->
@@ -554,7 +556,7 @@ suswa.code.internal.perform.codebase events = cases
     handle resume r with suswa.code.internal.perform.codebase events
 
 suswa.code.internal.perform.knowledge :
-  MVar Event -> abilities.Request {Knowledge} a ->{IO, Exception} a
+  MVar internal.Event -> abilities.Request {Knowledge} a ->{IO, Exception} a
 suswa.code.internal.perform.knowledge events = cases
   { a }                                -> a
   { Knowledge.search s q n -> resume } ->
@@ -681,7 +683,7 @@ suswa.code.internal.withoutTexts line =
       Tuple.at1
       (List.filter (cases (_, i) -> Nat.isEven i) (List.indexed parts)))
 
-suswa.code.Limits.default : Limits
+suswa.code.Limits.default : code.Limits
 suswa.code.Limits.default = Limits {millis: 20000, requests: 200}
 
 test> suswa.code.tests.advice = 
@@ -800,7 +802,7 @@ suswa.code.tests.io.execute = do
 What becomes of a snippet, with stand-ins for what it can ask.
 }}
 suswa.code.tests.outcome :
-  Limits -> '{Exception, Knowledge, Codebase} Text ->{IO} Either Text Text
+  code.Limits -> '{Exception, Knowledge, Codebase} Text ->{IO} Either Text Text
 suswa.code.tests.outcome limits snippet =
   answering : abilities.Request {Codebase} a ->{IO, Exception} a
   answering = cases
@@ -815,7 +817,7 @@ suswa.code.tests.outcome limits snippet =
     { Codebase.typecheck q -> resume } ->
       handle resume (Right q) with answering
   run = do knowledge.none do handle code.execute limits snippet with answering
-  Either.mapLeft Failure.message (catchAll run)
+  Either.mapLeft Failure.message (IO.catchAll run)
 
 {{
 The tool that runs code. It counts as one that {Reads}, because what a snippet
@@ -848,7 +850,8 @@ suswa.code.toolSpec =
 suswa.code.Ucm.ask : Ucm -> Text -> Text ->{IO, Exception} Text
 suswa.code.Ucm.ask ucm command query =
   use Text ++
-  (_, answers) = session ucm 30 "" [command ++ " " ++ internal.argument query]
+  (_, answers) =
+    internal.session ucm 30 "" [command ++ " " ++ internal.argument query]
   Text.join "\n" answers
 
 suswa.code.Ucm.find : Ucm -> Text ->{IO, Exception} [Text]
@@ -882,5 +885,5 @@ suswa.code.Ucm.run.handler ucm = cases
 
 suswa.code.Ucm.typecheck : Ucm -> Text ->{IO, Exception} Either Text Text
 suswa.code.Ucm.typecheck ucm source =
-  (_, answers) = session ucm compileSeconds source ["load source.u"]
+  (_, answers) = internal.session ucm compileSeconds source ["load source.u"]
   internal.checked (Text.join "\n" answers)

@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "module": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": [],
     "strict": true,
@@ -12,5 +13,5 @@
     "forceConsistentCasingInFileNames": true,
     "noEmitOnError": true
   },
-  "files": ["render.ts", "app.ts", "render_test.ts"]
+  "files": ["render.ts", "app.ts", "render_test.ts", "panel_test.ts"]
 }

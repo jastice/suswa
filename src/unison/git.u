@@ -203,7 +203,7 @@ Inverse of {Mode.toText}.
 }}
 suswa.git.Mode.fromText : Text -> Optional Mode
 suswa.git.Mode.fromText = cases
-  "100644" -> Some File
+  "100644" -> Some Mode.File
   "100755" -> Some Executable
   "120000" -> Some Symlink
   "40000"  -> Some Directory
@@ -216,7 +216,7 @@ zero).
 }}
 suswa.git.Mode.toText : Mode -> Text
 suswa.git.Mode.toText = cases
-  File       -> "100644"
+  Mode.File  -> "100644"
   Executable -> "100755"
   Symlink    -> "120000"
   Directory  -> "40000"
@@ -263,6 +263,7 @@ suswa.git.Object.canonical = cases
 
 test> suswa.git.Object.canonical.tests.example = 
   test.verify do
+    use Mode File
     i = Object.id (Object.Blob Bytes.empty)
     e m n = TreeEntry m n i
     t = Tree [e Directory "a", e File "a.b", e File "a-b", e File "B"]
@@ -597,7 +598,7 @@ suswa.git.Object.private.personLine label p =
     , " "
     , Person.name p
     , " <"
-    , email p
+    , Person.email p
     , "> "
     , Int.toText (Person.time p)
     , " "
@@ -768,7 +769,7 @@ suswa.git.pack.bench.readAll : Repo -> [ObjectId] ->{IO, Exception} Nat
 suswa.git.pack.bench.readAll repo xs =
   use Nat +
   List.foldLeft
-    (acc id -> (match readObject repo id with
+    (acc id -> (match Repo.readObject repo id with
       Some raw -> acc + Bytes.size (RawObject.body raw)
       None     -> acc)) 0 xs
 
@@ -1165,7 +1166,7 @@ suswa.git.pack.internal.openPack : Text ->{IO, Exception} Pack
 suswa.git.pack.internal.openPack base =
   use Nat != - < toText
   use Text join
-  use internal context
+  use internal context readRange
   use pack.internal fail
   idxPath = join "" [base, ".idx"]
   packPath = join "" [base, ".pack"]
@@ -1338,7 +1339,7 @@ suswa.git.pack.internal.parseRefContent name content =
   if startsWith "ref:" t then Symbolic (trim (Text.drop 4 t))
   else
     match ObjectId.fromHex t with
-      Some id -> Direct id
+      Some id -> RefValue.Direct id
       None ->
         pack.internal.fail
           (Text.join
@@ -1394,7 +1395,7 @@ suswa.git.pack.internal.readFromPack repo pack offset depth visited =
               use RawObject body typeName
               use pack.internal fail
               end = entryEnd repo pack offset
-              chunk = readRange (packPath pack) offset end
+              chunk = internal.readRange (packPath pack) offset end
               e = parseEntry chunk
               data = Bytes.drop (dataStart e) chunk
               raw =
@@ -1885,9 +1886,9 @@ suswa.git.pack.RawObject.id r = ObjectId (hashBytes Sha1 (RawObject.encode r))
 {{
 Whether the repository has the object: an index lookup in each pack, or a check
 for the loose file, with the same one-time re-listing of `objects/pack` on a
-miss as {{ docLink (docEmbedTermLink do readObject) }}. Nothing is inflated and
-nothing is verified, so a corrupt object still counts as present. A Repo holds
-no open file handles and needs no close.
+miss as {{ docLink (docEmbedTermLink do Repo.readObject) }}. Nothing is
+inflated and nothing is verified, so a corrupt object still counts as present.
+A Repo holds no open file handles and needs no close.
 }}
 suswa.git.pack.Repo.contains : Repo -> ObjectId ->{IO, Exception} Boolean
 suswa.git.pack.Repo.contains repo id =
@@ -1904,8 +1905,8 @@ version above 1, a non-sha1 object format, reftable, unknown extensions. Opens
 and checks every pack under `objects/pack` (index checksum, header, object
 count, trailer against the index) and ignores commit-graph, multi-pack-index
 and bitmap files. Fails if `objects/info/alternates` exists. The packs are
-re-listed on demand (see {{ docLink (docEmbedTermLink do readObject) }}), so a
-Repo stays usable across `git gc` and `repack`. A Repo holds no open file
+re-listed on demand (see {{ docLink (docEmbedTermLink do Repo.readObject) }}),
+so a Repo stays usable across `git gc` and `repack`. A Repo holds no open file
 handles and needs no close.
 }}
 suswa.git.pack.Repo.open : Text ->{IO, Exception} Repo
@@ -1932,7 +1933,7 @@ suswa.git.pack.Repo.packEntryKinds repo =
   use Nat +
   kindAt : Pack -> Nat ->{IO, Exception} Nat
   kindAt pack off =
-    chunk = readRange (packPath pack) off (off + 1)
+    chunk = internal.readRange (packPath pack) off (off + 1)
     Nat.and (Nat.shiftRight (byteAt "pack entry" chunk 0) 4) 7
   count : Map Nat Nat -> Nat -> Map Nat Nat
   count m k = Map.insert k (Map.getOrElse 0 k m + 1) m
@@ -1984,6 +1985,7 @@ suswa.git.pack.Repo.refs repo =
   use List ++
   use Map fromList
   use Nat + >
+  use RefValue Direct
   use Text join
   gitDir = Repo.gitDir repo
   (packed, _) = readPackedRefs gitDir
@@ -2071,8 +2073,8 @@ suswa.git.pack.tests.build.expected source instrs =
   List.foldLeft
     (acc i ->
       acc ++ (match i with
-        Copy off sz -> Bytes.take sz (Bytes.drop off source)
-        Insert bs   -> bs)) Bytes.empty instrs
+        Copy off sz     -> Bytes.take sz (Bytes.drop off source)
+        Instr.Insert bs -> bs)) Bytes.empty instrs
 
 {{
 An `.idx` version 2 for the given `(id, crc, offset)` entries, with the pack's
@@ -2133,8 +2135,8 @@ suswa.git.pack.tests.build.insert bs =
 
 suswa.git.pack.tests.build.instr : Instr -> Bytes
 suswa.git.pack.tests.build.instr = cases
-  Copy off sz -> build.copy off sz
-  Insert bs   -> build.insert bs
+  Copy off sz     -> build.copy off sz
+  Instr.Insert bs -> build.insert bs
 
 {{
 Git's OFS_DELTA distance encoding: big-endian 7-bit groups, each higher group
@@ -2267,7 +2269,7 @@ test> suswa.git.pack.tests.delta.basic = test.verify do
   use build copy
   use test ensureEqual
   src = toUtf8 "hello world"
-  instrs = [Copy 0 6, Insert (toUtf8 "brave "), Copy 6 5]
+  instrs = [Copy 0 6, Instr.Insert (toUtf8 "brave "), Copy 6 5]
   out = build.expected src instrs
   ensureEqual out (toUtf8 "hello brave world")
   ensureEqual (apply src (build.delta 11 (Bytes.size out) instrs)) out
@@ -2307,7 +2309,7 @@ test> suswa.git.pack.tests.delta.errors =
           apply src (delta 11 4 [Copy 0 5]))
       ensure
         (failsWith "exceeds the declared target size" do
-          apply src (delta 11 2 [Insert (toUtf8 "abc")]))
+          apply src (delta 11 2 [Instr.Insert (toUtf8 "abc")]))
     labeled "truncated and reserved instructions" do
       ensure
         (failsWith "reserved instruction 0" do apply src (hdr 11 1 ++ 0xs00))
@@ -2389,7 +2391,7 @@ suswa.git.pack.tests.gen.instr srcSize =
     off = natIn 0 srcSize
     sz = natIn 1 (srcSize - off + 1)
     Copy off sz
-  else Insert (Random.bytes (natIn 1 200))
+  else Instr.Insert (Random.bytes (natIn 1 200))
 
 suswa.git.pack.tests.gen.instrs : Nat ->{Random} [Instr]
 suswa.git.pack.tests.gen.instrs srcSize =
@@ -2679,7 +2681,7 @@ suswa.git.pack.tests.io.flipCase dir ids k =
   flipAt p (toText pos)
   labeled (join " " ["byte", toText pos, "of the pack flipped"]) do
     repo = Repo.open (io.path dir name)
-    results = List.map (id -> (id, catch do readObject repo id)) ids
+    results = List.map (id -> (id, catch do Repo.readObject repo id)) ids
     wrong = filter isWrong results
     failures = filter (cases (_, r) -> Either.isLeft r) results
     test.ensureEqual (size wrong) 0
@@ -2872,7 +2874,7 @@ suswa.git.pack.tests.io.hb.broken =
       "outside the pack"
   , mk
       "delta expecting another source size"
-      [Plain 3 base, OfsDelta 0 (delta 5 3 [Insert (toUtf8 "abc")])]
+      [Plain 3 base, OfsDelta 0 (delta 5 3 [Instr.Insert (toUtf8 "abc")])]
       [x, y]
       []
       y
@@ -2948,6 +2950,7 @@ suswa.git.pack.tests.io.hb.chainCheck : Text -> Nat ->{IO, Exception, Label} ()
 suswa.git.pack.tests.io.hb.chainCheck dir n =
   use Nat >
   use RawObject id
+  use Repo readObject
   use Text toUtf8
   use hb blob
   (entries, ids) = chain n
@@ -2969,7 +2972,7 @@ suswa.git.pack.tests.io.hb.checkBroken :
 suswa.git.pack.tests.io.hb.checkBroken dir c = labeled (Broken.label c) do
   install dir false (Broken.entries c) (Broken.ids c) (Broken.offsets c)
   repo = openRepo dir
-  ensure (failsWith (needle c) do readObject repo (readId c))
+  ensure (failsWith (needle c) do Repo.readObject repo (readId c))
 
 suswa.git.pack.tests.io.hb.commit : Bytes
 suswa.git.pack.tests.io.hb.commit =
@@ -3006,14 +3009,17 @@ suswa.git.pack.tests.io.hb.instrs1 : [Instr]
 suswa.git.pack.tests.io.hb.instrs1 =
   use Nat -
   [ Copy 0 1000
-  , Insert (Text.toUtf8 "inserted one\n")
+  , Instr.Insert (Text.toUtf8 "inserted one\n")
   , Copy 1000 (Bytes.size hb.base - 1000)
   ]
 
 suswa.git.pack.tests.io.hb.instrs2 : [Instr]
 suswa.git.pack.tests.io.hb.instrs2 =
   use Nat -
-  [Copy 0 500, Insert (Text.toUtf8 "two"), Copy 600 (Bytes.size b1 - 600)]
+  [ Copy 0 500
+  , Instr.Insert (Text.toUtf8 "two")
+  , Copy 600 (Bytes.size b1 - 600)
+  ]
 
 suswa.git.pack.tests.io.hb.matches : '{IO} [Result]
 suswa.git.pack.tests.io.hb.matches =
@@ -3027,7 +3033,7 @@ suswa.git.pack.tests.io.hbChecks dir =
   use Entry Plain
   use List map
   use ObjectId toHex
-  use Repo contains
+  use Repo contains readObject
   use Text join take
   use hb base blob
   use io path
@@ -3150,12 +3156,12 @@ suswa.git.pack.tests.io.history.insertAt i x ls =
   List.take i ls ++ [x] ++ List.drop i ls
 
 suswa.git.pack.tests.io.history.line : '{Random} Text
-suswa.git.pack.tests.io.history.line _ = git.tests.gen.text pool 30 50
+suswa.git.pack.tests.io.history.line _ = git.tests.gen.text history.pool 30 50
 
 {{
 Git writes, suswa reads: a seeded random history (70 commits editing six files
 in nested directories, plus an annotated and a lightweight tag), read back
-through {readObject} while loose, after
+through {Repo.readObject} while loose, after
 `git repack -a -d -f --depth=50 --window=250` (delta chains over 10 deep,
 checked with `git verify-pack -v`), after `--depth=3`, with new loose objects
 on top of a pack, and from a pack of REF_DELTA entries made by
@@ -3324,7 +3330,7 @@ suswa.git.pack.tests.io.loose.put dir content =
 suswa.git.pack.tests.io.loose.read :
   Text -> Text ->{IO, Exception} Optional RawObject
 suswa.git.pack.tests.io.loose.read dir hex = match ObjectId.fromHex hex with
-  Some id -> readObject (Repo.open (io.path dir "repo")) id
+  Some id -> Repo.readObject (Repo.open (io.path dir "repo")) id
   None    -> None
 
 suswa.git.pack.tests.io.loose.rewrite :
@@ -3563,7 +3569,7 @@ suswa.git.pack.tests.io.rescanChecks dir =
     ensureEqual (looseCount dir) 0
     ensureEqual (map (contains repoB) (take 5 ids)) (replicate 5 do true)
     ensureEqual (contains repoB (sha1Id "absent")) false
-    ensureEqual (readObject repoB (sha1Id "absent")) None
+    ensureEqual (Repo.readObject repoB (sha1Id "absent")) None
     ensureWith
       "the refreshed repo lists the new pack"
       (Map.size (packEntryKinds repoB) > 0)
@@ -3593,7 +3599,7 @@ suswa.git.pack.tests.io.rowDiff dir repo row =
           use RawObject body
           use Text join
           expected = readFile (FilePath (join "" [dir, "/out/", hex]))
-          match readObject repo id with
+          match Repo.readObject repo id with
             None -> Some (join " " [hex, ty, "missing"])
             Some raw ->
               if
@@ -3714,6 +3720,7 @@ suswa.git.store.GitStore.casRef :
   -> ObjectId
   ->{IO, Exception} Boolean
 suswa.git.store.GitStore.casRef store refName expected new =
+  use IO catchAll
   use Nat * + / < >=
   use Text ++
   use internal parentOf
@@ -3770,7 +3777,7 @@ suswa.git.store.GitStore.casRef store refName expected new =
               ++ lockPath)
             name
         else
-          jitter = match Bytes.at 0 (randomBytes 1) with
+          jitter = match Bytes.at 0 (IO.randomBytes 1) with
             Some b -> delay * b / 512
             None   -> 0
           step = delay + jitter
@@ -3919,7 +3926,7 @@ suswa.git.store.GitStore.openWith staleLockSeconds path =
       writerLock
       pid
       5000000
-  match catchAll rest with
+  match IO.catchAll rest with
     Right store -> store
     Left e      ->
       releaseWriter writerLock pid
@@ -3942,9 +3949,10 @@ not durable.
 }}
 suswa.git.store.GitStore.put : GitStore -> Object ->{IO, Exception} ObjectId
 suswa.git.store.GitStore.put store o =
+  use IO catchAll
   use List +:
   use Text ++
-  use internal parentOf
+  use internal parentOf touch
   id = Object.id o
   path = GitStore.objectPath store id
   dir = parentOf path
@@ -3953,7 +3961,7 @@ suswa.git.store.GitStore.put store o =
     id
   else
     created = makeDirs dir
-    tmp = dir ++ "/tmp_obj_" ++ Bytes.toHex (randomBytes 8)
+    tmp = dir ++ "/tmp_obj_" ++ Bytes.toHex (IO.randomBytes 8)
     libc = GitStore.libc store
     written = catchAll do
       writeFile (FilePath tmp) (deflate o)
@@ -4017,6 +4025,7 @@ again and the failure is raised.
 suswa.git.store.GitStore.syncObjects : GitStore ->{IO, Exception} ()
 suswa.git.store.GitStore.syncObjects store =
   use Exception raise
+  use IO catchAll
   lock = syncLock store
   touched = GitStore.touched store
   libc = GitStore.libc store
@@ -4026,7 +4035,7 @@ suswa.git.store.GitStore.syncObjects store =
     match catchAll do fsyncPath libc d with
       Right _  -> ()
       Left err ->
-        touch store [d]
+        internal.touch store [d]
         raise err
   result = catchAll do List.foreach syncOne (Set.toList (Ref.read touched))
   MVar.put lock ()
@@ -4055,6 +4064,7 @@ and the exclusive create.
 suswa.git.store.internal.acquireWriter :
   Libc -> Text -> Text ->{IO, Exception} ()
 suswa.git.store.internal.acquireWriter libc path pid =
+  use IO catchAll
   use Nat - ==
   use Text ++
   attempt n =
@@ -4195,6 +4205,7 @@ suswa.git.store.internal.CatFile.stop : CatFile ->{IO} ()
 suswa.git.store.internal.CatFile.stop c =
   use CatFile process
   use Handle close
+  use IO catchAll
   _ = catchAll do close (CatFile.input c)
   Process.kill (process c)
   _ = Process.wait (process c)
@@ -4229,7 +4240,7 @@ Reads `h` until end of file, keeping the last 4 KiB in `tail`. Never raises.
 }}
 suswa.git.store.internal.drain : Handle -> Ref {IO} Bytes ->{IO} ()
 suswa.git.store.internal.drain h tail =
-  match catchAll do getSomeBytes h 4096 with
+  match IO.catchAll do getSomeBytes h 4096 with
     Right bs | Bytes.size bs Nat.> 0 ->
       keep t =
         use Bytes ++
@@ -4469,7 +4480,7 @@ suswa.git.store.internal.releaseWriter : Text -> Text ->{IO} ()
 suswa.git.store.internal.releaseWriter path pid =
   use Text ==
   _ = 
-    catchAll do
+    IO.catchAll do
       if trim (readFileUtf8 (FilePath path)) == pid then
         removeFile (FilePath path)
       else ()
@@ -4594,6 +4605,7 @@ suswa.git.store.internal.withReader :
   GitStore -> (CatFile ->{IO, Exception} a) ->{IO, Exception} a
 suswa.git.store.internal.withReader store f =
   use GitStore gitDir
+  use IO catchAll
   use MVar put
   use Text ++
   mv = GitStore.reader store
@@ -4624,19 +4636,20 @@ only writer).
 suswa.git.store.tests.crashWriter : '{IO, Exception} ()
 suswa.git.store.tests.crashWriter =
   do
-    repo = match getArgs() with
+    repo = match IO.getArgs() with
       [r] -> r
       _   -> raiseGeneric "usage: crashWriter <repo>" ()
     store = GitStore.open repo
     main = RefName "refs/heads/main"
     loop i =
       use GitStore casRef put ref
+      use Mode File
       use Nat % + toText
       use Object Blob
       use Text toUtf8
       use io person
       prev = ref store main
-      blob = put store (Blob (randomBytes 4096 Bytes.++ toUtf8 (toText i)))
+      blob = put store (Blob (IO.randomBytes 4096 Bytes.++ toUtf8 (toText i)))
       note = put store (Blob (toUtf8 (toText i)))
       tree =
         put store (Tree [TreeEntry File "data" blob, TreeEntry File "i" note])
@@ -4775,7 +4788,7 @@ suswa.git.store.tests.io.commitOn store msg parents =
   use GitStore put
   use io person
   blob = put store (Object.Blob (Text.toUtf8 msg))
-  tree = put store (Tree [TreeEntry File "f" blob])
+  tree = put store (Tree [TreeEntry Mode.File "f" blob])
   put store (Commit (CommitData tree parents person person [] msg))
 
 suswa.git.store.tests.io.concurrentWriters : '{IO, Exception} [Result]
@@ -4859,7 +4872,7 @@ suswa.git.store.tests.io.crashChecks dir =
   _ = casRef store main None c1
   close store
   full = Blob (Text.toUtf8 "deflated in full, never renamed")
-  half = Blob (randomBytes 20000)
+  half = Blob (IO.randomBytes 20000)
   tmpOf o name =
     d = internal.parentOf (GitStore.objectPath store (id o))
     _ = makeDirs d
@@ -4936,6 +4949,7 @@ suswa.git.store.tests.io.gen.graph _ =
   blobIds = map id blobs
   pickEntries : [ObjectId] -> [TreeEntry]
   pickEntries trees =
+    use Mode File
     use Text ==
     pool = map (i -> (File, i)) blobIds ++ map (i -> (Directory, i)) trees
     pick _ =
@@ -5083,7 +5097,7 @@ suswa.git.store.tests.io.killChecks ucm writerUc dir =
           waitForProgress (n - 1)
         else ()
     waitForProgress 600
-    sleepMicroseconds (1000 * getOrElse 0 (Bytes.at 0 (randomBytes 1)))
+    sleepMicroseconds (1000 * getOrElse 0 (Bytes.at 0 (IO.randomBytes 1)))
     _ = sh ("kill -9 " ++ pid)
     _ = Process.wait p
     store = GitStore.openWith 0 repo
@@ -5327,7 +5341,7 @@ suswa.git.store.tests.io.raceRounds dir rounds unisonWriters gitWriters =
     work = cases
       (new, j) ->
         if j < unisonWriters then
-          delay = 200 * Optional.getOrElse 0 (Bytes.at 0 (randomBytes 1))
+          delay = 200 * Optional.getOrElse 0 (Bytes.at 0 (IO.randomBytes 1))
           sleepMicroseconds delay
           (casRef store r (Some old) new, false, new, false)
         else
@@ -6277,7 +6291,7 @@ suswa.git.tests.gen.messageOf = cases
 
 suswa.git.tests.gen.mode : '{Random} Mode
 suswa.git.tests.gen.mode _ =
-  Random.oneOf [File, Executable, Symlink, Directory, Gitlink]
+  Random.oneOf [Mode.File, Executable, Symlink, Directory, Gitlink]
 
 {{
 A random blob, tree or commit.
@@ -6818,6 +6832,7 @@ suswa.git.tests.io.sh cmd =
 
 suswa.git.tests.io.treeChecks : Text ->{IO, Exception, Label} ()
 suswa.git.tests.io.treeChecks dir =
+  use Mode File
   use Object Blob id
   use Text toUtf8
   use test ensureEqual
@@ -6857,7 +6872,7 @@ suswa.git.tests.io.treeLine : TreeEntry -> Text
 suswa.git.tests.io.treeLine e =
   kind = match TreeEntry.mode e with
     Directory  -> "040000 tree"
-    File       -> "100644 blob"
+    Mode.File  -> "100644 blob"
     Executable -> "100755 blob"
     Symlink    -> "120000 blob"
     Gitlink    -> "160000 commit"
@@ -6887,7 +6902,7 @@ test> suswa.git.tests.Mode.tests.text =
     use List map
     use Mode fromText toText
     use test ensureEqual
-    modes = [File, Executable, Symlink, Directory, Gitlink]
+    modes = [Mode.File, Executable, Symlink, Directory, Gitlink]
     labeled "spellings" do
       ensureEqual
         (map toText modes) ["100644", "100755", "120000", "40000", "160000"]
@@ -6972,6 +6987,7 @@ test> suswa.git.tests.Object.tests.knownIds =
 test> suswa.git.tests.Object.tests.treeSort = 
   test.verify do
     use Bytes ++
+    use Mode File
     use Object body
     use pure id
     use test ensureEqual

@@ -350,11 +350,12 @@ Three steps, each with its own protection:
 | Request | Answer |
 |---|---|
 | `GET /health` | `{"ok":true}` |
-| `GET /`, `/app.css`, `/app.js`, `/render.js`, `/favicon.svg` | the page; no other file is served |
+| `GET /`, `/app.css`, `/app.js`, `/render.js`, `/panel.js`, `/panel.wasm`, `/favicon.svg` | the page; no other file is served |
 | any of these paths after `/v/<id>` | the same, from that version (see New versions) |
 | `GET /chats/<number>` | `{turns, waiting, working, turn, problem}`, the last 50 turns. `turn` is null or `{elapsed, attempts, size, reasoning, text}`: milliseconds since it opened, starts, how many of `waiting` are in it, and what the model has written so far |
 | `GET /chats/<number>/after/<turnId>` | the same, with only turns newer than that one |
 | `GET /chats/<number>/prompts/<turnId>` | what the model was given in that turn (see Prompts) |
+| `GET /chats/<number>/prompts/<turnId>/given` | the same, sorted for the page's panel, as a Unison value (see The panel) |
 | `POST /chats/<number>/messages` `{"text":.., "key":..}` | 202 `{"accepted":true}`. `key` is optional, 1 to 100 characters |
 | `POST /images`, a PNG or JPEG file as `image/png` or `image/jpeg` | 201 `{"image":"<SHA-256>.png"}`. At most 10 MB (413). 501 if the model can't see images |
 | `GET /images/<name>` | the image |
@@ -399,7 +400,7 @@ one memory for everything.
   become their alternative text, relative links become text, and a link shows
   the host it leads to. Blocks of HTML appear in a box, set apart from the
   agent's own words. MathML is shown; TeX is kept as code, not typeset.
-- The content security policy allows only the page's own script and style
+- The content security policy allows only the page's own script, WebAssembly and style
   sheet, requests to the service, and images stored there. Other hosts are blocked.
 - Images are dropped anywhere on the page or pasted, up to 8 in a message. The
   page redraws each one as PNG or JPEG, at most 1540 pixels long, which also
@@ -415,6 +416,24 @@ one memory for everything.
   sits beside the question, so it takes no line of its own. The
   page follows the end until the start of the answer reaches the top, and stops
   when the reader scrolls away or opens the reasoning.
+
+### The panel
+
+"What the model was given" is a trial of a page written in Unison (`suswa.web`),
+with [Proscenium](https://share.unison-lang.org/@dfreeman/proscenium), compiled to
+WebAssembly by [Warp](https://share.unison-lang.org/@dfreeman/warp) (`:web_panel`).
+`app.ts` loads it when it is first opened.
+
+- The service sorts a kept prompt into a `suswa.web.Given` (`given.ofPrompt`) and
+  sends it as a serialized Unison value, with the hash of its type
+  (`given.encode`). The page has the same type. If the hash is another one, it
+  says that the page has to be reloaded.
+- The page only reads such values. It must not send any that the service loads
+  without checks, because a value can contain code (see Code).
+- The value is written in version 4 of UCM's format. Warp 1.3.0 can't read 5.
+- Warp counts UTF-16 units in a `Text`, so `Text.take` can cut an emoji in two.
+  The service does all work on text, and the panel only shows it.
+- `given.view` is tested without a browser (`suswa.web.given.tests`).
 
 ## Tests
 
@@ -443,6 +462,8 @@ one memory for everything.
 - `bazel test //:local_models_test`: loading on demand, unloading,
   a crash, another model in the middle of an answer, one that can't be loaded,
   and a killed service, with stand-ins for model servers.
+- `bazel test //:web_panel_test`: the compiled panel in headless Chrome, under the
+  service's content policy. Manual, because it needs Chrome.
 - `bazel test //:web_render_test`: `render.ts` in headless
   Chrome, with attacks and hostile sizes. Manual, because it needs Chrome.
 - `bazel test //:local_model_test --test_output=all`: real turns
