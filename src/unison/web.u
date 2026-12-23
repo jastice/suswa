@@ -217,8 +217,7 @@ suswa.web.given.decodeWith load bytes =
 
 {{
 What the service sends the page: the type of the value and the value, as Unison
-serializes them. {decodeWith} reads it. The format is version 4, the newest
-that the page's compiler (Warp) can read; UCM also writes 5.
+serializes them. {decodeWith} reads it. The format is version 4, UCM's default.
 }}
 suswa.web.given.encode : Given -> Bytes
 suswa.web.given.encode g =

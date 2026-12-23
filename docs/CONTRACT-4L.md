@@ -421,7 +421,8 @@ one memory for everything.
 
 "What the model was given" is a trial of a page written in Unison (`suswa.web`),
 with [Proscenium](https://share.unison-lang.org/@dfreeman/proscenium), compiled to
-WebAssembly by [Warp](https://share.unison-lang.org/@dfreeman/warp) (`:web_panel`).
+WebAssembly by a changed [Warp](https://share.unison-lang.org/@dfreeman/warp)
+(`:web_panel`).
 `app.ts` loads it when it is first opened.
 
 - The service sorts a kept prompt into a `suswa.web.Given` (`given.ofPrompt`) and
@@ -430,9 +431,11 @@ WebAssembly by [Warp](https://share.unison-lang.org/@dfreeman/warp) (`:web_panel
   says that the page has to be reloaded.
 - The page only reads such values. It must not send any that the service loads
   without checks, because a value can contain code (see Code).
-- The value is written in version 4 of UCM's format. Warp 1.3.0 can't read 5.
-- Warp counts UTF-16 units in a `Text`, so `Text.take` can cut an emoji in two.
-  The service does all work on text, and the panel only shows it.
+- Warp is our copy of 1.4.2, the project `warp` in `codebase/`
+  (`lib.suswa_warp_1_4_2` in `suswa`). There a `Text` is a sequence of
+  characters, as in UCM, and values are read in versions 4 and 5 of UCM's
+  format. `SuswaChanges` in that project lists the changes and how to make more.
+- Code with anonymous records (`{ x : 1 }`) doesn't compile for the page yet.
 - `given.view` is tested without a browser (`suswa.web.given.tests`).
 
 ## Tests
