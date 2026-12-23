@@ -17,6 +17,11 @@ The Unison codebase stores the libraries the project depends on, as published on
 
 ## Other files
 
+- The memory prompts (`suswa.turn.viewText`, `suswa.tree.buildPrompt` and what it
+  uses) and the way lines are merged in pairs: adapted from
+  [VictorTaelin/uniichat](https://github.com/VictorTaelin/uniichat)
+  (`prompt.txt`, `Memory.ts`), Apache 2.0. Changed: suswa's names, IDs from content
+  hashes, and a merge sees only finer lines of its own messages.
 - `agent/skills/okf/scripts/validate.sh`: from
   [fabricioctelles/skills](https://github.com/fabricioctelles/skills), Apache
   2.0 (`LICENSE` next to it).

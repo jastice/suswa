@@ -225,7 +225,7 @@ function reasoningNode(text: string, open: boolean): HTMLDetailsElement {
 // The first message is the memory, one block for each entry, and an entry's first
 // line says what it is. Only that line counts: the text below it can say anything.
 function sortPrompt(p: Prompt, asked: readonly Message[]): [name: string, items: string[]][] {
-  const memory: string[] = [], past: string[] = [], now: string[] = [];
+  const memory: string[] = [], lines: string[] = [], past: string[] = [], now: string[] = [];
   const first = (p.messages[0]?.blocks ?? []).flatMap((b) => b.type === "text" ? [b.text] : []);
   // This turn's messages, found from the end, since the same words may have been sent before.
   const mineNow = new Set<number>();
@@ -236,6 +236,8 @@ function sortPrompt(p: Prompt, asked: readonly Message[]): [name: string, items:
     if (mineNow.has(i)) now.push(text);
     // How to read the memory, then what stands for older messages, and the notes.
     else if (i === 0 || /^\[((summary|node|leaf|report|tombstone) |assistant\]\nnote: )/.test(text)) memory.push(text);
+    // Its lines, `<id>|<text>`, as one list.
+    else if (/^[0-9a-f]{12}\|/.test(text)) lines.push(text);
     else if (/^\[(user|assistant|system|tool)\]\n/.test(text)) past.push(text);
     else now.push(text); // the end of the memory, and what a retry is told
   });
@@ -255,7 +257,7 @@ function sortPrompt(p: Prompt, asked: readonly Message[]): [name: string, items:
   return [
     ["System prompt", [p.system]],
     ["Tools", p.tools.map((t) => t.name + "\n" + t.description + "\n" + JSON.stringify(t.schema))],
-    ["Memory", memory],
+    ["Memory", lines.length ? [...memory, lines.join("")] : memory],
     ["Previous messages", past],
     ["This message", now],
     ["Tool calls and results", steps],

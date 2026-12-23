@@ -4,9 +4,9 @@
 
 An agent with a memory that doesn't forget, written in
 [Unison](https://www.unison-lang.org/). Conversations are kept as a
-content-addressed tree of summaries stored as git objects, so the agent sees
-recent messages in full, older ones summarized, and can zoom back into any of
-them.
+content-addressed tree of one-line summaries stored as git objects. The agent sees
+the whole chat: recent messages with a line each, older ones with a line for
+more and more of them, and it can zoom from any line back to the full messages.
 
 It is an experiment, not a product. It runs in three shapes:
 

@@ -123,7 +123,7 @@ def blocks_text(messages):
 
 class ScriptedModel(BaseHTTPRequestHandler):
     """Sometimes a note first, always a reply. A request without tools is a summary
-    job: the summary lists the messages it covers."""
+    job: the summary lists the messages it covers. No view gets so long that lines are merged."""
     last_view, n = "", 0
 
     def log_message(self, *a):
@@ -171,7 +171,8 @@ def crash(launcher, state):
             killer.start()
             while killer.is_alive():
                 n += 1
-                text = "msg-%d." % n
+                # Every third one is too long to be its own line.
+                text = "msg-%d." % n + " and more" * (70 if n % 3 == 0 else 0)
                 try:
                     (accepted if s.say(text) else unsure).append(text)
                 except OSError:
@@ -199,7 +200,7 @@ def crash(launcher, state):
         s.say("msg-probe.")
         s.wait(30, lambda: len(s.turns()) > len(turns) and not s.chat()["waiting"], "the probe")
         view = ScriptedModel.last_view
-        for t in got:
+        for t in (t.split()[0] for t in got):
             check(view.count(t) == 1, "memory holds %s %d times" % (t, view.count(t)))
         fsck = subprocess.run(["git", "--git-dir", os.path.join(state, "memory.git"), "fsck", "--full"], capture_output=True, text=True)
         check(fsck.returncode == 0, "git fsck: " + fsck.stderr)
@@ -384,7 +385,7 @@ class StreamModel(BaseHTTPRequestHandler):
     function to wait for, or "break", which drops the connection. The bytes go out
     in small pieces, cut inside lines and characters."""
     protocol_version = "HTTP/1.1"
-    scripts, requests, piece, pause = [], [], 7, 0
+    scripts, requests, piece, pause, broken = [], [], 7, 0, False
 
     def log_message(self, *a):
         pass
@@ -403,6 +404,9 @@ class StreamModel(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers["content-length"])))
         cls.requests.append(req)
         messages_api = self.path == "/v1/messages"
+        if cls.broken and not req.get("tools"):
+            self.send_error(400)
+            return
         script = cls.scripts.pop(0) if req.get("tools") else [("reasoning", "Short."), ("text", "A summary: “ä”\n- one 🙂")]
         self.send_response(200)
         self.send_header("content-type", "text/event-stream; charset=utf-8")
@@ -472,7 +476,7 @@ def stream(launcher, state):
 
 def stream_with(launcher, state, api):
     class Model(StreamModel):
-        scripts, requests = [], []
+        scripts, requests, broken = [], [], False
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -526,11 +530,28 @@ def stream_with(launcher, state, api):
 
         # Summary jobs go through the same client, without tools.
         Model.scripts[:] = [[("text", "Read %d." % i)] for i in range(80)]
+        # Only long messages need the model for their line.
         for i in range(45):
-            check(s.say("day %d" % i), "refused")
+            check(s.say("day %d" % i + " and on" * (100 if i % 9 == 0 else 0)), "refused")
         s.wait(30, lambda: not s.chat()["waiting"], api + ": the diary turns")
         s.wait(30, lambda: s.jobs("done") and not s.jobs("pending"), api + ": the summary jobs")
         check(not s.jobs("failed"), api + ": summary jobs failed: %s" % failures(state))
+        # The line of a long message takes its place, in one line.
+        Model.scripts[:] = [[("text", "Fine.")]]
+        check(s.say("how was it?"), "refused")
+        s.wait(20, lambda: not s.chat()["waiting"], api + ": the turn after the diary")
+        view = json.dumps([q for q in Model.requests if q.get("tools")][-1]["messages"], ensure_ascii=False)
+        check("|A summary: “ä” - one 🙂" in view and "and on and on" not in view, api + ": the view: %s" % view[-3000:])
+
+        # A summary job that fails isn't tried again and again.
+        s.wait(30, lambda: not s.jobs("pending"), api + ": the jobs of the last turn")
+        before, Model.broken, Model.scripts[:] = len(Model.requests), True, [[("text", "Noted.")]]
+        check(s.say("a long one" + " and so on" * 80), "refused")
+        s.wait(20, lambda: s.jobs("failed"), api + ": a failed summary job")
+        time.sleep(4)
+        tries = [q for q in Model.requests[before:] if not q.get("tools")]
+        check(1 <= len(tries) <= 3, api + ": %d tries of a failing job" % len(tries))
+        Model.broken = False
 
         s.kill()
         s.start()
