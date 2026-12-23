@@ -43,13 +43,21 @@ Stop a service that was started by hand first, since both want port 8790.
 
 - `install` builds the service and copies its runfiles tree to
   `~/.local/share/suswa/service`, which the agent runs. So it needs neither Bazel
-  nor the checkout, and a later build changes nothing until you install again.
+  nor the checkout, and a later build changes nothing until you deploy it.
   `muse-inference`, git and Obsidian are still the machine's own.
 - launchd doesn't pass on your shell's environment. Put settings in
   `service.env`.
 - To restart it: `launchctl kickstart -k gui/$(id -u)/local.suswa`.
-- `bazel run //:swap` loads a new build into it as usual, but only until the next
-  restart. To keep a build, run `install` again.
+- `local/launchd.sh update` deploys a new build without a restart: it puts the
+  build in place of the installed copy and swaps it into the running service (see
+  [New versions](#new-versions)), with the agent's settings, not your shell's. If
+  the service doesn't take it, the old copy stays. A build with another UCM, or
+  one that the service refuses, needs `install`.
+- `local/launchd.sh rollback` restarts the service with the copy from before the
+  last `update`, for a build that swapped in but doesn't work. `install` drops
+  that copy.
+- `bazel run //:swap` also works, but only until the next restart, and the version
+  it loads uses files in Bazel's directories.
 
 ## New versions
 
