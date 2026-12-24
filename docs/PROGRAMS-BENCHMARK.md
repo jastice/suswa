@@ -31,8 +31,9 @@ bazel test //:local_programs_nano_test --nocache_test_results --test_output=all 
 - **Right answers**: the answer has the expected words and numbers in it. It isn't
   checked that a program calculated them.
 
-**Reasoning effort** is `low`, the service's default (`SUSWA_EFFORT`), where
-nothing else is said. For another, add `--test_env=SUSWA_EFFORT=medium`.
+**Reasoning effort** of the local models was `low` where nothing else is said. That
+was the service's default (`SUSWA_EFFORT`) at the time. It is `medium` since these
+results, so to repeat the runs at `low`, add `--test_env=SUSWA_EFFORT=low`.
 `muse-inference` puts it in Glimmer's prompt. Whether ds4 acts on it wasn't checked.
 The Claude subagents were given none; they most likely ran at `medium`.
 
@@ -129,8 +130,8 @@ steps.
 
 ## Open questions
 
-- Whether `medium` should be the service's default. It also applies to summaries,
-  whose quality and time weren't looked at, and a change makes new ones.
+- What `medium` does to summaries. The default applies to them too, and their
+  quality and time weren't looked at.
 - Nano at a higher effort.
 - Twelve questions, a run or two each, are too few to see small improvements. First,
   more questions, with some kept aside, and several runs of each.

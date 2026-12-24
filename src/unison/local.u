@@ -313,7 +313,7 @@ Settings of the local service, from environment variables
 * `model`: the model server and model (`SUSWA_MODEL_URL`, `SUSWA_MODEL`,
   `SUSWA_MODEL_KEY`) and how much it thinks, for replies and summaries
   (`SUSWA_EFFORT`: `low`, `medium`, `high`, `xhigh`, or `default` for the
-  model's own; `low` if unset). One try per call: the turn as a whole is
+  model's own; `medium` if unset). One try per call: the turn as a whole is
   retried.
 * `build`: which weights the model runs, such as `bf16 4bc2b405`
   (`SUSWA_MODEL_BUILD`). Part of the compactor's identity, so summaries made by
@@ -7506,7 +7506,7 @@ suswa.local.Settings.parse env =
     key = if isSome server then "none" else required "SUSWA_MODEL_KEY"
     name = required "SUSWA_MODEL"
     level =
-      match getOrElse "low" (get "SUSWA_EFFORT") with
+      match getOrElse "medium" (get "SUSWA_EFFORT") with
         "default" -> None
         e| List.contains e ["low", "medium", "high", "xhigh"]  -> Some e
         _ -> throw "SUSWA_EFFORT must be low, medium, high, xhigh or default"
@@ -9108,7 +9108,7 @@ test> suswa.local.tests.settingsParse =
         None
         None
         []
-    ensureEqual (parse env) (Right (expected (Some "low") false))
+    ensureEqual (parse env) (Right (expected (Some "medium") false))
     ensureEqual
       (parse (insert "SUSWA_EFFORT" "high" env))
       (Right (expected (Some "high") false))
@@ -9120,7 +9120,7 @@ test> suswa.local.tests.settingsParse =
       (Left "SUSWA_EFFORT must be low, medium, high, xhigh or default")
     ensureEqual
       (parse (insert "SUSWA_IMAGES" "yes" env))
-      (Right (expected (Some "low") true))
+      (Right (expected (Some "medium") true))
     ensureEqual
       (parse (insert "SUSWA_IMAGES" "1" env))
       (Left "SUSWA_IMAGES must be yes or no")
@@ -9136,7 +9136,7 @@ test> suswa.local.tests.settingsParse =
         |> insert "SUSWA_MODEL_STAMP" "1 2"
         |> insert "SUSWA_MODEL_KEEP_SECONDS" "60"
     labeled "an address wins over a server to start" do
-      ensureEqual (parse started) (Right (expected (Some "low") false))
+      ensureEqual (parse started) (Right (expected (Some "medium") false))
     labeled "a server to start gets no key" do
       match parse
         (started |> delete "SUSWA_MODEL_URL" |> delete "SUSWA_MODEL_KEY") with

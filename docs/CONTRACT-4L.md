@@ -127,7 +127,7 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_MODEL_API` | `anthropic` | `anthropic` (`/v1/messages`) or `openai` (`/v1/chat/completions`, `suswa.model.openai`) |
 | `SUSWA_SAMPLING` | none | with `openai`: `name=number` pairs sent in each request, separated by spaces. Without it `muse-inference` decodes greedily |
 | `SUSWA_MODEL_BUILD` | empty | precision and revision of the weights; part of the compactor ID |
-| `SUSWA_EFFORT` | `low` | how much the model thinks, for replies and summaries: `low`, `medium`, `high`, `xhigh`, or `default` for the model's own. Part of the compactor ID, so changing it makes new summaries |
+| `SUSWA_EFFORT` | `medium` | how much the model thinks, for replies and summaries: `low`, `medium`, `high`, `xhigh`, or `default` for the model's own. Part of the compactor ID, so changing it makes new summaries |
 | `SUSWA_IMAGES` | `no` | `yes` if the model can see images. Otherwise the service takes none |
 | `SUSWA_PORT` | 8790 | |
 | `SUSWA_HOSTS` | none | further `Host` values to answer, comma-separated (the Tailscale name). From there one has to sign in |
