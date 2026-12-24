@@ -498,7 +498,9 @@ suswa.files.internal.seen how paths =
   go fields acc =
     match fields with
       path +: (kind +: (size +: (time +: (day +: (problem +: rest))))) ->
-        go rest (acc :+ Seen path kind (nat size) (nat time) day (nat problem))
+        go
+          rest
+          (acc :+ Seen.Seen path kind (nat size) (nat time) day (nat problem))
       _ -> acc
   go (Text.split ?\0 (getOrElse "" (internal.utf8 20000000 out))) []
 
@@ -523,7 +525,7 @@ suswa.files.internal.spotlight folder query =
   List.dropEnd 1 paths
 
 suswa.files.internal.unanswered : Text -> Seen
-suswa.files.internal.unanswered path = Seen path "o" 0 0 "" 60
+suswa.files.internal.unanswered path = Seen.Seen path "o" 0 0 "" 60
 
 {{
 Text from the output of a program that was taken up to `most` bytes, so its
@@ -1107,7 +1109,7 @@ suswa.files.tests.reads =
           ask paths =
             map
               (p ->
-                (if endsWith "/Desktop" p then Seen p "o" 0 0 "" 2
+                (if endsWith "/Desktop" p then Seen.Seen p "o" 0 0 "" 2
                 else internal.unanswered p))
               paths
           answer paths = if paths === [dir] then look paths else ask paths

@@ -82,22 +82,49 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .problem details p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .problem button { font: inherit; font-weight: 500; padding: 7px 14px; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
 
-/* The model's reasoning: a small icon that opens it. It takes no line of its own: it sits in
+/* The model's reasoning and tool calls: a small icon that opens them. It takes no line of its own: it sits in
    the space that .mine leaves free at the left, level with the end of the question. */
 .reasoning { margin: -34px 0 10px; color: var(--soft); }
-.reasoning summary {
+.reasoning > summary {
   display: grid; place-items: center; width: 24px; height: 24px; margin-left: -4px;
-  border-radius: 6px; cursor: pointer; list-style: none; opacity: .65;
+  border-radius: 6px; opacity: .65;
 }
 .reasoning summary::-webkit-details-marker { display: none; }
-.reasoning[open] summary, .reasoning summary:is(:hover, :focus-visible) { opacity: 1; }
-.reasoning[open] summary { color: var(--accent); }
+.reasoning summary { cursor: pointer; list-style: none; }
+.reasoning[open] > summary, .reasoning > summary:is(:hover, :focus-visible) { opacity: 1; }
+.reasoning[open] > summary { color: var(--accent); }
 .thoughts {
   max-height: 45dvh; margin: 10px 0 14px; padding: 2px 0 2px 14px; overflow-y: auto; border-left: 2px solid var(--line);
   font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 /* Turned around, a box starts at its end and stays there while it grows. */
 .thoughts.live { display: flex; flex-direction: column-reverse; }
+.thoughts > div > * { display: block; }
+.thoughts > div > * + * { margin-top: 10px; }
+.thoughts img { max-width: 100%; max-height: 160px; border-radius: 8px; }
+.thoughts .remark { color: var(--ink); }
+.thoughts .quiet { font-size: 13px; }
+/* A tool call: a line that opens to what was sent and what came back. */
+.reasoning .call { border: 1px solid var(--line); border-radius: 8px; background: var(--source); }
+.reasoning .call summary {
+  display: flex; align-items: baseline; gap: 8px; padding: 6px 10px;
+  border-radius: 8px; color: var(--ink); font-size: 13px; white-space: nowrap;
+}
+.reasoning .call summary::before { content: "\203a"; color: var(--soft); }
+.reasoning .call[open] summary::before { rotate: 90deg; }
+.call .tool { font-weight: 500; }
+.call .failed { color: var(--bad); }
+.call .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--soft); font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.call pre {
+  max-height: 40dvh; margin: 0; padding: 9px 12px; overflow: auto; border-top: 1px solid var(--line); color: var(--ink);
+  font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* Who opens a call gets it in the page's own scroll, not in a third one. */
+.thoughts:has(.call[open]) { max-height: none; }
+.call .code { background: var(--code); }
+.call .bad { color: var(--bad); }
+.call > .quiet { display: block; padding: 8px 12px; border-top: 1px solid var(--line); }
+
 /* What the model was given: a second icon, right of the reasoning's or in its place. */
 .given {
   display: grid; place-items: center; width: 24px; height: 24px; margin: -34px 0 10px -4px; padding: 0;
@@ -127,9 +154,9 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .part.pics { justify-content: flex-start; }
 .part > img { display: block; max-width: 100%; max-height: 160px; margin: 4px 0; border-radius: 8px; }
 /* A bigger target for fingers, in the same place. */
-@media (pointer: coarse) { .reasoning summary { position: relative; } .reasoning summary::after { content: ""; position: absolute; inset: -10px; }
+@media (pointer: coarse) { .reasoning > summary { position: relative; } .reasoning > summary::after { content: ""; position: absolute; inset: -10px; }
   .given { position: relative; } .given::after { content: ""; position: absolute; inset: -10px; }
-  .given:has(+ .reasoning)::after { left: -1px; } .given + .reasoning summary::after { right: -1px; } }
+  .given:has(+ .reasoning)::after { left: -1px; } .given + .reasoning > summary::after { right: -1px; } }
 
 /* A reply */
 .reply { margin: 0 0 28px; overflow-wrap: break-word; }
