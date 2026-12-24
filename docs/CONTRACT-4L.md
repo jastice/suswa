@@ -136,6 +136,7 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_TURN_TIMEOUT_SECONDS` | 1800 | limit for one attempt at a turn |
 | `SUSWA_VAULTS` | none | names of the Obsidian vaults the agent may search and read, comma-separated, the default one first. Without it there are no knowledge tools |
 | `SUSWA_OBSIDIAN` | `/usr/local/bin/obsidian` | Obsidian's command line program |
+| `SUSWA_OBSIDIAN_START` | `/usr/bin/open`, `-g`, `-b`, `md.obsidian` | the command that starts Obsidian if it doesn't run, one line for the program and for each argument |
 | `SUSWA_SEARCH` | none; `keenable,exa` in the env files | the search engines the agent may use, in the order in which they are asked (see [Web](#web)). `none` or unset: no access to the web |
 | `SUSWA_KEENABLE_KEY`, `SUSWA_EXA_KEY` | none | an engine's API key. Without it the engine's free access without an account is used |
 | `SUSWA_KEENABLE_MONTHLY`, `SUSWA_EXA_MONTHLY` | 100000, 1000 | the most requests in a month with the key. Raise it to allow requests that cost money |
@@ -218,6 +219,8 @@ Before each model call of a turn, `Service.keepPrompt` writes the request to
 `prompts/<turn>.json`, for the page to show. A request repeats the one before and
 adds to it, so only the last one is kept.
 
+- When the model has called tools, the request is written again with these calls
+  at its end, before they run. So the page can show a program while it runs.
 - It is the loop's request, before it is turned into one of the two APIs.
   Pictures are only named, in `images`.
 - The first message has one block per entry of the memory view, so the service can
@@ -324,8 +327,10 @@ it, or without `run` the model gets two tools; documents are named `vault:folder
 
 - **Obsidian's own program does the work** ([its documentation](https://obsidian.md/cli)),
   so there is no index of ours. It must be turned on in Obsidian's settings. It
-  talks to the running app and starts it if needed. Only `vaults`, `files`,
+  only talks to the running app. Only `vaults`, `files`,
   `search` and `read` are called; it could also change notes.
+- **Obsidian is started if it doesn't run**, in the background, when the model
+  first searches or reads, or a person opens a note (`SUSWA_OBSIDIAN_START`).
 - **A vault that isn't open gets opened, with a window on the Mac**, when the
   model first searches or reads it. Its answers are wrong until it is open, so
   the handler waits until `files total` gives a number, at most about 20 s.
@@ -560,6 +565,7 @@ bazel run //:passkey -- remove <ID>    # also ends its sessions
 | `GET /chats/<number>` | `Read`: the chat with its last 50 turns |
 | `GET /chats/<number>/after/<turnId>` | `Read`: the same, with only turns newer than that one |
 | `GET /chats/<number>/prompts/<turnId>` | `Prompt`: what the model was given in that turn (see Prompts) |
+| `GET /chats/<number>/steps/<turnId>` | `Steps`: only what the model did in that turn, from the same file |
 | `POST /chats/<number>/messages` `{"key":.., "text":..}` | `Send`: answered once the message is on disk. `key` has 1 to 100 characters |
 | `POST /chats/<number>/notes` `{"from":.., "note":..}` | `Note`: a note's ID and Markdown. `note` is its ID, or if `from` is the ID of a note, what a link in that one says |
 | `POST /chats/<number>/retry` `{}` | `Retry`: starts a given-up turn again |
@@ -600,7 +606,9 @@ Who isn't on the Mac itself and hasn't signed in gets 401 (see [Signing in](#sig
 - `Service.live` holds what the model has written in each turn being worked on,
   in memory only. The HTTP library can't send a response piece by piece, so the
   page polls it. `reasoning` adds up over the turn's model calls; `text` is the
-  current call's, and is the answer only if that call uses no tool.
+  current call's, and is the answer only if that call uses no tool. `stage` goes
+  up when the kept prompt has more in it, so the page knows when to read the
+  turn's steps again.
 - The local agent answers in plain text: `loopConfig` sets `replyTool` to false.
   Servers hold a tool call back until it is complete, so an answer sent through
   the `reply` tool could not stream.
@@ -655,8 +663,12 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
   end. Answers from before anything was kept say so. The service sorts the kept
   prompt (`given.ofPrompt`).
 - While the model writes, the page shows its text as it comes. A small icon
-  above each answer, also for past turns, shows the reasoning as plain text. It
-  sits beside the question, so it takes no line of its own. The
+  above each answer, also for past turns, shows all that happened before it, in
+  order (`given.work`): the reasoning, what the model wrote between tool calls,
+  and each tool call, which opens to the program or arguments and the result. It
+  sits beside the question, so it takes no line of its own. The reasoning comes
+  with the chat, the rest is loaded when it is opened. Of a turn that was tried
+  again, it shows the last attempt. The
   page follows the end until the start of the answer reaches the top, and stops
   when the reader scrolls away or opens the reasoning.
 - An open turn and the closed one it becomes are the same element, so what the
@@ -664,8 +676,8 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
 
 ### Notes
 
-A note that a reply names opens beside the chat, or over it on a narrow screen. It can
-only be read.
+A note that a reply or a tool's result names opens beside the chat, or over it on a
+narrow screen. It can only be read. A button there opens it in Obsidian.
 
 - **In a reply** (`note.cite`), the ID of a note in one of `SUSWA_VAULTS` is a link, also
   in code, as `[[ID#Heading]]` and as the address of a Markdown link. An ID of another
@@ -743,8 +755,8 @@ only be read.
 - `bazel test //:local_code_limits_test`: endless loops in a program and in the
   compiler. macOS only.
 - `bazel test //:local_knowledge_test`: `search` and `read` with a
-  scripted model and a stand-in for Obsidian's program: ranking, a vault that
-  opens slowly, refused paths, page limits, and that nothing else is called.
+  scripted model and a stand-in for Obsidian's program: ranking, Obsidian not
+  running, a vault that opens slowly, refused paths, page limits, and that nothing else is called.
 - `bazel test //:local_swap_test`: a new version in the middle of
   a turn, with old and new pages in use; a broken one, one that doesn't fit, the
   way back to the first, other settings, and a restart.

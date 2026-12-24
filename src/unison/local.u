@@ -81,7 +81,7 @@ unique[suswa.local.Inbox] type suswa.local.Inbox
   = Inbox {libc: Libc, lock: MVar (), root: Text}
 
 unique[suswa.local.Live] type suswa.local.Live
-  = { reasoning : Text, text : Text }
+  = { reasoning : Text, text : Text, stage : Nat }
 
 unique[suswa.local.ModelApi] type suswa.local.ModelApi
   = AnthropicApi
@@ -265,7 +265,9 @@ directory once per process.
 suswa.local.Live.doc = {{
 What the model has written so far in an open turn: its reasoning in all the
 turn's model calls, and the text of the current one. The text is the answer
-only if the call ends without calling a tool. It is kept in memory only.
+only if the call ends without calling a tool. `stage` goes up whenever the
+turn's kept prompt has more in it ({Service.keepPrompt}). It is kept in memory
+only.
 }}
 
 suswa.local.ModelApi.doc = {{
@@ -346,7 +348,8 @@ Settings of the local service, from environment variables
 * `obsidian`: the Obsidian vaults the agent may search and read, the default
   one first (`SUSWA_VAULTS`, comma-separated names; none if unset), and
   Obsidian's command line program (`SUSWA_OBSIDIAN`, `/usr/local/bin/obsidian`
-  if unset).
+  if unset), and the command that starts Obsidian if it doesn't run
+  (`SUSWA_OBSIDIAN_START`, a line for the program and one for each argument).
 
 * `server`: the model server that the service starts when it needs one
   (`SUSWA_MODEL_SERVER`, a line for the program and one for each argument;
@@ -448,6 +451,7 @@ suswa.local.api.chat account vaults now st heard turns =
           elapsed: elapsed,
           reasoning: Live.reasoning l,
           size: o@size,
+          stage: Live.stage l,
           text: Live.text l,
           turn: o@name}
   ChatView
@@ -710,11 +714,21 @@ suswa.local.api.run site visitor chat call =
     _                    -> None
   i = at@inbox
   id = ChatId (Nat.toInt chat)
-  missing = Left (Refusal {status: 404, why: "not found"})
+  missing _ = Left (Refusal {status: 404, why: "not found"})
   wake _ = match ChatState.turn (state i id) with
     Some turn -> sh@wake id (turnId turn)
     None      -> ()
   allowed = if api.isOpen call then None else barred v@who chat
+  given : Text ->{IO, Exception} Either Refusal Given
+  given turn = match Inbox.prompt i id turn with
+    None      -> missing()
+    Some kept ->
+      asked = match Inbox.closed i id turn with
+        Some (ClosedTurn c) -> List.map InMessage.text c@messages
+        None                -> []
+      match remote.codec.run (given.ofPrompt asked) kept with
+        Right g -> Right g
+        Left e  -> raiseGeneric ("a kept prompt: " ++ e) ()
   if isSome allowed then
     Left (getOrElse (Refusal {status: 401, why: ""}) allowed)
   else
@@ -728,20 +742,12 @@ suswa.local.api.run site visitor chat call =
         Right
           (api.chat
             account (vaults (obsidian at@settings)) nowMillis() st heard turns)
-      Prompt turn ->
-        match Inbox.prompt i id turn with
-          None      -> missing
-          Some kept ->
-            asked = match Inbox.closed i id turn with
-              Some (ClosedTurn c) -> List.map InMessage.text c@messages
-              None                -> []
-            match remote.codec.run (given.ofPrompt asked) kept with
-              Right g -> Right g
-              Left e  -> raiseGeneric ("a kept prompt: " ++ e) ()
+      Prompt turn -> given turn
+      Steps turn -> Either.mapRight Given.steps (given turn)
       Note from name ->
         match Obsidian.whole (obsidian at@settings) from name with
           Some (DocId found, text) -> Right (NoteView {id: found, text: text})
-          None                     -> missing
+          None                     -> missing()
       Send (Outgoing m) ->
         Inbox.submitOnce i id m@key (user at@settings) m@text
         wake()
@@ -3149,7 +3155,8 @@ suswa.local.e2e.imagesWith launcher state api =
 
 {{
 Writes the script that runs {{ docLink (docEmbedTermLink do e2e.obsidian) }} on
-a directory, and returns its path. `self` is this program's launcher.
+a directory, and returns its path. `self` is this program's launcher. While the
+directory has a file `closed`, the script answers as if Obsidian didn't run.
 }}
 suswa.local.e2e.installObsidian : Text -> Text ->{IO, Exception} Text
 suswa.local.e2e.installObsidian self root =
@@ -3160,7 +3167,9 @@ suswa.local.e2e.installObsidian self root =
     Left _  -> self ++ ".runfiles"
   writeFileUtf8
     (FilePath cli)
-    ("#!/bin/sh\nHOME='"
+    ("#!/bin/sh\nif [ -e '"
+      ++ root
+      ++ "/closed' ]; then echo 'The CLI is unable to find Obsidian.' >&2; exit 1; fi\nHOME='"
       ++ root
       ++ "' TMPDIR='"
       ++ root
@@ -3265,6 +3274,8 @@ suswa.local.e2e.knowledge self launcher state =
     map (p -> readFileUtf8 (FilePath (root Text.++ "/" Text.++ at1 p))) files
   before = contents()
   cli = installObsidian self root
+  closed = root Text.++ "/closed"
+  writeFileUtf8 (FilePath closed) ""
   m = tooled()
   s =
     Service.new
@@ -3276,6 +3287,7 @@ suswa.local.e2e.knowledge self launcher state =
       , ("SUSWA_SAMPLING", "")
       , ("SUSWA_MODEL_URL", Tooled.url m)
       , ("SUSWA_OBSIDIAN", cli)
+      , ("SUSWA_OBSIDIAN_START", "/bin/rm\n-f\n" Text.++ closed)
       , ("SUSWA_VAULTS", "life,work")
       ]
   tools _ = toolNames (Ref.read (Tooled.asked m))
@@ -3304,6 +3316,7 @@ suswa.local.e2e.knowledge self launcher state =
     check
       (tools() === ["zoom", "note", "search", "read"])
       ("wrong tools: " ++ join ", " tools())
+    check (not (FilePath.exists (FilePath closed))) "Obsidian wasn't started"
     visa = text 0 found
     check
       (not (failed 0 found)
@@ -4452,7 +4465,13 @@ suswa.local.e2e.records =
         reply: None}
   open =
     OpenView
-      {attempts: 0, elapsed: 0, reasoning: "", size: 0, text: "", turn: ""}
+      { attempts: 0,
+        elapsed: 0,
+        reasoning: "",
+        size: 0,
+        stage: 0,
+        text: "",
+        turn: ""}
   chat =
     ChatView
       { account: None,
@@ -5095,7 +5114,7 @@ suswa.local.e2e.streamWith launcher state api =
   use Text ++ contains join repeat
   use Tuple at1
   use concurrent sleep
-  use e2e reasoningOf
+  use e2e idOf reasoningOf
   check = testing.check
   str = json.str
   at = json.at
@@ -5168,6 +5187,12 @@ suswa.local.e2e.streamWith launcher state api =
     check
       (reasoning() === "Höhe is a fact 🙂.\n\nNow answer.")
       ("reasoning: " ++ reasoning())
+    (OpenView open) =
+      match turn() with
+        Some o -> o
+        None   -> raiseGeneric "no open turn" ()
+    check (open@stage === 3) ("stage " ++ Nat.toText open@stage)
+    during' = must s (Steps open@turn)
     write (flag 2) true
     wait 20 "the reply" do not (isEmpty turns())
     t = nth 0
@@ -5191,7 +5216,11 @@ suswa.local.e2e.streamWith launcher state api =
       (contains "Höhe is a fact" (Json.toText (at ["messages"] second)))
       ("the tool loop lost the reasoning: "
         ++ Json.toText (at ["messages"] second))
-    steps = Given.steps (must s (Prompt (e2e.idOf t)))
+    steps = Given.steps (must s (Prompt (idOf t)))
+    check
+      (must s (Steps (idOf t)) === steps
+        && during' === steps)
+      (api ++ ": the steps differ from the kept prompt")
     kind = cases
       Reasoned _        -> "reasoning"
       Other _           -> "reasoning"
@@ -6721,7 +6750,7 @@ suswa.local.Live.add d l = match d with
   ReasoningDelta t -> Live.reasoning.modify (old -> old Text.++ t) l
 
 suswa.local.Live.empty : Live
-suswa.local.Live.empty = Live "" ""
+suswa.local.Live.empty = Live "" "" 0
 
 suswa.local.Live.heard :
   Ref {IO} (Map (ChatId, TurnId) Live) -> ChatId -> TurnId ->{IO} Optional Live
@@ -6733,9 +6762,10 @@ and its reasoning ends with a blank line.
 }}
 suswa.local.Live.nextCall : Live -> Live
 suswa.local.Live.nextCall l =
+  use Nat +
   use Text ++
   r = trim (Live.reasoning l)
-  Live (if Text.isEmpty r then "" else r ++ "\n\n") ""
+  Live (if Text.isEmpty r then "" else r ++ "\n\n") "" (Live.stage l + 1)
 
 {{
 The reasoning to keep with the closed turn, `None` if there was none.
@@ -7218,13 +7248,25 @@ suswa.local.Service.attempt sv chat tid =
     change (m -> insert (chat, tid) (f (Map.getOrElse empty (chat, tid) m)) m)
   thoughts = do Optional.flatMap Live.thoughts (Service.heard sv chat tid)
   call req =
+    use List :+
     use Nat -
+    use Service keepPrompt
     left = end - nowMillis()
     if left === 0 then raiseGeneric "the turn took too long" ()
     else
-      Service.keepPrompt sv chat tid req
+      keepPrompt sv chat tid req
       update nextCall
-      Service.model sv left (d -> update (Live.add d)) req
+      response = Service.model sv left (d -> update (Live.add d)) req
+      said = Response.content response
+      calls = cases
+        ToolUse _ _ _ -> true
+        _             -> false
+      when (List.any calls said) do
+        asked = model.Message.Message model.Role.Assistant said
+        keepPrompt
+          sv chat tid (Request.messages.modify (ms -> ms :+ asked) req)
+        update (stage.modify (n -> n + 1))
+      response
   change (insert (chat, tid) empty)
   results : Ref {IO} [Text]
   results = IO.ref []
@@ -7672,7 +7714,7 @@ suswa.local.Settings.parse env =
   use List map
   use Nat * <= >= toText
   use Optional getOrElse
-  use Text ++ isEmpty
+  use Text ++ isEmpty lines
   get : Text -> Optional Text
   get k = match env k with
     Some v | not (isEmpty (trim v)) -> Some (trim v)
@@ -7717,7 +7759,7 @@ suswa.local.Settings.parse env =
           Some
             (ModelServer
               (getOrElse "." (get "SUSWA_MODEL_DIR"))
-              (Text.lines c)
+              (lines c)
               (getOrElse "" (get "SUSWA_MODEL_STAMP"))
               (number "SUSWA_MODEL_KEEP_SECONDS" 1800 1 86400)
               (number "SUSWA_MODEL_STOP_SECONDS" 15 1 600))
@@ -7736,6 +7778,9 @@ suswa.local.Settings.parse env =
       _     -> throw "SUSWA_IMAGES must be yes or no"
     state = required "SUSWA_STATE"
     cli = getOrElse "/usr/local/bin/obsidian" (get "SUSWA_OBSIDIAN")
+    start =
+      getOrElse
+        "/usr/bin/open\n-g\n-b\nmd.obsidian" (get "SUSWA_OBSIDIAN_START")
     code =
       match (get "SUSWA_CODEBASE", get "UNISON_UCM") with
         (Some file, Some program) ->
@@ -7772,7 +7817,7 @@ suswa.local.Settings.parse env =
       (get "SUSWA_WEB")
       api
       sees
-      (Obsidian cli (names "SUSWA_VAULTS"))
+      (Obsidian cli (names "SUSWA_VAULTS") (lines start))
       server
       code
       engines
@@ -7832,6 +7877,7 @@ suswa.local.Settings.variables =
   , "SUSWA_TURN_TIMEOUT_SECONDS"
   , "SUSWA_VAULTS"
   , "SUSWA_OBSIDIAN"
+  , "SUSWA_OBSIDIAN_START"
   , "SUSWA_CODEBASE"
   , "UNISON_UCM"
   , "SUSWA_SEARCH"
@@ -9041,9 +9087,9 @@ test> suswa.local.tests.live =
         (l d -> add d l)
         (nextCall empty)
         [ReasoningDelta "a", ReasoningDelta "b", TextDelta "x"]
-    ensureEqual l1 (Live "ab" "x")
+    ensureEqual l1 (Live "ab" "x" 1)
     l2 = add (ReasoningDelta "c") (nextCall l1)
-    ensureEqual l2 (Live "ab\n\nc" "")
+    ensureEqual l2 (Live "ab\n\nc" "" 2)
     ensureEqual (thoughts l2) (Some "ab\n\nc")
     ensureEqual (thoughts empty) None
 
@@ -9288,7 +9334,7 @@ suswa.local.tests.settings dir port =
     (Some (dir ++ "/web"))
     AnthropicApi
     true
-    (Obsidian "/nowhere/obsidian" [])
+    (Obsidian "/nowhere/obsidian" [] [])
     None
     None
     []
@@ -9327,7 +9373,10 @@ test> suswa.local.tests.settingsParse =
         (Some "/w")
         AnthropicApi
         sees
-        (Obsidian "/usr/local/bin/obsidian" ["life", "work notes"])
+        (Obsidian
+          "/usr/local/bin/obsidian"
+          ["life", "work notes"]
+          ["/usr/bin/open", "-g", "-b", "md.obsidian"])
         None
         None
         []
