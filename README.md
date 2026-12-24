@@ -63,10 +63,13 @@ pre-commit hook (`tools/git/install.sh`) regenerates it. Use the pinned UCM, sin
 codebase that a newer one has migrated.
 
 ```sh
-bazel run //codebase:ucm -- -p suswa/main
+bazel run //codebase:ucm -- -p suswa/main   # one at a time; MCP servers can run beside it
 bazel run //:src_update   # refresh the export after a change
 tools/git/install.sh      # once per clone: git hooks and the codebase merge driver
 ```
+
+All git worktrees use the main checkout's codebase, with UCM branches for work in
+progress. [AGENTS.md](AGENTS.md#changing-the-code) has the rules.
 
 Agents get UCM's MCP server through `.mcp.json`, and the project's skills with
 `bazel run //agent:claude_setup` (or `//agent:codex_setup`).

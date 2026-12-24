@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Pre-commit checks for the Unison codebase (install with tools/git/install.sh).
 #
+# 0. Refuses a codebase from a linked worktree, except in a merge: everyone works
+#    in the main checkout's codebase, and that checkout commits it.
 # 1. Folds the SQLite write-ahead log into unison.sqlite3, so a commit made while
 #    UCM or the MCP server is open still contains its latest writes.
 # 2. If the codebase is staged, regenerates the .u exports under src/ and stages
@@ -14,6 +16,19 @@ cd "$(git rev-parse --show-toplevel)"
 DB="codebase/.unison/v2/unison.sqlite3"
 
 staged() { git diff --cached --name-only --diff-filter=ACMR; }
+
+if staged | grep -qx "${DB}" \
+  && [[ "$(git rev-parse --absolute-git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]] \
+  && ! git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+  {
+    echo "pre-commit: the codebase is committed from the main checkout, not from a worktree."
+    echo "Work on a UCM branch in the shared codebase (AGENTS.md, \"Changing the code\")."
+    echo "If this copy has work of its own, bring it there first, with bazel run //codebase:ucm and:"
+    echo "  sync.from-codebase ${PWD}/codebase suswa/main suswa/my-topic"
+    echo "Then leave the copy out of this commit: git restore --staged ${DB} src"
+  } >&2
+  exit 1
+fi
 
 if [[ -s "${DB}-wal" ]]; then
   if ! command -v sqlite3 > /dev/null; then

@@ -1,3 +1,5 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//rules_unison:defs.bzl", "unison_codebase", "unison_database", "unison_mcp", "unison_ucm")
 
 # The Unison codebase (SQLite, the source of truth) with the UCM project `suswa`.
@@ -6,14 +8,25 @@ package(default_visibility = ["//visibility:public"])
 
 _DB = ".unison/v2/unison.sqlite3"
 
-exports_files([_DB])
+exports_files([
+    _DB,
+    "copy_shared.sh",
+])
 
 # While UCM (or the MCP server) has the codebase open, recent writes live in the
 # SQLite write-ahead log. Include it so Bazel sees the live state.
 _WAL = glob([".unison/v2/unison.sqlite3-wal"], allow_empty = True)
 
+# The UCM branch that everything is built from. To test one before it is merged:
+#   bazel test //... --//codebase:branch=my-topic
+string_flag(
+    name = "branch",
+    build_setting_default = "main",
+)
+
 unison_codebase(
     name = "suswa",
+    branch_flag = ":branch",
     db = _DB,
     srcs = _WAL,
     project = "suswa",
@@ -25,10 +38,12 @@ unison_database(
     codebase = ":suswa",
 )
 
-# UCM MCP server for agents: `bazel run //codebase:mcp` (see .mcp.json).
+# UCM MCP server for agents: `bazel run //codebase:mcp` (see .mcp.json). All
+# worktrees use the main checkout's codebase, and work on UCM branches in it.
 unison_mcp(
     name = "mcp",
     codebase = ":suswa",
+    share_with_worktrees = True,
 )
 
 # Interactive UCM on this codebase, pinned to the toolchain's version:
@@ -36,4 +51,12 @@ unison_mcp(
 unison_ucm(
     name = "ucm",
     codebase = ":suswa",
+    share_with_worktrees = True,
+)
+
+# Bazel builds from the checkout's own copy. In a worktree, this brings that copy
+# up to the shared codebase, to test there: `bazel run //codebase:copy_shared`.
+sh_binary(
+    name = "copy_shared",
+    srcs = ["copy_shared.sh"],
 )

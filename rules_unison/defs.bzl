@@ -4,6 +4,8 @@ This is a v0 implementation. It intentionally uses UCM's existing `.usync`
 format as the slice artifact rather than inventing a new closure format.
 """
 
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
+
 UnisonCodebaseInfo = provider(
     doc = "A vendored Unison codebase source.",
     fields = {
@@ -179,6 +181,9 @@ unison_toolchain = rule(
 
 def _codebase_impl(ctx):
     db = ctx.file.db
+    branch = ctx.attr.branch
+    if ctx.attr.branch_flag:
+        branch = ctx.attr.branch_flag[BuildSettingInfo].value
     inputs = depset([db], transitive = [dep[DefaultInfo].files for dep in ctx.attr.srcs])
 
     # Export just this project's branch. The SQLite file changes whenever any
@@ -199,7 +204,7 @@ def _codebase_impl(ctx):
             "--project",
             ctx.attr.project,
             "--branch",
-            ctx.attr.branch,
+            branch,
         ],
         inputs = inputs,
         outputs = [slice],
@@ -211,7 +216,7 @@ def _codebase_impl(ctx):
     return [
         DefaultInfo(files = depset([slice])),
         UnisonCodebaseInfo(
-            branch = ctx.attr.branch,
+            branch = branch,
             db = db,
             project = ctx.attr.project,
             slice = slice,
@@ -224,6 +229,10 @@ unison_codebase = rule(
         "branch": attr.string(
             default = "main",
             doc = "Branch within the project.",
+        ),
+        "branch_flag": attr.label(
+            providers = [BuildSettingInfo],
+            doc = "A string_flag that names the branch, instead of `branch`, so that one build can use another branch.",
         ),
         "db": attr.label(
             allow_single_file = True,
@@ -815,11 +824,23 @@ def _codebase_root(db):
             return path[:-len(suffix)]
     fail("codebase db must end in .unison/v2/unison.sqlite3 or v2/unison.sqlite3: " + path)
 
+_SHARE_WITH_WORKTREES = attr.bool(
+    doc = "In a linked git worktree, open the codebase of the main checkout instead of the worktree's copy.",
+)
+
 def _workspace_ucm_script(ctx, extra_args):
     if ctx.attr.codebase:
         root = _codebase_root(ctx.attr.codebase[UnisonCodebaseInfo].db)
-        codebase_args = """: "${BUILD_WORKSPACE_DIRECTORY:?run this with bazel run}"
-CODEBASE_ARGS=(--codebase "${BUILD_WORKSPACE_DIRECTORY}/%s")""" % root
+        codebase_args = """WORKSPACE="${BUILD_WORKSPACE_DIRECTORY:?run this with bazel run}"
+"""
+        if ctx.attr.share_with_worktrees:
+            codebase_args += """GIT_COMMON="$(git -C "${WORKSPACE}" rev-parse --path-format=absolute --git-common-dir 2> /dev/null || true)"
+if [[ "${GIT_COMMON}" == */.git && "${GIT_COMMON%/.git}" != "${WORKSPACE}" ]]; then
+  WORKSPACE="${GIT_COMMON%/.git}"
+  printf 'rules_unison: using the codebase of the main checkout, %s\\n' "${WORKSPACE}" >&2
+fi
+"""
+        codebase_args += "CODEBASE_ARGS=(--codebase \"${WORKSPACE}/%s\")" % root
     else:
         codebase_args = "CODEBASE_ARGS=()"
     script = ctx.actions.declare_file(ctx.label.name)
@@ -845,6 +866,7 @@ unison_ucm = rule(
             providers = [UnisonCodebaseInfo],
             doc = "Any unison_codebase target on the codebase to open. Omit for a plain UCM launcher.",
         ),
+        "share_with_worktrees": _SHARE_WITH_WORKTREES,
     },
     toolchains = [_UNISON_TOOLCHAIN_TYPE],
     doc = """Runs the toolchain's UCM on the live workspace codebase.
@@ -863,6 +885,7 @@ unison_mcp = rule(
             providers = [UnisonCodebaseInfo],
             doc = "Any unison_codebase target on the codebase to serve.",
         ),
+        "share_with_worktrees": _SHARE_WITH_WORKTREES,
     },
     toolchains = [_UNISON_TOOLCHAIN_TYPE],
     doc = """Runs UCM's MCP server (stdio) on the live workspace codebase.

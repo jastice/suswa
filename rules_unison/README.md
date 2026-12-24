@@ -270,6 +270,11 @@ Libraries are not part of the export.
 `bazel run`s the toolchain's UCM on the live workspace codebase, e.g.
 `bazel run //codebase:ucm -- -p my_project/main`.
 
+With `share_with_worktrees = True` (also on `unison_mcp`), a linked git worktree
+opens the codebase of the main checkout, so that all worktrees work in one.
+`unison_codebase` has `branch_flag`, a `string_flag` that picks the UCM branch to
+build from.
+
 ### `unison_mcp`
 
 `bazel run`s UCM's MCP server (`ucm --codebase <workspace codebase> mcp`) using

@@ -50,7 +50,8 @@ over memory.
 
 ## In This Repo
 
-- One shared codebase at `codebase/` (SQLite). Each repo project is a UCM
+- One shared codebase (SQLite): `codebase/` of the main checkout, also from a git
+  worktree. AGENTS.md, "Changing the code", has the rules. Each repo project is a UCM
   project there. Open it with the pinned UCM (2.0.2):
   `bazel run //codebase:ucm -- -p <project>/main`. A system `ucm` may be a
   different version and must not be used on this codebase.
@@ -63,11 +64,11 @@ over memory.
   branch printed after each reply, so check it. Use four-backtick `unison`
   fences, and `transcript-file` for anything long. Replies over ~150 lines are
   written to a temp file.
-- The server's loaded scratch code and current branch are shared by every agent
-  on it; `update`/`add` apply whatever was loaded last. Run `update` only in the
-  same transcript as, and right after, your own `unison` block, with
-  `> switch <project>/<branch>` in the same `ucm` block (and at the start of
-  every transcript). Fork with `branch /main name`. Check `history` of a branch
+- The current branch is stored in the codebase, so all agents share it, also over
+  separate servers. Name the branch in every command (`suswa/my-topic> update`);
+  `switch` and a bare `>` are not safe. `update`/`add` apply whatever the server
+  loaded last, so run them only in the same transcript as, and right after, your
+  own `unison` block. Fork with `suswa/main> branch my-topic`. Check `history` of a branch
   for foreign updates before merging, and check that the "Loading changes" list
   before each `update` names only your definitions.
 - `update` that breaks dependents (e.g. a changed record type) switches the

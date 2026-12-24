@@ -8,3 +8,13 @@ sh_test(
         "//rules_unison:ucm",
     ],
 )
+
+sh_test(
+    name = "shared_codebase_test",
+    size = "small",
+    srcs = ["shared_codebase_test.sh"],
+    data = [
+        "hooks/pre-commit",
+        "//codebase:copy_shared.sh",
+    ],
+)

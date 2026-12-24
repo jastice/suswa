@@ -30,5 +30,24 @@ for every language and for tests as much as for the rest.
 
 ## Changing the code
 
+All Unison code is in one codebase: the main checkout's `codebase/`. The MCP
+server and `bazel run //codebase:ucm` open it from every git worktree too.
+
+* **Always name the branch** in UCM commands: `suswa/my-topic> update`, never
+  `> update`. The current branch is stored in the codebase, so another agent can
+  change it between your commands.
+* **Small, finished changes** go straight to `suswa/main`. If UCM says that another
+  process updated the codebase, run the command again.
+* **Anything longer** gets a UCM branch: `suswa/main> branch my-topic`. Merge often
+  in both directions, which takes about a second while the branches are close:
+  `suswa/my-topic> merge /main`, then `suswa/main> merge /my-topic`, then delete it.
+* **Test a branch** in the main checkout with
+  `bazel test //... --//codebase:branch=my-topic`. In a worktree, first run
+  `bazel run //codebase:copy_shared`, since Bazel reads the checkout's own copy.
+* **Only the main checkout commits `codebase/` and `src/`.** Such a commit has
+  everything in the codebase, so `suswa/main` must always be fit to commit. In a
+  worktree the pre-commit hook refuses it. Change other files there, and commit the
+  codebase together with them if they depend on each other.
+
 The codebase in `codebase/` is the source of truth. `src/unison/` is its export:
 refresh it with `bazel run //:src_update` and don't edit it by hand.
