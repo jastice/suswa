@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Also tests on macOS: `gh workflow run CI`, or "Run workflow" on the Actions page.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,7 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # GitHub often has no macOS runner free, so that one is only run by hand.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
