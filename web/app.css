@@ -22,13 +22,28 @@ body {
 #scroll:focus { outline: none; }
 
 header {
-  display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
+  display: flex; justify-content: space-between; align-items: center; gap: 16px;
   padding: calc(10px + env(safe-area-inset-top)) var(--side) 10px; border-bottom: 1px solid var(--line);
 }
 header h1 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 15px; font-weight: 600; }
 header .rim { fill: var(--rim); }
 header .crater { fill: var(--accent); }
-#link { margin: 0; font-size: 13px; color: var(--bad); }
+#link { margin: 0 0 0 auto; font-size: 13px; color: var(--bad); }
+#leave { flex: none; font-size: 13px; color: var(--soft); }
+
+/* Instead of the chat, for who hasn't signed in. */
+#door { width: min(26em, 100vw - 32px); margin: 0 auto; padding: 14vh 0 28px; overflow-y: auto; }
+#door h2 { margin: 0 0 4px; font-size: 20px; font-weight: 600; }
+#door p { margin: 0 0 18px; }
+#door .main {
+  font: inherit; font-weight: 500; padding: 9px 16px; border: 0; border-radius: 10px;
+  background: var(--accent); color: var(--on-accent); cursor: pointer;
+}
+#door .main + .text { margin-left: 16px; }
+#door button:disabled { opacity: .6; cursor: default; }
+#door .hint { margin: 28px 0 0; font-size: 14px; color: var(--soft); }
+#door code { font: .92em ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+#door #door-note { margin: 16px 0 0; color: var(--bad); }
 
 /* A fixed column, so that a scroll bar doesn't shift it against the message box. */
 /* No anchoring: the browser would hold the end in place while the model writes, and so scroll

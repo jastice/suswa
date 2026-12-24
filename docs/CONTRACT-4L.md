@@ -25,10 +25,10 @@ Settings of this machine go in `service.env` in the state directory, one
 
 ```
 SUSWA_HOSTS=<machine>.<tailnet>.ts.net
-SUSWA_LOGINS=<login>
 ```
 
-and once, `tailscale serve --bg 8790`, which stays set across restarts.
+and once, `tailscale serve --bg 8790`, which stays set across restarts. Then add a
+passkey for each device (see [Signing in](#signing-in)).
 
 While the service runs, `run.sh` keeps the Mac awake with `caffeinate -s`, also
 with the lid closed. That holds on power only: on battery the Mac sleeps as
@@ -82,7 +82,8 @@ restart would have now. The process, its port and the pages that are open stay.
   directory, the port and the key stay those of the process, and the key is never
   in the file that is handed over.
 - **Access.** The current version decides who may use the service, also for the
-  pages of older ones. So a login that is taken away is refused at once.
+  pages of older ones. What it refuses, it answers itself, so one can sign in on
+  an old page too.
 - **Model.** If the new version uses the same model server (command and files),
   the loaded one stays. If not, the old one is stopped after the last turn that
   uses it, and the new one is started for the first turn that needs it. So there
@@ -129,10 +130,9 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_EFFORT` | `low` | how much the model thinks, for replies and summaries: `low`, `medium`, `high`, `xhigh`, or `default` for the model's own. Part of the compactor ID, so changing it makes new summaries |
 | `SUSWA_IMAGES` | `no` | `yes` if the model can see images. Otherwise the service takes none |
 | `SUSWA_PORT` | 8790 | |
-| `SUSWA_HOSTS` | none | further `Host` values to answer, comma-separated (the Tailscale name) |
-| `SUSWA_LOGINS` | none | Tailscale logins that may use the service, comma-separated. Required with `SUSWA_HOSTS` |
+| `SUSWA_HOSTS` | none | further `Host` values to answer, comma-separated (the Tailscale name). From there one has to sign in |
 | `SUSWA_WEB` | none | directory with the page's files, read once at the start; without it there is only the JSON API |
-| `SUSWA_USER` | `User` | sender name of the messages |
+| `SUSWA_USER` | `User` | sender name of the messages, and the name of the first account |
 | `SUSWA_TURN_TIMEOUT_SECONDS` | 1800 | limit for one attempt at a turn |
 | `SUSWA_VAULTS` | none | names of the Obsidian vaults the agent may search and read, comma-separated, the default one first. Without it there are no knowledge tools |
 | `SUSWA_OBSIDIAN` | `/usr/local/bin/obsidian` | Obsidian's command line program |
@@ -175,6 +175,11 @@ The service starts and stops that program itself (`suswa.local.ModelServer`):
 <state>/relay/chats/<chat>/prompts/<turn>.json {at, model, system, tools, messages, images}
 <state>/relay/jobs/{pending,done,failed}/<key>.json
 <state>/relay/images/<SHA-256>.{png,jpg}
+<state>/auth/accounts/<ID>.json          {name, chats, createdAt}
+<state>/auth/passkeys/<SHA-256>.json     {id, key, account, host, label, createdAt}
+<state>/auth/invites/<SHA-256>.json      {account, label, until}
+<state>/auth/sessions/<SHA-256>.json     {account, passkey, until}
+<state>/auth/challenges/<until>-<random>.json
 ```
 
 Each file is written as `<name>.tmp`, synced, renamed, and its directory synced.
@@ -466,6 +471,43 @@ Three steps, each with its own protection:
 - **Only on macOS.** Without `sandbox-exec` the session doesn't start, and `run`
   fails.
 
+## Signing in
+
+On the Mac itself nobody has to sign in. From any other device one signs in with a
+passkey, and there is nothing else: no password and no address to write to
+(`suswa.local.auth`, `suswa.passkey`).
+
+```sh
+bazel run //:passkey -- add my phone   # prints a link: open it on the device within 10 minutes
+bazel run //:passkey -- list
+bazel run //:passkey -- remove <ID>    # also ends its sessions
+```
+
+- **Invitations** are the only way to add a passkey, and only a program on the Mac
+  makes them. So who reaches the service first can't take it, and who lost all passkeys
+  makes a new link. A link works once. Its token is after the `#`, which browsers don't send, so it is in
+  no log.
+- **Passkeys** belong to one host name, so one for the Tailscale name doesn't work
+  under another. The device has to verify the person (`userVerification`). Which
+  kind of device it is isn't asked. Keys are P-256 only, which all have.
+- **A challenge** is good for 5 minutes and one answer. There are at most 1000 open
+  ones, since anyone may ask for one.
+- **Sessions** last 30 days. The cookie `__Host-suswa` has a random token, no
+  script can read it, and it isn't sent for pages of other sites. The service keeps only its hash.
+  A session ends early when it is signed out or its passkey is removed.
+- **What is open to everyone** who reaches the service: the page's files, which have
+  nothing private in them, and the five calls under `/auth`. All else gets 401.
+- **"On the Mac itself"** means that the `Host` is the service's own address and there is no
+  `Tailscale-User-Login` or `X-Forwarded-*` header. `tailscale serve` adds them.
+  Another proxy on the Mac has to add one of them too, or its visitors count as local.
+  Programs on the Mac are trusted, whoever's they are.
+- **Accounts.** A passkey and a session belong to an account, and an account has a list of the
+  chats that are its own. Other chats are 404 for it. There is one account so far, with
+  chat 1. For more of them these are missing: a command that adds one, a page that shows
+  another chat than 1, a sender name for each, and a decision about what they share:
+  images (anyone signed in can see one if they know its hash), Obsidian's vaults and the model.
+- `SUSWA_LOGINS`, the list of Tailscale logins from before, is no longer read.
+
 ## HTTP
 
 | Request | Answer |
@@ -480,8 +522,13 @@ Three steps, each with its own protection:
 | `POST /chats/<number>/messages` `{"key":.., "text":..}` | `Send`: answered once the message is on disk. `key` has 1 to 100 characters |
 | `POST /chats/<number>/retry` `{}` | `Retry`: starts a given-up turn again |
 | `POST /images`, a PNG or JPEG file as `image/png` or `image/jpeg` | `Keep`: the image's name. At most 10 MB (413). 501 if the model can't see images |
+| `POST /auth/challenge` `{}` | `Challenge`: something to sign |
+| `POST /auth/sign-in` `{"id", "client", "device", "signature"}` | `SignIn`: sets the cookie. The fields are the browser's bytes in hexadecimal |
+| `POST /auth/invited` `{"invite"}` | `Invited`: what it takes to make a passkey |
+| `POST /auth/join` `{"invite", "client", "device"}` | `Join`: adds the passkey and sets the cookie |
+| `POST /auth/sign-out` `{}` | `SignOut`: ends the session and deletes the cookie |
 
-The last six are the calls of `suswa.web.Call`, a type that the page, the service and
+From `GET /chats/<number>` on, these are the calls of `suswa.web.Call`, a type that the page, the service and
 the tests share. Each call has the type of its answer.
 
 - **Answers** are serialized Unison values with the hash of `Call` (`Call.encode`). The
@@ -491,7 +538,8 @@ the tests share. Each call has the type of its answer.
   code, and `Value.load` doesn't check types (see Code), so the service must not
   load what anyone may send it.
 - **Refusals** have an HTTP status and their reason as plain text. `Trouble.of` says
-  what a status means for the page: 400, 413, 415 and 501 are final, 403 is about the device,
+  what a status means for the page: 400, 413, 415 and 501 are final, 401 is that one has to sign in, 403 that
+  the service won't have it from this device,
   404 is that there is no such thing, and after anything else it asks again.
 - There is no JSON to read the chat with. A program in Unison does it with `Call`,
   as `suswa.local.e2e.Service.ask` does.
@@ -500,10 +548,7 @@ An unknown `Host` gets 403. A body not sent as `application/json` (or as an imag
 page of another site can't post without a preflight, which gets no consent. A
 `POST` with an `Origin` other than the service gets 403.
 
-A request that came through `tailscale serve` needs a `Tailscale-User-Login` in
-`SUSWA_LOGINS`, or it gets 403. It counts as such unless its `Host` is the
-service's own address and it has no `Tailscale-User-Login` or `X-Forwarded-*`
-header. A program on the Mac itself is trusted.
+Who isn't on the Mac itself and hasn't signed in gets 401 (see [Signing in](#signing-in)).
 
 ## Streaming
 
@@ -599,6 +644,8 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
   thousands, as base's `Text.join` does, ends the page. `markdown.joined` doesn't.
 - `Text.isEmpty`, `Text.size` and `Text.take` count characters from the start. In a loop
   over a long text compare with `""` instead.
+- `JSValue.arrayBuffer` of a part of some bytes gives all of them. The bytes in a loaded
+  answer are such parts. `page.browser.newPasskey` copies them first.
 - In Warp a `Pattern.capture` in another one gives both captures, in UCM only the outer one.
 
 ## Tests
@@ -609,8 +656,11 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
   run's choices, `CRASH_SECONDS` sets its length.
 - `bazel test //:local_action_test`: a service with a tool that
   acts, killed while it does. Every action has to happen exactly once.
+- `suswa.passkey.tests.*` (pure): the checks of what a device sends, with a stand-in
+  for one (`passkey.tests.Device`) and a signature made by OpenSSL.
 - `bazel test //:local_web_test`: the compiled service's page
-  routes, access checks, images, keys and retry, with a scripted model.
+  routes, signing in with that stand-in, access checks, images, keys and retry, with a scripted model.
+  No test has a browser make a passkey.
 - `bazel test //:local_stream_test`: live reasoning and text on
   both APIs, and the images the model gets, with a scripted model whose stream is cut at awkward places, breaks
   off, and goes on in a second try.

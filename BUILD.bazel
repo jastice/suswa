@@ -60,6 +60,26 @@ unison_binary(
     main = "suswa.local.main",
 )
 
+# Who may use the service from other devices:
+#   bazel run //:passkey -- add my phone   a link that adds a passkey, once
+#   bazel run //:passkey -- list
+#   bazel run //:passkey -- remove <ID>
+unison_binary(
+    name = "local_passkeys",
+    codebase = "//codebase:suswa",
+    main = "suswa.local.auth.main",
+)
+
+sh_binary(
+    name = "passkey",
+    srcs = ["local/passkey.sh"],
+    args = ["$(rootpath :local_passkeys)"],
+    data = [
+        "local/settings.sh",
+        ":local_passkeys",
+    ],
+)
+
 # Kills the service at random moments, with a scripted model.
 unison_program_test(
     name = "local_crash_test",
@@ -145,10 +165,12 @@ unison_program_test(
     args = [
         "web",
         "$(rootpath :local_service)",
+        "$(rootpath :local_passkeys)",
         "web",
     ],
     codebase = "//codebase:suswa",
     data = [
+        ":local_passkeys",
         ":local_service",
         ":web",
     ],
