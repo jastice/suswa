@@ -136,6 +136,10 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_TURN_TIMEOUT_SECONDS` | 1800 | limit for one attempt at a turn |
 | `SUSWA_VAULTS` | none | names of the Obsidian vaults the agent may search and read, comma-separated, the default one first. Without it there are no knowledge tools |
 | `SUSWA_OBSIDIAN` | `/usr/local/bin/obsidian` | Obsidian's command line program |
+| `SUSWA_SEARCH` | none; `keenable,exa` in the env files | the search engines the agent may use, in the order in which they are asked (see [Web](#web)). `none` or unset: no access to the web |
+| `SUSWA_KEENABLE_KEY`, `SUSWA_EXA_KEY` | none | an engine's API key. Without it the engine's free access without an account is used |
+| `SUSWA_KEENABLE_MONTHLY`, `SUSWA_EXA_MONTHLY` | 100000, 1000 | the most requests in a month with the key. Raise it to allow requests that cost money |
+| `SUSWA_KEENABLE_URL`, `SUSWA_EXA_URL` | the engine's own | another address for an engine. It gets the key too |
 | `SUSWA_CODEBASE` | none | the codebase that the agent's programs are compiled against, a `unison.sqlite3`. `run.sh` and `swap.sh` set it to this build's. Without it, or if it's empty, there is no `run` tool |
 | `UNISON_UCM` | set by the launcher | the UCM that Bazel pins and ships with the build. It compiles the programs. Nothing on the machine's `PATH` is used |
 
@@ -270,7 +274,7 @@ operation that a program calls, so it can combine several in one call. A new
 capability is an ability for programs, not another tool.
 
 Without a codebase, or on another system than macOS, there is no `run`. Then
-the model gets `note`, `search` and `read` as tools instead. They and the
+the model gets `note`, `search`, `read`, `web_search` and `web_read` as tools instead. They and the
 programs' operations are the same code.
 
 The loop has `zoom` and `note` of its own (`LoopConfig.noteTool` turns `note`
@@ -333,6 +337,50 @@ it, or without `run` the model gets two tools; documents are named `vault:folder
   or in such a folder. Search leaves these out too.
 - The program exits with 0 after an error. The handler goes by the output.
 
+## Web
+
+`suswa.online.Web` gives programs the web, if `SUSWA_SEARCH` lists an engine.
+Without `run`, the tools `web_search` and `web_read` do the same.
+
+| Operation | Result |
+|---|---|
+| `Web.search : Text -> Nat -> Either Text [Found]` | the best pages for a query, at most 10 |
+| `Web.read : Text -> Either Text Text` | a page as text, at most 100,000 characters |
+| `Web.find : Text -> [Found]`, `Web.page : Text -> Text` | the same (8 pages), but a failure ends the program |
+
+A `Found` has the same form whichever engine it is from: `url`, `title`, an
+`excerpt` of at most about 1000 characters, and the day it was `published`, if known.
+
+- **Two engines**, asked in the order of `SUSWA_SEARCH`:
+  [Keenable](https://docs.keenable.ai) over its HTTP API, and
+  [Exa](https://exa.ai/docs/reference/exa-mcp) through its MCP server, the only
+  way to use it without a key. Neither needs an account.
+- **The next engine is asked** when one can't answer or finds nothing. One that
+  says it got too many requests is left alone for as long as it says, or 5
+  minutes; one that takes no key or has no credit, for an hour; one that is broken
+  or can't be reached, for a minute. A page that can't be read is no reason to
+  leave an engine alone. The service's log says what went wrong, without the query.
+- **It costs nothing unless you allow it.** Without a key there is no one to
+  bill. With one, the service counts the requests of each calendar month (UTC) and
+  stops at what is about free. When the limit is reached, the next engine is
+  asked, not the same one without the key. Exa's limit is an estimate from its
+  prices, and Keenable's billing month needn't be the calendar's. An account
+  without credit or a card is the only sure limit.
+- **State** is in `<state>/online`: `<engine>-<month>` has a byte for each
+  request, and `<engine>.rest` the time until which an engine is left alone. With a
+  key the name is `<engine>-key`.
+- **Limits.** A turn has 60 requests, and one to an engine takes at most 30 s.
+- **What others see.** Queries and addresses go to the engine that is asked, and
+  Keenable says that it stores them. No other content is sent. The engines fetch
+  the pages, not this machine, so a program can't reach the local network. But
+  nothing stops a model that a page has misled from putting something private into
+  a query or an address: it is only told not to.
+- **Another engine** is an entry in `suswa.online.Engine.default` and
+  `suswa.online.Engine.access`, and a function that makes an `Access` (a search
+  and a read) like `suswa.online.Keenable.access`. Its variables have to be added to
+  `Settings.variables` and, for the key and address,
+  `Settings.processVariables`.
+
 ## Code
 
 `run` is the agent's default way to do work: it takes a few lines of Unison,
@@ -346,10 +394,11 @@ have any type: a text is shown as it is, a list of texts with a line for each,
 anything else as Unison writes it (`suswa.code.show`).
 
 **What a program may do** is the type that its `main` must fit,
-`'{Exception, Output, Memory, Knowledge, Codebase} a`. The service answers these
+`'{Exception, Output, Memory, Knowledge, Web, Codebase} a`. The service answers these
 abilities, and it alone decides which there are. `Knowledge` is the one of the
 section above, with the same limits, and `Knowledge.find` and
-`Knowledge.document` put its operations together. The others are:
+`Knowledge.document` put its operations together. `Web` is described
+[below](#web). The others are:
 
 | Operation | Result |
 |---|---|
@@ -565,6 +614,8 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
 - `bazel test //:local_stream_test`: live reasoning and text on
   both APIs, and the images the model gets, with a scripted model whose stream is cut at awkward places, breaks
   off, and goes on in a second try.
+- `bazel test //:local_online_test`: the web through stand-ins for both engines:
+  failover, resting engines, the monthly limit and where the keys go.
 - `bazel test //:local_code_test`: programs in `run`, with the real UCM: the
   example of the instructions, lookups, errors, and attempts to get out of the
   types, the compiler's sandbox and the check at loading. macOS only.

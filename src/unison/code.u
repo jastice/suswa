@@ -5,7 +5,7 @@ unique[suswa.code.Codebase] ability suswa.code.Codebase where
   docs : Text ->{Codebase} Text
 
 unique[suswa.code.internal.Event] type suswa.code.internal.Event
-  = Asked ('{IO, Exception, Memory, Codebase, Knowledge} ())
+  = Asked ('{IO, Exception, Web, Memory, Codebase, Knowledge} ())
   | Ended (Either Failure ())
 
 unique[suswa.code.internal.Piece] type suswa.code.internal.Piece
@@ -109,7 +109,7 @@ suswa.code.compile :
   Ucm
   -> Text
   ->{IO, Exception} Either
-    Text ('{Exception, Memory, Codebase, Output, Knowledge} (), [Text])
+    Text ('{Exception, Web, Memory, Codebase, Output, Knowledge} (), [Text])
 suswa.code.compile ucm source =
   use Boolean not
   use List :+
@@ -191,10 +191,10 @@ suswa.code.compile ucm source =
 
 {{
 Runs a program in a thread of its own and does here what it asks for, with the
-caller's {type Codebase}, {type Knowledge} and {type Memory}. If it goes over a
-limit, the thread is killed. That stops a loop that never ends, which
-`Threads.timeout` can't, and no request is ever cut off in the middle, because
-none runs in that thread.
+caller's {type Codebase}, {type Knowledge}, {type Memory} and {type Web}. If it
+goes over a limit, the thread is killed. That stops a loop that never ends,
+which `Threads.timeout` can't, and no request is ever cut off in the middle,
+because none runs in that thread.
 
 `results` are those of the turn's earlier programs. Returns what the program
 said, and why it failed if it did.
@@ -202,8 +202,8 @@ said, and why it failed if it did.
 suswa.code.execute :
   code.Limits
   -> [Text]
-  -> '{Exception, Memory, Codebase, Output, Knowledge} ()
-  ->{IO, Exception, Memory, Codebase, Knowledge} ( [internal.Piece],
+  -> '{Exception, Web, Memory, Codebase, Output, Knowledge} ()
+  ->{IO, Exception, Web, Memory, Codebase, Knowledge} ( [internal.Piece],
     Optional Failure)
 suswa.code.execute limits results program =
   use Nat >=
@@ -228,7 +228,9 @@ suswa.code.execute limits results program =
         concurrent.sleep (milliseconds +2)
         wait end
   go :
-    Nat -> Nat ->{IO, Exception, Memory, Codebase, Knowledge} Optional Failure
+    Nat
+    -> Nat
+    ->{IO, Exception, Web, Memory, Codebase, Knowledge} Optional Failure
   go left asked =
     use Nat + - / toText
     use Text ++
@@ -258,13 +260,18 @@ suswa.code.execute limits results program =
 
 {{
 What the model is told about writing programs. `notes` says whether there are
-notes to search.
+notes to search, and `web` whether there is access to the web.
 }}
-suswa.code.instructions : Boolean -> Text
-suswa.code.instructions notes =
+suswa.code.instructions : Boolean -> Boolean -> Text
+suswa.code.instructions notes web =
   fenced t = "```unison\n" Text.++ t Text.++ "\n```\n"
+  outside =
+    if web then
+      "There are no files and no clock, and the network is only there through Web."
+    else "There are no files, no network and no clock."
   start =
-    [ "You can write and run Unison programs with the run tool. It is your default way to do work: to calculate, count, sort or compare, to work with dates and text, and to look up several things and combine them. Don't calculate in your head. A program can do many steps in one call, so prefer one program over many calls, and let it pick out what you need instead of reading everything. It can only use the abilities below. There are no files, no network and no clock."
+    [ "You can write and run Unison programs with the run tool. It is your default way to do work: to calculate, count, sort or compare, to work with dates and text, and to look up several things and combine them. Don't calculate in your head. A program can do many steps in one call, so prefer one program over many calls, and let it pick out what you need instead of reading everything. It can only use the abilities below. "
+        Text.++ outside
     , ""
     , "A program is a few lines: local definitions, and at the end an expression, which is the result. The result can have any type. A list of texts is shown with a line for each. Unison isn't Haskell or Python. Complete programs:"
     , ""
@@ -288,16 +295,17 @@ suswa.code.instructions notes =
   Text.join
     "\n"
     (start
-      List.++ List.map fenced (internal.examples notes)
+      List.++ List.map fenced (internal.examples notes web)
       List.++ rules
-      List.++ List.join (abilities notes))
+      List.++ List.join (abilities notes web))
 
 {{
 What a program may do, for the model: for each ability the lines about its
-operations. {type Knowledge} is only there if there are notes to search.
+operations. {type Knowledge} is only there if there are notes to search, and
+{type Web} with access to the web.
 }}
-suswa.code.internal.abilities : Boolean -> [[Text]]
-suswa.code.internal.abilities notes =
+suswa.code.internal.abilities : Boolean -> Boolean -> [[Text]]
+suswa.code.internal.abilities notes web =
   List.join
     [ [ [ "  Output.say : a ->{Output} ()   (shows a value besides the result, also if the program fails later)"
         , "  Output.whole : Text ->{Output} ()   (shows a long text that you have to read. Other results are cut at 20000 characters)"
@@ -315,6 +323,15 @@ suswa.code.internal.abilities notes =
           , "  Knowledge.search : Optional Text -> Text -> Nat ->{Knowledge} Either Text [Hit]   (source or None, keywords, limit)"
           , "  Knowledge.read : DocId -> Nat ->{Knowledge} Either Text Page   (one page, from 1)"
           , "  Hit.id : Hit -> DocId, Hit.heading and Hit.snippet : Hit -> Text, Hit.page : Hit -> Nat, DocId.toText : DocId -> Text, Page.text : Page -> Text, Page.pages : Page -> Nat. An ID from an earlier answer is written DocId \"source:folder/Note.md\""
+          ]
+        ]
+      else []
+    , if web then
+        [ [ "  Web.find : Text ->{Web, Exception} [Found]   (the best 8 web pages for a query. Describe the page you want, in a sentence)"
+          , "  Web.page : Text ->{Web, Exception} Text   (a web page as text, by its address. It can be 100000 characters: pick out the lines you need)"
+          , "  Web.search : Text -> Nat ->{Web} Either Text [Found]   (query, limit up to 10)"
+          , "  Web.read : Text ->{Web} Either Text Text   (like Web.page, but it doesn't fail)"
+          , "  Found.url, Found.title and Found.excerpt : Found -> Text, Found.published : Found -> Optional Text (a day), Found.toText : Found -> Text (all of it)"
           ]
         ]
       else []
@@ -477,6 +494,8 @@ suswa.code.internal.contract =
   , typeLink Hit
   , typeLink Page
   , typeLink DocId
+  , typeLink Web
+  , typeLink Found
   ]
 
 {{
@@ -486,10 +505,11 @@ ability that isn't in it is a type error. Its result can have any type, and is
 said last.
 }}
 suswa.code.internal.emit :
-  '{Exception, Memory, Codebase, Output, Knowledge} a -> '{IO, Exception} ()
+  '{Exception, Web, Memory, Codebase, Output, Knowledge} a
+  -> '{IO, Exception} ()
 suswa.code.internal.emit main = do
   use Value value
-  program : '{Exception, Memory, Codebase, Output, Knowledge} ()
+  program : '{Exception, Web, Memory, Codebase, Output, Knowledge} ()
   program = do
     a = main()
     if toDebugText a === "()" then () else Output.say a
@@ -518,10 +538,10 @@ suswa.code.internal.errorLines why =
 {{
 Complete programs, for the model. They are run by
 `bazel test //:local_code_test`. The first is only there if there are notes to
-search.
+search, and the last with access to the web.
 }}
-suswa.code.internal.examples : Boolean -> [Text]
-suswa.code.internal.examples notes =
+suswa.code.internal.examples : Boolean -> Boolean -> [Text]
+suswa.code.internal.examples notes web =
   use List ++
   search =
     """
@@ -546,7 +566,18 @@ suswa.code.internal.examples notes =
     line = cases (w, n) -> w ++ " " ++ Nat.toText n
     List.map line (List.sortBy (cases (w, n) -> (Int.negate (Nat.toInt n), w)) counted)
     """
-  (if notes then [search] else []) ++ [calculate, count]
+  look =
+    """
+    found = Web.find "release notes of the latest stable version of PostgreSQL"
+    about line = Text.contains "released" (Text.toLowercase line)
+    lines f = match Web.read (Found.url f) with
+      Right text -> List.take 5 (List.filter about (Text.lines text))
+      Left why -> [why]
+    List.map Found.toText found ++ List.flatMap lines (List.take 2 found)
+    """
+  (if notes then [search] else [])
+    ++ [calculate, count]
+    ++ (if web then [look] else [])
 
 {{
 The definitions in UCM's answer to `find.all`, a line for each. Long signatures
@@ -602,7 +633,7 @@ suswa.code.internal.hints ucm source why =
           plain e =
             contains " : " e && ours e
               && Boolean.not (List.any (o -> contains o e) odd)
-          all = filter plain (found answer)
+          all = filter plain (code.internal.found answer)
           best = filter isIt all
           take 4 (if isEmpty best then all else best)
       distinct (List.flatMap exact (List.zip names answers))
@@ -641,7 +672,8 @@ calls of C functions. The runtime counts writing a value as text among them,
 which is allowed.
 }}
 suswa.code.internal.load :
-  Bytes ->{IO, Exception} '{Exception, Memory, Codebase, Output, Knowledge} ()
+  Bytes
+  ->{IO, Exception} '{Exception, Web, Memory, Codebase, Output, Knowledge} ()
 suswa.code.internal.load bytes =
   use Link Term
   use List map
@@ -779,7 +811,7 @@ suswa.code.internal.perform :
   MVar internal.Event
   -> Ref {IO} [internal.Piece]
   -> [Text]
-  -> '{Exception, Memory, Codebase, Output, Knowledge} ()
+  -> '{Exception, Web, Memory, Codebase, Output, Knowledge} ()
   ->{IO} ()
 suswa.code.internal.perform events said results program =
   run : '{IO, Exception} ()
@@ -787,9 +819,11 @@ suswa.code.internal.perform events said results program =
     do
       handle
         handle
-          handle handle program() with perform.output said results
-          with codebase events
-        with perform.knowledge events
+          handle
+            handle handle program() with perform.output said results
+            with codebase events
+          with perform.knowledge events
+        with perform.online events
       with perform.memory events
   r = IO.catchAll run
   _ = put.impl events (Ended r)
@@ -801,7 +835,7 @@ the turn ends the program.
 }}
 suswa.code.internal.perform.ask :
   MVar internal.Event
-  -> '{IO, Exception, Memory, Codebase, Knowledge} a
+  -> '{IO, Exception, Web, Memory, Codebase, Knowledge} a
   ->{IO, Exception} a
 suswa.code.internal.perform.ask events work =
   use MVar put
@@ -850,6 +884,17 @@ suswa.code.internal.perform.memory events = cases
   { Memory.note t -> resume }   ->
     r = perform.ask events do Memory.note t
     handle resume r with suswa.code.internal.perform.memory events
+
+suswa.code.internal.perform.online :
+  MVar internal.Event -> abilities.Request {Web} a ->{IO, Exception} a
+suswa.code.internal.perform.online events = cases
+  { a }                        -> a
+  { Web.search q n -> resume } ->
+    r = perform.ask events do Web.search q n
+    handle resume r with suswa.code.internal.perform.online events
+  { Web.read u -> resume }     ->
+    r = perform.ask events do Web.read u
+    handle resume r with suswa.code.internal.perform.online events
 
 {{
 Keeps what a program says, at most 2,000,000 characters of it, and gives it the
@@ -2031,7 +2076,8 @@ test> suswa.code.tests.answers =
       (answers log)
       ["  1. a.b : Nat\n           -> Text\n  2. a.c : Nat", "  gone"]
     ensureEqual
-      (List.flatMap found (answers log)) ["a.b : Nat -> Text", "a.c : Nat"]
+      (List.flatMap code.internal.found (answers log))
+      ["a.b : Nat -> Text", "a.c : Nat"]
     ensureEqual (answers "") []
 
 test> suswa.code.tests.argument = 
@@ -2193,7 +2239,7 @@ and if it failed the reason after that.
 }}
 suswa.code.tests.outcome :
   code.Limits
-  -> '{Exception, Memory, Codebase, Output, Knowledge} ()
+  -> '{Exception, Web, Memory, Codebase, Output, Knowledge} ()
   ->{IO} Either Text Text
 suswa.code.tests.outcome limits program =
   use Failure message
@@ -2221,9 +2267,10 @@ suswa.code.tests.outcome limits program =
     { Memory.note _ -> resume } -> handle resume() with remembering
   run =
     do
-      knowledge.none do
-        handle handle code.execute limits ["before"] program with answering
-        with remembering
+      online.none do
+        knowledge.none do
+          handle handle code.execute limits ["before"] program with answering
+          with remembering
   match IO.catchAll run with
     Left e               -> Left (message e)
     Right (said, failed) ->
@@ -2264,7 +2311,7 @@ suswa.code.tool :
   -> TurnConfig
   -> ChatId
   -> TurnId
-  -> tools.Tool {g, IO, Exception, MemStore, Relay, Knowledge}
+  -> tools.Tool {g, IO, Exception, Web, MemStore, Relay, Knowledge}
 suswa.code.tool ucm results cfg chat t =
   use Ref read
   use Text ++ take
@@ -2292,7 +2339,7 @@ suswa.code.tool ucm results cfg chat t =
           if Text.isEmpty shown then ""
           else "It said this and then failed:\n" ++ shown ++ "\n\n"
         fail (changed ++ before ++ take most (Failure.message e))
-  go : Json ->{g, IO, Exception, MemStore, Relay, Knowledge} Text
+  go : Json ->{g, IO, Exception, Web, MemStore, Relay, Knowledge} Text
   go input =
     match compile ucm (textArg "source" input) with
       Left why ->
@@ -2308,7 +2355,7 @@ suswa.code.toolSpec : ToolSpec
 suswa.code.toolSpec =
   ToolSpec
     "run"
-    "Compile and run a Unison program and return its result. What it may do are the abilities Exception, Output, Memory, Knowledge and Codebase. The result, or the compiler's errors, come back to you."
+    "Compile and run a Unison program and return its result. What it may do are the abilities Exception, Output, Memory, Knowledge, Web and Codebase. The result, or the compiler's errors, come back to you."
     (schemaOf
       [ ( "source"
         , "string"
@@ -2326,7 +2373,7 @@ suswa.code.Ucm.ask ucm command query =
 
 suswa.code.Ucm.find : Ucm -> Text ->{IO, Exception} [Text]
 suswa.code.Ucm.find ucm query =
-  List.take 60 (found (Ucm.ask ucm "find.all" query))
+  List.take 60 (code.internal.found (Ucm.ask ucm "find.all" query))
 
 {{
 Answers {type Codebase} from UCM sessions, each on a fresh copy of the

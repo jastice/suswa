@@ -107,7 +107,11 @@ suswa.remote.casRefRemote cfg name expected new =
   path = "/mem/cas"
   (code, body) =
     internal.send
-      cfg POST path internal.json (Text.toUtf8 (encodeCas name expected new))
+      cfg
+      POST
+      path
+      remote.internal.json
+      (Text.toUtf8 (encodeCas name expected new))
   if code === 200 then true
   else
     if code === 409 then false
@@ -157,7 +161,11 @@ suswa.remote.closeTurnRemote cfg chat turn reply view head =
       ++ "/close"
   (code, body) =
     sendRetry
-      cfg POST path internal.json (Text.toUtf8 (encodeClose reply view head))
+      cfg
+      POST
+      path
+      remote.internal.json
+      (Text.toUtf8 (encodeClose reply view head))
   if code === 200 then
     _ = decodeReply ("POST " ++ path) closedReply body
     ()
@@ -623,7 +631,8 @@ suswa.remote.getObjectsBytes cfg ids =
     use Text ++
     path = "/mem/objects/get"
     (code, body) =
-      sendRetry cfg POST path internal.json (Text.toUtf8 (encodeIds part))
+      sendRetry
+        cfg POST path remote.internal.json (Text.toUtf8 (encodeIds part))
     if code === 200 then
       match frames.decode body with
         Left e -> raiseGeneric ("suswa remote: POST " ++ path ++ ": " ++ e) ()
@@ -1041,7 +1050,8 @@ suswa.remote.jobResultsRemote cfg keys =
     use Text ++
     path = "/jobs/status"
     (code, body) =
-      sendRetry cfg POST path internal.json (Text.toUtf8 (encodeKeys part))
+      sendRetry
+        cfg POST path remote.internal.json (Text.toUtf8 (encodeKeys part))
     if code === 200 then
       results = decodeReply ("POST " ++ path) jobResultsReply body
       if map (cases (k, _) -> k) results !== part then
@@ -1112,7 +1122,8 @@ suswa.remote.postJobsRemote cfg jobs =
     use Text ++
     path = "/jobs"
     (code, body) =
-      sendRetry cfg POST path internal.json (Text.toUtf8 (encodeJobs batch))
+      sendRetry
+        cfg POST path remote.internal.json (Text.toUtf8 (encodeJobs batch))
     if code === 202 || code === 200 then
       _ = decodeReply ("POST " ++ path) queuedReply body
       ()
@@ -2027,7 +2038,8 @@ Posts JSON to a `/_test/` route and returns the reply text.
 suswa.remote.tests.io.testPost :
   remote.Config -> Text -> Text ->{IO, Exception} Text
 suswa.remote.tests.io.testPost cfg path body =
-  (code, reply) = internal.send cfg POST path internal.json (Text.toUtf8 body)
+  (code, reply) =
+    internal.send cfg POST path remote.internal.json (Text.toUtf8 body)
   if code === 200 then fromUtf8 reply else unexpected "POST" path code reply
 
 {{

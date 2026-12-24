@@ -1354,7 +1354,7 @@ suswa.mem.MemStore.Mem.ref : RefName -> MemStore.Mem -> Optional ObjectId
 suswa.mem.MemStore.Mem.ref name mem = Map.get name (Mem.refs mem)
 
 {{
-A fresh shared in-memory store for {runWith}.
+A fresh shared in-memory store for {MemStore.runWith}.
 }}
 suswa.mem.MemStore.newIO : '{IO} TVar MemStore.Mem
 suswa.mem.MemStore.newIO = do TVar.newIO Mem.empty
@@ -1366,7 +1366,7 @@ store.
 suswa.mem.MemStore.runIO : '{g, MemStore} a ->{g, IO} a
 suswa.mem.MemStore.runIO thunk =
   tv = MemStore.newIO()
-  runWith tv thunk
+  MemStore.runWith tv thunk
 
 {{
 Run a {type MemStore} computation purely, starting from an empty store. Returns
@@ -1417,7 +1417,8 @@ Run a {type MemStore} computation in IO against a shared {type TVar}, so
 several threads (or several runs) can use one store.
 }}
 suswa.mem.MemStore.runWith : TVar MemStore.Mem -> '{g, MemStore} a ->{g, IO} a
-suswa.mem.MemStore.runWith tv thunk = handle thunk() with runWith.handler tv
+suswa.mem.MemStore.runWith tv thunk =
+  handle thunk() with MemStore.runWith.handler tv
 
 {{
 Handler step for `MemStore.runWith`. Every operation is one STM transaction, so
@@ -2935,6 +2936,7 @@ wins and the ref holds the winner's value. Run with `io.test`.
 suswa.mem.tests.io.concurrentCas : '{IO, Exception} [Result]
 suswa.mem.tests.io.concurrentCas =
   do
+    use MemStore runWith
     use test ensureEqual
     tv = MemStore.newIO()
     name = RefName "refs/test/race"

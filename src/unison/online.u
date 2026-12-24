@@ -1,0 +1,963 @@
+unique[suswa.online.Access] type suswa.online.Access
+  = Access
+      { read: Text
+      ->{IO, Exception} Either Miss Text,
+        search: Text
+      -> Nat
+      ->{IO, Exception} Either Miss [Found]}
+
+unique[suswa.online.Engine] type suswa.online.Engine
+  = Engine {address: Text, key: Optional Text, monthly: Nat, name: Text}
+
+unique[suswa.online.Found] type suswa.online.Found
+  = Found {excerpt: Text, published: Optional Text, title: Text, url: Text}
+
+unique[suswa.online.Miss] type suswa.online.Miss
+  = Miss {rest: Nat, why: Text}
+
+unique[suswa.online.Web] ability suswa.online.Web where
+  read : Text ->{Web} Either Text Text
+  search : Text -> Nat ->{Web} Either Text [Found]
+
+suswa.online.Access.doc = {{
+How to ask an engine. `Engine.access` makes one. Another engine needs an entry
+there and in `Engine.default`.
+}}
+
+suswa.online.Engine.doc = {{
+A search engine that the agent may use (`Engine.default`).
+
+* `name`: `keenable` or `exa`.
+* `address`: where it is. It belongs to the process, like the key.
+* `key`: without one, the engine's free access without an account is used,
+  which can't cost anything.
+* `monthly`: the most requests in a calendar month (UTC) with the key. It
+  stands for what is free, so that a key alone never leads to a bill.
+
+It can hold a key, so never print a whole one.
+}}
+
+suswa.online.Found.doc = {{
+One result of a web search: the page's address and title, an excerpt of at most
+about 1000 characters, and the day it was published, such as `2026-10-30`, if
+the engine knows it. It is the same whichever engine found it.
+}}
+
+suswa.online.Miss.doc = {{
+Why an engine gave no answer, and for how many seconds it is left alone. That
+is 0 if the trouble is with this one request, such as a page that doesn't
+exist.
+}}
+
+suswa.online.Web.doc = {{
+Read-only access to the web, through search engines made for programs.
+
+* `search query limit` finds pages, the best first. The query describes the
+  page that is wanted.
+* `read url` gives a page as text.
+
+`Left` says for the model what went wrong. It is a value, because a failure
+raised by a handler would end the turn and not only the tool call.
+}}
+
+suswa.online.Engine.access : Text -> Engine -> online.Access
+suswa.online.Engine.access dir e =
+  if Engine.name e === "exa" then Exa.access dir e else Keenable.access dir e
+
+{{
+An engine with the key and the address that a lookup function gives, and the
+engine's usual address if it gives none.
+}}
+suswa.online.Engine.complete :
+  (Text ->{g} Optional Text) -> Engine ->{g} Engine
+suswa.online.Engine.complete get = cases
+  Engine e ->
+    vars = Engine.variables e@name
+    set k = match get k with
+      Some v | Boolean.not (Text.isEmpty (trim v)) -> Some (trim v)
+      _      -> None
+    usual = match Engine.default e@name with
+      Some (Engine d) -> d@address
+      None            -> ""
+    Engine
+      e@{key: set vars@key, address: Optional.getOrElse usual (set vars@url)}
+
+{{
+An engine by its name, without a key.
+
+With a key, Keenable gives 100,000 requests a month. Exa gives credit for $10,
+which is some 1,400 searches at its price for the kind that the MCP server
+does, or fewer if it charges for the excerpts as well. So it gets 1000.
+}}
+suswa.online.Engine.default : Text -> Optional Engine
+suswa.online.Engine.default = cases
+  "keenable" ->
+    Some
+      (Engine
+        { address: "https://api.keenable.ai",
+          key: None,
+          monthly: 100000,
+          name: "keenable"})
+  "exa" ->
+    Some
+      (Engine
+        { address: "https://mcp.exa.ai/mcp",
+          key: None,
+          monthly: 1000,
+          name: "exa"})
+  _ -> None
+
+suswa.online.Engine.name : Engine -> Text
+suswa.online.Engine.name = cases Engine e -> e@name
+
+{{
+An engine without what belongs to the process.
+}}
+suswa.online.Engine.portable : Engine -> Engine
+suswa.online.Engine.portable = cases
+  Engine e -> Engine e@{key: None, address: ""}
+
+{{
+The variables of an engine that belong to the process: its key and its address
+(`SUSWA_EXA_KEY`, `SUSWA_EXA_URL`).
+}}
+suswa.online.Engine.variables : Text -> {key: Text, url: Text}
+suswa.online.Engine.variables name =
+  use Text ++
+  base = "SUSWA_" ++ Text.toUppercase name
+  {key: base ++ "_KEY", url: base ++ "_URL"}
+
+{{
+[Exa](https://exa.ai/docs/reference/exa-mcp) through its MCP server, since only
+that can be used without a key. It answers with text made for a model, which
+`Exa.results` and `Exa.page` take apart.
+}}
+suswa.online.Exa.access : Text -> Engine -> online.Access
+suswa.online.Exa.access dir e =
+  use Either mapRight
+  use Json nat text
+  (Engine r) = e
+  most = internal.most
+  key = match r@key with
+    Some k -> [("x-api-key", k)]
+    None   -> []
+  call : Text -> [(Text, Json)] ->{IO, Exception} Either Miss Text
+  call tool args =
+    use Json object
+    use List ++
+    body =
+      object
+        [ ("jsonrpc", text "2.0")
+        , ("id", nat 1)
+        , ("method", text "tools/call")
+        , ("params", object [("name", text tool), ("arguments", object args)])
+        ]
+    headers = [("Accept", "application/json, text/event-stream")] ++ key
+    match internal.post dir e "" headers body with
+      Left m                   -> Left m
+      Right (status, after, t) -> Exa.answer status after t
+  search query n =
+    args =
+      [("query", text query), ("objective", text query), ("numResults", nat n)]
+    mapRight Exa.results (call "web_search_exa" args)
+  part url from =
+    args =
+      [ ("urls", Json.array [text url])
+      , ("maxCharacters", nat 40000)
+      , ("offset", nat from)
+      ]
+    mapRight Exa.page (call "web_fetch_exa" args)
+  go : Text -> Nat -> Text -> Text -> Nat ->{IO, Exception} Text
+  go url left title got from =
+    use Nat - > >=
+    use Text ++
+    paged = internal.paged title
+    if left === 0
+      || Text.size got >= most then paged true (Text.take most got)
+    else
+      match part url from with
+        Left _ -> paged true got
+        Right (_, t, None) -> paged false (got ++ t)
+        Right (_, t, Some next) ->
+          if next > from then go url (left - 1) title (got ++ t) next
+          else paged true (got ++ t)
+  read url = match part url 0 with
+    Left m                      -> Left m
+    Right (title, t, None)      -> Right (internal.paged title false t)
+    Right (title, t, Some next) -> Right (go url 3 title t next)
+  Access {read: read, search: search}
+
+{{
+The text in an answer of an MCP server, which is JSON or an event stream with
+one message. A tool's own failure has no status: Exa's codes for pages start
+with `CRAWL_`, and what is said about limits is only recognised by its words.
+}}
+suswa.online.Exa.answer : Nat -> Optional Nat -> Text -> Either Miss Text
+suswa.online.Exa.answer status after body =
+  use Optional getOrElse
+  use Text ++
+  use internal text
+  data l = internal.after "data:" l
+  message = match List.filterMap data (Text.lines body) with
+    [] -> body
+    ds -> getOrElse "" (List.last ds)
+  j = online.internal.json message
+  result = getOrElse Null (optionalArg "result" j)
+  said =
+    Text.join "\n" (List.map (text "text") (internal.items "content" result))
+  trouble why =
+    use Text contains
+    low = Text.toLowercase why
+    limit =
+      List.any
+        (w -> contains w low)
+        ["rate limit", "too many requests", "(429)", "credits"]
+    page = contains "CRAWL_" why
+    rest = if limit && Boolean.not page then 300 else 0
+    Left
+      (Miss
+        { rest: rest,
+          why: if Text.isEmpty why then "an error without a reason" else why})
+  if status !== 200 then
+    why = "HTTP status " ++ Nat.toText status
+    Left (Miss {rest: restAfter status after, why: why})
+  else
+    match optionalArg "error" j with
+      Some err -> trouble (text "message" err)
+      None ->
+        if optionalArg "isError" result === Some (Json.boolean true) then
+          trouble said
+        else
+          if isNone (optionalArg "result" j) then
+            Left (Miss {rest: 60, why: "its answer isn't understood"})
+          else Right said
+
+{{
+A page in Exa's text: its title, its text, and where the rest starts if there
+is more. The text comes after a few lines about the page, and a note with the
+offset of the next part ends it.
+}}
+suswa.online.Exa.page : Text -> (Text, Text, Optional Nat)
+suswa.online.Exa.page t =
+  use Nat >
+  use Optional getOrElse
+  use Text join
+  (head, body) =
+    match splitOnText "\n\n" t with
+      h +: rest | startsWith "# " h -> (h, join "\n\n" rest)
+      _         -> ("", t)
+  first = getOrElse "" (List.head (Text.lines head))
+  title = Text.drop 2 first
+  pieces = splitOnText "\n\n[Showing characters " body
+  note = getOrElse "" (List.last pieces)
+  next =
+    match splitOnText " and offset=" note with
+      [_, n]| endsWith " to read more.]" (trim n)  ->
+        Nat.fromText (Text.takeWhile isDigit n)
+      _ -> None
+  match next with
+    Some _| List.size pieces > 1  ->
+      (title, join "\n\n[Showing characters " (List.dropEnd 1 pieces), next)
+    _ -> (title, body, None)
+
+{{
+The results in Exa's text. Each has lines with its title, address, date and
+author, and then `Highlights:` with excerpts.
+}}
+suswa.online.Exa.results : Text -> [Found]
+suswa.online.Exa.results t =
+  use List drop filterMap
+  use Text ++
+  start =
+    """
+    
+    
+    ---
+    
+    Title: 
+    """
+  one block =
+    use Nat +
+    use Optional getOrElse
+    lines = Text.lines block
+    isLast l = startsWith "Highlights:" l || startsWith "Text:" l
+    head = List.takeWhile (l -> Boolean.not (isLast l)) lines
+    field k = getOrElse "" (List.head (filterMap (after k) head))
+    url = field "URL: "
+    excerpt = Text.join "\n" (drop (List.size head + 1) lines)
+    if Text.isEmpty url then None
+    else
+      Some
+        (online.internal.found
+          url (getOrElse "" (List.head lines)) (field "Published: ") excerpt)
+  filterMap one (drop 1 (splitOnText start ("\n\n---\n\n" ++ t)))
+
+suswa.online.Found.excerpt : Found -> Text
+suswa.online.Found.excerpt = cases Found f -> f@excerpt
+
+suswa.online.Found.published : Found -> Optional Text
+suswa.online.Found.published = cases Found f -> f@published
+
+suswa.online.Found.title : Found -> Text
+suswa.online.Found.title = cases Found f -> f@title
+
+{{
+A result as text: title, address, date and excerpt.
+}}
+suswa.online.Found.toText : Found -> Text
+suswa.online.Found.toText = cases
+  Found f ->
+    use Text ++
+    day = match f@published with
+      Some d -> " (" ++ d ++ ")"
+      None   -> ""
+    f@title ++ day ++ "\n" ++ f@url ++ "\n" ++ f@excerpt
+
+suswa.online.Found.url : Found -> Text
+suswa.online.Found.url = cases Found f -> f@url
+
+{{
+What a text has after a start, if it starts so.
+}}
+suswa.online.internal.after : Text -> Text -> Optional Text
+suswa.online.internal.after start t =
+  if startsWith start t then Some (Text.drop (Text.size start) t) else None
+
+{{
+The first good answer of the engines. One that is resting is passed over. One
+that fails is left alone for as long as its {type Miss} says. An empty answer
+is only given if no engine has a better one. `Left` has what each engine said.
+
+What went wrong is logged, without the query.
+}}
+suswa.online.internal.firstOf :
+  Text
+  -> [Engine]
+  -> (a -> Boolean)
+  -> (online.Access ->{IO, Exception} Either Miss a)
+  ->{IO, Exception} Either Text a
+suswa.online.internal.firstOf dir engines empty ask =
+  use List :+
+  use Nat toText
+  use Text ++
+  go : [Text] -> Optional a -> [Engine] ->{IO, Exception} Either Text a
+  go whys spare = cases
+    [] ->
+      match spare with
+        Some a -> Right a
+        None ->
+          if List.isEmpty whys then Left "there is no access to the web"
+          else Left (Text.join "; " whys)
+    e +: rest ->
+      (Engine r) = e
+      match resting dir e with
+        Some s ->
+          go
+            (whys :+ (r@name ++ ": resting for " ++ toText s ++ " s"))
+            spare
+            rest
+        None ->
+          answer = match catch do ask (Engine.access dir e) with
+            Right a -> a
+            Left f  -> Left (Miss {rest: 60, why: Failure.message f})
+          match answer with
+            Right a ->
+              if empty a then go whys (Optional.orElse spare (Some a)) rest
+              else Right a
+            Left (Miss m) ->
+              said = r@name ++ ": " ++ Text.take 300 m@why
+              logLine
+                ("suswa.online: "
+                  ++ said
+                  ++ " (rests for "
+                  ++ toText m@rest
+                  ++ " s)")
+              if m@rest === 0 then () else internal.rest dir e m@rest
+              go (whys :+ said) spare rest
+  go [] None engines
+
+{{
+A result in the form that all engines' results get.
+}}
+suswa.online.internal.found : Text -> Text -> Text -> Text -> Found
+suswa.online.internal.found url title published excerpt =
+  use Nat >
+  use Text ++ take
+  whole = trim excerpt
+  day = take 10 (trim published)
+  Found
+    { excerpt: if Text.size whole > 1000 then take 1000 whole ++ " ..."
+      else whole,
+      published: if startsWith "N/A" day || Text.isEmpty day then None
+      else Some day,
+      title: take 300 (trim title),
+      url: trim url}
+
+suswa.online.internal.items : Text -> Json -> [Json]
+suswa.online.internal.items k j = match optionalArg k j with
+  Some (Array xs) -> xs
+  _               -> []
+
+suswa.online.internal.json : Text -> Json
+suswa.online.internal.json t = match catch do Json.fromText t with
+  Right j -> j
+  Left _  -> Null
+
+{{
+The name of an engine's files. With a key it is another customer than without,
+so its requests are counted apart.
+}}
+suswa.online.internal.label : Engine -> Text
+suswa.online.internal.label = cases
+  Engine e -> if isSome e@key then e@name Text.++ "-key" else e@name
+
+suswa.online.internal.make : Text ->{IO, Exception} ()
+suswa.online.internal.make dir =
+  if FilePath.exists (FilePath dir) then ()
+  else
+    _ = catch do createDirectory (FilePath dir)
+    ()
+
+suswa.online.internal.most : Nat
+suswa.online.internal.most = 100000
+
+{{
+A page's text under its title. At most 100,000 characters of it are given, and
+`more` says that there was more.
+}}
+suswa.online.internal.paged : Text -> Boolean -> Text -> Text
+suswa.online.internal.paged title more text =
+  use Text ++
+  head = if Text.isEmpty (trim title) then "" else "# " ++ trim title ++ "\n\n"
+  end =
+    if more then
+      "\n\n[The page goes on, but this is all that can be read of it.]"
+    else ""
+  head ++ trim text ++ end
+
+{{
+Sends JSON to an engine and returns the status, `retry-after` and the text of
+the answer. It has 30 seconds.
+}}
+suswa.online.internal.post :
+  Text
+  -> Engine
+  -> Text
+  -> [(Text, Text)]
+  -> Json
+  ->{IO, Exception} Either Miss (Nat, Optional Nat, Text)
+suswa.online.internal.post dir e path headers body =
+  (Engine r) = e
+  match spend dir e with
+    Left m -> Left m
+    Right _ ->
+      uri = URI.parse (r@address Text.++ path)
+      start = HttpRequest.post uri (Body (Text.toUtf8 (Json.toText body)))
+      add req h = setHeader (Tuple.at1 h) [Tuple.at2 h] req
+      req =
+        List.foldLeft
+          add start ([("Content-Type", "application/json")] List.++ headers)
+      match internal.transport (Duration.seconds +30) req with
+        Left why -> Left (Miss {rest: 60, why: "no connection: " Text.++ why})
+        Right (status, after, bytes) ->
+          match fromUtf8.impl bytes with
+            Right t -> Right (status, after, t)
+            Left _  -> Left (Miss {rest: 60, why: "its answer isn't text"})
+
+suswa.online.internal.rest : Text -> Engine -> Nat ->{IO, Exception} ()
+suswa.online.internal.rest dir e seconds =
+  use Nat * +
+  use Text ++
+  internal.make dir
+  end = nowMillis() + Nat.min 86400 seconds * 1000
+  writeFileUtf8
+    (FilePath (dir ++ "/" ++ internal.label e ++ ".rest")) (Nat.toText end)
+
+{{
+How long an engine rests after an HTTP status that isn't 200: as long as it
+says, or 5 minutes, after too many requests; an hour if it takes no key or has
+no credit; a minute if it is broken. After any other status the request was at
+fault.
+}}
+suswa.online.internal.restAfter : Nat -> Optional Nat -> Nat
+suswa.online.internal.restAfter status after =
+  use Nat >= max
+  use Optional getOrElse
+  if status === 429 then max 1 (getOrElse 300 after)
+  else
+    if List.contains status [401, 402, 403] then 3600
+    else
+      if status >= 500 || status === 408 then max 1 (getOrElse 60 after) else 0
+
+{{
+For how many more seconds an engine rests, if it does.
+}}
+suswa.online.internal.resting : Text -> Engine ->{IO, Exception} Optional Nat
+suswa.online.internal.resting dir e =
+  use Nat + - / >
+  use Text ++
+  path = FilePath (dir ++ "/" ++ internal.label e ++ ".rest")
+  if FilePath.exists path then
+    now = nowMillis()
+    match Nat.fromText (trim (readFileUtf8 path)) with
+      Some end | end > now -> Some ((end - now) / 1000 + 1)
+      _        -> None
+  else None
+
+{{
+Counts a request before it is sent. The size of a file is the count, one for
+each engine and month, so nothing is lost when the service is killed. With a
+key, the request is refused once the month's are used up. If it can't be
+counted it isn't sent.
+}}
+suswa.online.internal.spend : Text -> Engine ->{IO, Exception} Either Miss ()
+suswa.online.internal.spend dir e =
+  use Nat >=
+  use Text ++
+  (Engine r) = e
+  internal.make dir
+  month =
+    Text.take
+      7
+      (LocalDate.toText (OffsetDateTime.date (toUTC OffsetDateTime.current())))
+  path = FilePath (dir ++ "/" ++ internal.label e ++ "-" ++ month)
+  used = if FilePath.exists path then getSize path else 0
+  if isSome r@key
+    && used >= r@monthly then
+    Left
+      (Miss
+        { rest: 0,
+          why: "the "
+            ++ Nat.toText r@monthly
+            ++ " requests that it may have in a month are used up"})
+  else
+    appendFileUtf8 path "."
+    Right()
+
+suswa.online.internal.text : Text -> Json -> Text
+suswa.online.internal.text k j = match optionalArg k j with
+  Some (Json.Text t) -> t
+  _                  -> ""
+
+{{
+[Keenable](https://docs.keenable.ai/api-reference): JSON over HTTP. Without a
+key it has paths of its own, which want a name for the program.
+}}
+suswa.online.Keenable.access : Text -> Engine -> online.Access
+suswa.online.Keenable.access dir e =
+  use Json nat object text
+  use Text ++
+  use online.internal json
+  (Engine r) = e
+  ask : Text -> Json ->{IO, Exception} Either Miss Json
+  ask what body =
+    (path, header) =
+      match r@key with
+        Some k -> (what, ("X-API-Key", k))
+        None   -> (what ++ "/public", ("X-Keenable-Title", "Local agent"))
+    match internal.post dir e path [header] body with
+      Left m                   -> Left m
+      Right (200, _, t)        -> Right (json t)
+      Right (status, after, t) -> Left (Keenable.refused status after (json t))
+  search query n =
+    body =
+      object
+        [ ("query", text query)
+        , ("max_results", nat n)
+        , ("snippet_max_length", nat 1000)
+        ]
+    Either.mapRight Keenable.results (ask "/v1/search" body)
+  read url =
+    limits = object [("max_chars", nat most)]
+    body = object [("urls", Json.array [text url]), ("content", limits)]
+    match ask "/v1/fetch" body with
+      Left m  -> Left m
+      Right j -> Keenable.page j
+  Access {read: read, search: search}
+
+suswa.online.Keenable.page : Json -> Either Miss Text
+suswa.online.Keenable.page j = match internal.items "results" j with
+  []     -> Left (Miss {rest: 0, why: "it gave no page"})
+  r +: _ ->
+    match optionalArg "error" r with
+      Some why -> Left (Miss {rest: 0, why: internal.text "message" why})
+      None     ->
+        use internal text
+        more = optionalArg "truncated" r === Some (Json.boolean true)
+        Right (paged (text "title" r) more (text "content" r))
+
+{{
+What an error of Keenable means. The page can be at fault with any status, and
+then Keenable needs no rest. The same goes for a site that it only reads with a
+key.
+}}
+suswa.online.Keenable.refused : Nat -> Optional Nat -> Json -> Miss
+suswa.online.Keenable.refused status after j =
+  use Text ++
+  use internal text
+  page =
+    text "type" j === "target_error"
+      || text "code" j === "public_domain_requires_api_key"
+  said = text "message" j
+  Miss
+    { rest: if page then 0 else restAfter status after,
+      why: if Text.isEmpty said then "HTTP status " ++ Nat.toText status
+      else said}
+
+suswa.online.Keenable.results : Json -> [Found]
+suswa.online.Keenable.results j =
+  use internal text
+  one r =
+    online.internal.found
+      (text "url" r)
+      (text "title" r)
+      (text "published_at" r)
+      (text "snippet" r)
+  List.map one (internal.items "results" j)
+
+{{
+Without the web: every request gets an error.
+}}
+suswa.online.none : '{g, Web} a ->{g} a
+suswa.online.none thunk =
+  online.runWith
+    (_ _ -> Left "there is no access to the web")
+    (_ -> Left "there is no access to the web")
+    0
+    thunk
+
+{{
+Answer {type Web} from the engines, in their order: the next one is asked if
+one can't answer (`internal.firstOf`). `dir` keeps how often each was asked and
+which are resting. A turn has 60 requests.
+}}
+suswa.online.run :
+  Text -> [Engine] -> '{g, IO, Exception, Web} a ->{g, IO, Exception} a
+suswa.online.run dir engines thunk =
+  web u = startsWith "https://" u || startsWith "http://" u
+  safely : '{IO, Exception} Either Text x ->{IO, Exception} Either Text x
+  safely act = match catch act with
+    Right r -> r
+    Left f  -> Left (Failure.message f)
+  first empty ask = firstOf dir engines empty ask
+  blank t = Text.isEmpty (trim t)
+  find q n =
+    ask = cases Access c -> c@search (trim q) (Nat.max 1 (Nat.min 10 n))
+    if blank q then Left "the query is empty"
+    else safely do first List.isEmpty ask
+  open u =
+    use Text ++
+    ask = cases Access c -> c@read (trim u)
+    if web (trim u) then safely do first blank ask
+    else Left ("not the address of a web page: " ++ u)
+  online.runWith find open 60 thunk
+
+{{
+Answer {type Web} with two functions, for at most `most` requests. After that
+each one gets an error that tells the model to answer.
+}}
+suswa.online.runWith :
+  (Text -> Nat ->{g} Either Text [Found])
+  -> (Text ->{g} Either Text Text)
+  -> Nat
+  -> '{g, Web} a
+  ->{g} a
+suswa.online.runWith find open most thunk =
+  handle thunk() with online.runWith.handler find open most most
+
+suswa.online.runWith.handler :
+  (Text -> Nat ->{g} Either Text [Found])
+  -> (Text ->{g} Either Text Text)
+  -> Nat
+  -> Nat
+  -> abilities.Request {Web} a
+  ->{g} a
+suswa.online.runWith.handler find open most left = cases
+  { a }                        -> a
+  { Web.search q n -> resume } ->
+    use Nat - >
+    r = if most === 0 || left > 0 then find q n else Left (spent most)
+    handle resume r with suswa.online.runWith.handler find open most (left - 1)
+  { Web.read u -> resume }     ->
+    use Nat - >
+    r = if most === 0 || left > 0 then open u else Left (spent most)
+    handle resume r with suswa.online.runWith.handler find open most (left - 1)
+
+suswa.online.runWith.spent : Nat -> Text
+suswa.online.runWith.spent most =
+  use Text ++
+  "you have used the web "
+    ++ Nat.toText most
+    ++ " times in this turn, which is the most. Answer with what you have"
+
+test> suswa.online.tests.engines = 
+  test.verify do
+    use Optional map
+    use test ensureEqual
+    get = cases
+      "SUSWA_EXA_KEY"      -> Some " secret "
+      "SUSWA_KEENABLE_URL" -> Some "http://127.0.0.1:1"
+      _                    -> None
+    made name = map (Engine.complete get) (Engine.default name)
+    ensureEqual
+      (made "exa")
+      (Some
+        (Engine
+          { address: "https://mcp.exa.ai/mcp",
+            key: Some "secret",
+            monthly: 1000,
+            name: "exa"}))
+    ensureEqual
+      (made "keenable")
+      (Some
+        (Engine
+          { address: "http://127.0.0.1:1",
+            key: None,
+            monthly: 100000,
+            name: "keenable"}))
+    ensureEqual
+      (map Engine.portable (made "exa"))
+      (Some (Engine {address: "", key: None, monthly: 1000, name: "exa"}))
+    ensureEqual (made "other") None
+
+test> suswa.online.tests.exaAnswers = 
+  test.verify do
+    use Exa answer
+    use Json object text
+    use Text ++
+    use test ensureEqual
+    event t = "event: message\ndata: " ++ t ++ "\n\n"
+    tool isError t =
+      Json.toText
+        (object
+          [ ( "result"
+            , object
+                [ ( "content"
+                  , Json.array
+                      [object [("type", text "text"), ("text", text t)]]
+                  )
+                , ("isError", Json.boolean isError)
+                ]
+            )
+          , ("id", Json.nat 1)
+          ])
+    rest = cases
+      Left (Miss m) -> Some m@rest
+      Right _       -> None
+    ensureEqual
+      (answer 200 None (event (tool false "hi\ndata: x")))
+      (Right "hi\ndata: x")
+    ensureEqual (answer 200 None (tool false "plain")) (Right "plain")
+    ensureEqual (rest (answer 429 (Some 7) "")) (Some 7)
+    ensureEqual (rest (answer 429 None "")) (Some 300)
+    ensureEqual (rest (answer 401 None "")) (Some 3600)
+    ensureEqual (rest (answer 503 None "")) (Some 60)
+    labeled "limits that come without a status" do
+      ensureEqual
+        (rest (answer 200 None (event (tool true "Rate limit error (429)"))))
+        (Some 300)
+    labeled "a page's own trouble" do
+      ensureEqual
+        (rest
+          (answer
+            200
+            None
+            (event
+              (tool
+                true
+                "Error fetching URL(s): https://x.example/rate limit: CRAWL_HTTP_429"))))
+        (Some 0)
+    labeled "nonsense" do
+      ensureEqual (rest (answer 200 None "<html>")) (Some 60)
+
+test> suswa.online.tests.exaPages = 
+  test.verify do
+    use Exa page
+    use Text ++
+    use test ensureEqual
+    head =
+      """
+      # Kenya
+      URL: https://k.example
+      Published: 2026-12-14
+      
+      
+      """
+    note =
+      """
+      
+      
+      [Showing characters 0 to 98. Call web_fetch_exa with this URL and offset=98 to read more.]
+      """
+    ensureEqual (page (head ++ "one\n\ntwo")) ("Kenya", "one\n\ntwo", None)
+    ensureEqual
+      (page (head ++ "one\n\ntwo" ++ note)) ("Kenya", "one\n\ntwo", Some 98)
+    labeled "a page that quotes the note" do
+      quoted = "one" ++ note ++ "\n\ntwo"
+      ensureEqual (page (head ++ quoted)) ("Kenya", quoted, None)
+
+test> suswa.online.tests.exaResults = 
+  test.verify do
+    use Exa results
+    use test ensureEqual
+    sample =
+      """
+      Title: Releases · GitHub
+      URL: https://a.example/r
+      Published: 2026-12-14T10:00:00Z
+      Author: N/A
+      Highlights:
+      - one
+      
+      ...
+      
+      - two
+      
+      ---
+      
+      Title: Second
+      URL: https://b.example/
+      Published: N/A
+      Author: N/A
+      Highlights:
+      a line
+      
+      ---
+      
+      after a rule
+      """
+    ensureEqual
+      (results sample)
+      [ Found
+          { excerpt: "- one\n\n...\n\n- two",
+            published: Some "2026-12-14",
+            title: "Releases · GitHub",
+            url: "https://a.example/r"}
+      , Found
+          { excerpt: "a line\n\n---\n\nafter a rule",
+            published: None,
+            title: "Second",
+            url: "https://b.example/"}
+      ]
+    ensureEqual (results "No results.") []
+
+test> suswa.online.tests.keenable = 
+  test.verify do
+    use Keenable page
+    use test ensureEqual
+    parse = online.internal.json
+    ensureEqual
+      (Keenable.results
+        (parse
+          "{\"results\":[{\"title\":\"T\",\"url\":\"https://a.example\",\"snippet\":\"s\",\"published_at\":\"2026-10-30T00:00:00Z\"},{\"title\":\"U\",\"url\":\"https://b.example\"}]}"))
+      [ Found
+          { excerpt: "s",
+            published: Some "2026-10-30",
+            title: "T",
+            url: "https://a.example"}
+      , Found
+          {excerpt: "", published: None, title: "U", url: "https://b.example"}
+      ]
+    ensureEqual
+      (page
+        (parse
+          "{\"results\":[{\"title\":\"T\",\"content\":\"text\",\"truncated\":false}]}"))
+      (Right "# T\n\ntext")
+    ensureEqual
+      (page
+        (parse
+          "{\"results\":[{\"error\":{\"status\":404,\"message\":\"gone\"}}]}"))
+      (Left (Miss {rest: 0, why: "gone"}))
+    refused s j = Keenable.refused s None (parse j)
+    ensureEqual
+      (refused 403 "{\"type\":\"target_error\",\"message\":\"blocked\"}")
+      (Miss {rest: 0, why: "blocked"})
+    ensureEqual
+      (refused 403 "{\"type\":\"permission_error\",\"message\":\"bad key\"}")
+      (Miss {rest: 3600, why: "bad key"})
+    ensureEqual (refused 402 "") (Miss {rest: 3600, why: "HTTP status 402"})
+
+test> suswa.online.tests.limits = 
+  test.verify do
+    use Text contains
+    use Web read
+    use test raiseFailure
+    asked = 
+      online.runWith (_ _ -> Right []) (u -> Right u) 2 do
+        [read "a", read "b", read "c"]
+    test.ensureEqual (List.take 2 asked) [Right "a", Right "b"]
+    match List.at 2 asked with
+      Some (Left why) -> ensure (contains "2 times" why)
+      other           -> raiseFailure "no limit" other
+    match online.none do read "a" with
+      Left why -> ensure (contains "no access" why)
+      Right _  -> raiseFailure "read without access" ()
+
+{{
+The web tools of an agent that can't run programs. None without an engine.
+}}
+suswa.online.tools : [Engine] -> [tools.Tool {g, Web}]
+suswa.online.tools engines =
+  use tools.Tool Tool
+  search input =
+    match Web.search (textArg "query" input) (natArg "limit" 8 10 input) with
+      Left why    -> pack.internal.fail why
+      Right []    -> "Nothing found. Try other words."
+      Right found -> Text.join "\n\n" (List.map Found.toText found)
+  read input = Web.page (textArg "url" input)
+  if List.isEmpty engines then []
+  else
+    [ Tool
+        { effect: Reads,
+          most: Some 20000,
+          run: search,
+          spec: online.tools.searchSpec}
+    , Tool
+        { effect: Reads,
+          most: Some 20000,
+          run: read,
+          spec: online.tools.readSpec}
+    ]
+
+suswa.online.tools.readSpec : ToolSpec
+suswa.online.tools.readSpec =
+  ToolSpec
+    "web_read"
+    "Read a web page as text."
+    (schemaOf
+      [ ( "url"
+        , "string"
+        , "The page's address, such as https://example.com/page"
+        , true
+        )
+      ])
+
+suswa.online.tools.searchSpec : ToolSpec
+suswa.online.tools.searchSpec =
+  ToolSpec
+    "web_search"
+    "Search the web. Returns the best pages, each with its address and an excerpt."
+    (schemaOf
+      [ ( "query"
+        , "string"
+        , "What the page you want is about, in a sentence rather than keywords"
+        , true
+        )
+      , ("limit", "integer", "Most results, 1 to 10. Default: 8", false)
+      ])
+
+{{
+The best 8 pages for a query. Raises if no engine answers.
+}}
+suswa.online.Web.find : Text ->{Exception, Web} [Found]
+suswa.online.Web.find query = match Web.search query 8 with
+  Right found -> found
+  Left why    -> pack.internal.fail why
+
+{{
+A page as text. Raises if it can't be read.
+}}
+suswa.online.Web.page : Text ->{Exception, Web} Text
+suswa.online.Web.page url = match Web.read url with
+  Right text -> text
+  Left why   -> pack.internal.fail why

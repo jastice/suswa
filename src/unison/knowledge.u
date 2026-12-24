@@ -158,7 +158,7 @@ suswa.knowledge.Obsidian.find o source query limit =
                         (DocId (vault ++ ":" ++ path))
                         h
                         (pageOf (text.pages 6000 lines) l)
-                        (excerpt 400 words body)
+                        (text.excerpt 400 words body)
                     Some (x + negate s, hit)
                   [] ->
                     Some
@@ -478,7 +478,7 @@ test> suswa.knowledge.tests.ranking = test.verify do
   use Float >
   use Text ++
   use test ensureEqual
-  use text weight
+  use text excerpt weight
   rare = weight 100 1
   common = weight 100 90
   ensure (rare > common)
@@ -679,8 +679,10 @@ suswa.knowledge.tools sources =
       { effect: Reads,
         most: Some 20000,
         run: runSearch,
-        spec: searchSpec sources}
-  read = Tool {effect: Reads, most: None, run: runRead, spec: readSpec}
+        spec: knowledge.tools.searchSpec sources}
+  read =
+    Tool
+      {effect: Reads, most: None, run: runRead, spec: knowledge.tools.readSpec}
   if List.isEmpty sources then [] else [search, read]
 
 {{
