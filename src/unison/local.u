@@ -1013,10 +1013,11 @@ suswa.local.e2e.acting :
   -> Ref {IO} Nat
   -> Ref {IO} Nat
   -> Ref {IO} Nat
+  -> Ref {IO} Nat
   ->{IO, Exception} Text
-suswa.local.e2e.acting rand state log replayed unknown told =
+suswa.local.e2e.acting rand state log replayed unknown told got =
   use IO ref
-  use Json object
+  use Json boolean object
   use List head
   use Optional getOrElse
   use Text ++
@@ -1057,6 +1058,10 @@ suswa.local.e2e.acting rand state log replayed unknown told =
                   (true, act)
                 else (true, act)
               Some result ->
+                if at ["is_error"] result === boolean true then ()
+                else
+                  _ = next got
+                  ()
                 concurrent.sleep
                   (milliseconds (Nat.toInt (e2e.random rand 300)))
                 said = match at ["content"] result with
@@ -1066,7 +1071,7 @@ suswa.local.e2e.acting rand state log replayed unknown told =
                   _ = next replayed
                   ()
                 else ()
-                if at ["is_error"] result === Json.boolean true then
+                if at ["is_error"] result === boolean true then
                   testing.check
                     (Text.contains "may have happened" said)
                     ("the tool failed: " ++ said)
@@ -1089,6 +1094,7 @@ suswa.local.e2e.actions launcher state =
   use Service say
   use Set fromList toList
   use Text ++ join
+  use e2e lines
   check = testing.check
   str = json.str
   at = json.at
@@ -1097,7 +1103,8 @@ suswa.local.e2e.actions launcher state =
   replayed = ref 0
   unknown = ref 0
   told = ref 0
-  url = acting rand state log replayed unknown told
+  got = ref 0
+  url = acting rand state log replayed unknown told got
   s =
     Service.new
       launcher
@@ -1113,13 +1120,18 @@ suswa.local.e2e.actions launcher state =
   kills = ref 0
   counter = ref 0
   round _ =
-    use Nat * + <
+    use Nat % * + <
     use e2e next random
     now = testing.now()
     if now < start + seconds * 1000
       || not enough() && now < start + seconds * 4000 then
       done = ref false
-      killer s (50 + random rand 850) done
+      aim = read kills % 3
+      if aim === 0 then killer s (50 + random rand 850) done
+      else
+        count _ = if aim === 1 then read got else List.size (lines log)
+        before = count()
+        shoot s (do count() > before) done
       send _ =
         if read done then ()
         else
@@ -1147,7 +1159,7 @@ suswa.local.e2e.actions launcher state =
               (Optional.getOrElse
                 Null (List.head (json.items (at ["messages"] t))))))
         turns
-    got = e2e.lines log
+    got = lines log
     check
       (List.all (t -> str (at ["reply"] t) !== "") turns)
       "a turn without a reply"
@@ -3197,6 +3209,23 @@ suswa.local.e2e.Service.waiting : e2e.Service ->{IO, Exception} Boolean
 suswa.local.e2e.Service.waiting s =
   items = json.items (json.at ["waiting"] (Service.chat s))
   Boolean.not (List.isEmpty items)
+
+{{
+Kills the service as soon as `ready` says so, or after some seconds, and sets
+`done`.
+}}
+suswa.local.e2e.shoot :
+  e2e.Service -> '{IO, Exception} Boolean -> Ref {IO} Boolean ->{IO} ()
+suswa.local.e2e.shoot s ready done = concurrent.fork_ do
+  wait n =
+    if ready() || n === 1000 then ()
+    else
+      concurrent.sleep (milliseconds +5)
+      wait (Nat.increment n)
+  _ = IO.catchAll do
+    wait 0
+    Service.kill s
+  Ref.write done true
 
 {{
 Does something with side effects under a type that says it doesn't.
@@ -6523,7 +6552,7 @@ suswa.local.tests.actingMain : '{IO, Exception} ()
 suswa.local.tests.actingMain =
   do
     file = FilePath (getEnv "SUSWA_TEST_LOG")
-    pause = do sleepMicroseconds 200000
+    pause = do sleepMicroseconds 100000
     append input =
       use Text ++
       line = textArg "text" input
