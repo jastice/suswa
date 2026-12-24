@@ -32,7 +32,7 @@ header .crater { fill: var(--accent); }
 
 /* A fixed column, so that a scroll bar doesn't shift it against the message box. */
 /* No anchoring: the browser would hold the end in place while the model writes, and so scroll
-   past the start of the answer. app.js decides (Safari has no anchoring anyway). */
+   past the start of the answer. The page decides (`page.act`), and Safari has no anchoring anyway. */
 #scroll { overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; padding: 20px 0 28px var(--side); }
 #scroll > * { width: var(--col); }
 #scroll > #empty { max-width: 34em; color: var(--soft); }
@@ -81,6 +81,8 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
   max-height: 45dvh; margin: 10px 0 14px; padding: 2px 0 2px 14px; overflow-y: auto; border-left: 2px solid var(--line);
   font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* Turned around, a box starts at its end and stays there while it grows. */
+.thoughts.live { display: flex; flex-direction: column-reverse; }
 /* What the model was given: a second icon, right of the reasoning's or in its place. */
 .given {
   display: grid; place-items: center; width: 24px; height: 24px; margin: -34px 0 10px -4px; padding: 0;
@@ -156,7 +158,7 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 }
 #field { flex: 1; min-width: 0; background: var(--source); border: 1px solid var(--line); border-radius: 12px; }
 #field:has(#text:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.drop #field { outline: 2px dashed var(--accent); outline-offset: 2px; }
+#field.drop { outline: 2px dashed var(--accent); outline-offset: 2px; }
 #text {
   display: block; width: 100%; max-height: 40dvh; resize: none; padding: 9px 13px; font: inherit; color: inherit;
   background: none; border: 0; outline: none;

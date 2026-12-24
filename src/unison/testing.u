@@ -415,7 +415,7 @@ suswa.testing.serveOn wanted answer =
   (BoundServerSocket sock) =
     Socket.server (Some (HostName "127.0.0.1")) (Port wanted)
   port = portNumber sock
-  listening = listen (BoundServerSocket sock)
+  listening = Socket.listen (BoundServerSocket sock)
   one : Socket ->{IO} ()
   one conn =
     _ = catchAll do match internal.request conn with

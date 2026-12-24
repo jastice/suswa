@@ -40,7 +40,7 @@ toolchains. The tests need no model and no API key: they use scripted stand-ins.
 ```sh
 bazel test //...                             # Unison tests, service tests, export freshness, docs
 bazel test --config=fake //rules_unison:all  # ruleset smoke tests, fake UCM
-bazel test //:web_render_test                # needs Chrome; CHROME names the binary (--test_env=CHROME)
+bazel test //:web_page_test //:web_replies_test  # need Chrome; CHROME names the binary (--test_env=CHROME)
 ```
 
 CI also checks the TypeScript of the [hosted harness](#the-hosted-harness)'s Worker:
@@ -72,7 +72,8 @@ Agents get UCM's MCP server through `.mcp.json`, and the project's skills with
 | Path | What |
 |---|---|
 | `codebase/`, `src/` | The Unison code and its text export |
-| `local/`, `web/` | The local service's scripts, settings and web page |
+| `local/` | The local service's scripts and settings |
+| `web/` | The web page's HTML shell and style sheet; the page itself is Unison (`suswa.web`) |
 | `third_party/` | The ds4 model server's build |
 | `rules_unison/` | Bazel rules for Unison codebases |
 | `tools/git/` | Pre-commit hook and UCM merge driver |

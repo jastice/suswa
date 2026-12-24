@@ -3,6 +3,3 @@ build --symlink_prefix=.bazel/
 # Use the fake UCM toolchain (rules_unison smoke tests only).
 common:fake --extra_toolchains=//rules_unison:fake_ucm_toolchain
 common:fake --define=rules_unison_ucm=fake
-
-# aspect_rules_ts brings Aspect's telemetry module. Keep it off.
-common --repo_env=DO_NOT_TRACK=1

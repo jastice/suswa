@@ -91,9 +91,9 @@ and results from different models never mix.
 }}
 
 suswa.turn.Fold.doc = {{
-The outcome of {settle}: the new `frames/`, the jobs to post, every job status
-learned from the Worker (by key), and job errors (not fatal: the job is tried
-again on a later turn).
+The outcome of {turn.settle}: the new `frames/`, the jobs to post, every job
+status learned from the Worker (by key), and job errors (not fatal: the job is
+tried again on a later turn).
 }}
 
 suswa.turn.Head.doc = {{
@@ -103,9 +103,9 @@ its {type TurnRecord}.
 }}
 
 suswa.turn.Round.doc = {{
-State of one pass of {settle} over the jobs: `frames/` so far, the jobs that
-need a Worker result, the nodes whose jobs completed, the nodes that already
-deferred once in this pass, and job errors.
+State of one pass of {turn.settle} over the jobs: `frames/` so far, the jobs
+that need a Worker result, the nodes whose jobs completed, the nodes that
+already deferred once in this pass, and job errors.
 }}
 
 suswa.turn.testing.Close.doc = {{
@@ -407,6 +407,7 @@ suswa.turn.begin.step :
 suswa.turn.begin.step cfg msgs h =
   use AgentState frames
   use Frames toList
+  use TurnStep Keep
   st = Head.state h
   rec = Head.record h
   match answeredBy rec msgs with
@@ -612,7 +613,7 @@ suswa.turn.foldPending cfg repostFailed st =
   fr = AgentState.frames st
   snap = currentSnapshot cfg fr
   jobs = orFail "turn: pending jobs" (mem.codec.run do pendingJobs snap st)
-  f = settle cfg repostFailed fr Map.empty jobs
+  f = turn.settle cfg repostFailed fr Map.empty jobs
   (AgentState.frames.set (Fold.frames f) st, f)
 
 {{
@@ -907,7 +908,7 @@ suswa.turn.reply.again :
   ->{Exception, MemStore} TurnStep (Optional Text, Text, [JobSpec])
 suswa.turn.reply.again cfg st rec leaf =
   v = buildTurnView cfg st (sinceView rec) false
-  Keep (Some (replyText leaf), renderPrompt (TurnView.prompt v), [])
+  TurnStep.Keep (Some (replyText leaf), renderPrompt (TurnView.prompt v), [])
 
 {{
 A reply commit attempt: append the turn's messages that memory doesn't have yet
@@ -935,7 +936,9 @@ suswa.turn.reply.fresh cfg tidText msgs leaf st rec =
   (sp, _) = appendId tc leafId sp0
   (st1, f1) = foldPending cfg false (AgentState.spine.set sp st)
   v = buildTurnView cfg st1 (sinceView rec1 + 1) false
-  f2 = settle cfg false (AgentState.frames st1) (statuses f1) (TurnView.jobs v)
+  f2 =
+    turn.settle
+      cfg false (AgentState.frames st1) (statuses f1) (TurnView.jobs v)
   st2 = AgentState sp (Fold.frames f2) (manifest v) (AgentState.meta st1)
   rec2 = rec1 |> sinceView.set 0 |> replied.set (Some (tidText, leafId))
   posts = dedupeSpecs (Fold.posts f1 ++ Fold.posts f2)
@@ -1146,7 +1149,7 @@ suswa.turn.settle.round cfg done st = cases
           else
             st2 = deferred.modify (insert n) st
             round cfg done st2 (kids ++ (j +: rest))
-        Right (Right Refused) -> round cfg done st rest
+        Right (Right JobResult.Refused) -> round cfg done st rest
         Right (Left e) ->
           round cfg done (Round.errors.modify (es -> es :+ e) st) rest
 
@@ -1698,7 +1701,7 @@ test> suswa.turn.tests.beginView =
           ensure (has "|user (Alice Example): first\n" t)
         labeled
           "reply's view has the same lines, then this turn's messages as lines"
-          do match List.last (closes relay1) with
+          do match List.last (FakeRelay.closes relay1) with
           Some c ->
             v = Close.view c
             body = List.drop 1 (splitOnText "\n\n" t) |> Text.join "\n\n"
@@ -1788,7 +1791,8 @@ test> suswa.turn.tests.concurrentReplies =
         Left (Failure _ m _) -> ensure (has "already answered" m)
         Right _              -> test.raiseFailure "expected a failure" ()
     labeled "the turn was closed once, with the winner" do
-      ensureEqual (List.map Close.reply (closes relay1)) [Some "first"]
+      ensureEqual
+        (List.map Close.reply (FakeRelay.closes relay1)) [Some "first"]
 
 test> suswa.turn.tests.entriesOnOwnLines = 
   test.verify do
@@ -1808,7 +1812,7 @@ test> suswa.turn.tests.entriesOnOwnLines =
         (has
           "SYSTEM WITHOUT NEWLINE\n[user]\nfrom: Alice Example\nhello\n"
           (BeginResult.toText b))
-      match closes relay1 with
+      match FakeRelay.closes relay1 with
         [c] -> ensure (has "|assistant: hi\n" (Close.view c))
         _   -> test.raiseFailure "expected one close" ()
     labeled "in a long chat every block of the view ends with a newline" do
@@ -1919,7 +1923,7 @@ test> suswa.turn.tests.firstTurn =
           (isEmpty
             (ViewManifest.entries (AgentState.view (AgentCommit.state c)))))
     labeled "the close is recorded with the head and a view of both messages" do
-      match closes relay1 with
+      match FakeRelay.closes relay1 with
         [Close.Close c2 tid rep v hd] ->
           ensureEqual
             (c2, tid, rep, hd) (chat, TurnId "t1", Some "hi Alice", h)
@@ -1949,7 +1953,7 @@ test> suswa.turn.tests.longChatSummaries =
     use testing count
     use turn keyText
     (relay, _) = longChat smallConfig Set.empty 60
-    views = map Close.view (closes relay)
+    views = map Close.view (FakeRelay.closes relay)
     stubs = map (count "not summarized yet") views
     keys = map keyText (posted relay)
     labeled "every turn closed" do ensureEqual (List.size views) 60
@@ -2038,7 +2042,7 @@ test> suswa.turn.tests.lostCasReply =
       ensureEqual
         texts ["from: Alice Example\none", "from: Alice Example\ntwo", "r1"]
     labeled "the turn closed once, with the head" do
-      ensureEqual (List.map Close.head (closes relay1)) [h]
+      ensureEqual (List.map Close.head (FakeRelay.closes relay1)) [h]
 
 test> suswa.turn.tests.lostCloseNextTurn = 
   test.verify do
@@ -2077,7 +2081,7 @@ test> suswa.turn.tests.lostCloseNextTurn =
     labeled
       "the close carries the reply and the head, and nothing was appended"
       do
-      match closes relay3 with
+      match FakeRelay.closes relay3 with
         [Close.Close c tid rep _ hd] ->
           ensureEqual (c, tid, rep, hd) (chat, TurnId "t1b", Some "hi", h1)
         cs -> raiseFailure "expected one close" (List.size cs)
@@ -2146,6 +2150,7 @@ test> suswa.turn.tests.noOpenTurn =
 
 test> suswa.turn.tests.noteKeepsReplyRecord = 
   test.verify do
+    use FakeRelay closes
     use test ensureEqual
     use testing chat config msg run
     relay0 = withTurn chat (turnOf "t1" [msg 1 "hello"]) FakeRelay.empty
@@ -2255,7 +2260,8 @@ test> suswa.turn.tests.replayAppendsNothing =
       ensureEqual
         texts ["from: Alice Example\none", "from: Alice Example\ntwo", "done"]
     labeled "the retried turn was closed" do
-      ensureEqual (List.map Close.turnId (closes relay3)) [TurnId "t1b"]
+      ensureEqual
+        (List.map Close.turnId (FakeRelay.closes relay3)) [TurnId "t1b"]
 
 test> suswa.turn.tests.replyRetry = test.verify do
   use Close view
@@ -2276,7 +2282,7 @@ test> suswa.turn.tests.replyRetry = test.verify do
   labeled "the retry appends no second reply and keeps the head" do
     ensureEqual h2b h1
     ensureEqual texts ["from: Alice Example\nhello", "hi"]
-  labeled "the retry sends the same view" do match closes relay3 with
+  labeled "the retry sends the same view" do match FakeRelay.closes relay3 with
     [a, b] -> ensureEqual (view a) (view b)
     _      -> test.raiseFailure "expected two closes" ()
 
@@ -2302,30 +2308,32 @@ test> suswa.turn.tests.replyWithoutBegin =
         texts
         ["from: Alice Example\nhello", "from: Alice Example\nthere", "hi"]
       ensureEqual (openUpdates rec, sinceView rec) ([1, 2], 0)
-    labeled "the close view shows them" do match closes relay1 with
+    labeled "the close view shows them" do match FakeRelay.closes relay1 with
       [c] -> ensure (has "there\n" (view c) && has "|assistant: hi\n" (view c))
       _   -> test.raiseFailure "expected one close" ()
 
-test> suswa.turn.tests.retriedReplyOtherText = test.verify do
-  use test ensureEqual
-  use testing chat config msg run
-  relay0 = withTurn chat (turnOf "t1" [msg 1 "hello"]) FakeRelay.empty
-  ((h1, relay1), mem1) =
-    run relay0 Mem.empty do
-      _ = turn.begin config chat
-      turn.reply config chat None "hi"
-  relay2 = FakeRelay.open.set [(chat, turnOf "t1" [msg 1 "hello"])] relay1
-  ((r, relay3), _) =
-    run relay2 mem1 do
-      e = catch do turn.reply config chat None "hello again"
-      (e, leafTexts config)
-  (e, texts) = r
-  labeled "the second text is refused with a clear message" do match e with
-    Left (Failure _ m _) -> ensure (has "already answered" m && has "hi" m)
-    Right _              -> test.raiseFailure "expected a failure" ()
-  labeled "the chat gets what memory holds" do
-    ensureEqual (List.map Close.reply (closes relay3)) [Some "hi", Some "hi"]
-    ensureEqual texts ["from: Alice Example\nhello", "hi"]
+test> suswa.turn.tests.retriedReplyOtherText = 
+  test.verify do
+    use test ensureEqual
+    use testing chat config msg run
+    relay0 = withTurn chat (turnOf "t1" [msg 1 "hello"]) FakeRelay.empty
+    ((h1, relay1), mem1) =
+      run relay0 Mem.empty do
+        _ = turn.begin config chat
+        turn.reply config chat None "hi"
+    relay2 = FakeRelay.open.set [(chat, turnOf "t1" [msg 1 "hello"])] relay1
+    ((r, relay3), _) =
+      run relay2 mem1 do
+        e = catch do turn.reply config chat None "hello again"
+        (e, leafTexts config)
+    (e, texts) = r
+    labeled "the second text is refused with a clear message" do match e with
+      Left (Failure _ m _) -> ensure (has "already answered" m && has "hi" m)
+      Right _              -> test.raiseFailure "expected a failure" ()
+    labeled "the chat gets what memory holds" do
+      ensureEqual
+        (List.map Close.reply (FakeRelay.closes relay3)) [Some "hi", Some "hi"]
+      ensureEqual texts ["from: Alice Example\nhello", "hi"]
 
 test> suswa.turn.tests.toolErrors = 
   test.verify do
@@ -2374,7 +2382,7 @@ test> suswa.turn.tests.toolErrors =
     labeled "the matching turn ID works, and nothing else was recorded" do
       ensure (isRight ok)
       ensureEqual texts ["from: Alice Example\nhello", "hi"]
-      ensureEqual (List.size (closes relay1)) 1
+      ensureEqual (List.size (FakeRelay.closes relay1)) 1
 
 test> suswa.turn.tests.turnRecordRoundTrip = 
   test.verify do
@@ -2428,6 +2436,7 @@ test> suswa.turn.tests.userLeafMeta =
 test> suswa.turn.tests.zoomAndNote = 
   test.verify do
     use Close view
+    use FakeRelay closes
     use Nat -
     use test ensureEqual raiseFailure
     use testing chat
@@ -2519,7 +2528,7 @@ suswa.turn.transact.loop cfg chat tid op time step attempt =
   h = Head.load cfg chat
   base = Head.id h
   match step h with
-    Keep r -> (base, base, r)
+    TurnStep.Keep r -> (base, base, r)
     TurnStep.Write st rec r ->
       who = Person.time.set time (TurnConfig.who cfg)
       c = AgentCommit st (Optional.toList base) who (toMessage op tid rec)
@@ -2701,7 +2710,7 @@ suswa.turn.TurnRecord.parse.fields msg =
   since = natOf "since-view" (required "since-view")
   replied = match (get "reply-turn" fs, get "reply-leaf" fs) with
     (None, None)     -> None
-    (Some t, Some l) -> Some (unescape t, codec.idOf l)
+    (Some t, Some l) -> Some (codec.unescape t, codec.idOf l)
     _                -> fail "reply-turn and reply-leaf must come together"
   TurnRecord lastUpdate opens since replied
 
@@ -2861,6 +2870,6 @@ suswa.turn.zoom cfg chat hex =
   jobs = match r with
     Children _ js -> js
     _             -> []
-  f = settle cfg false fr Map.empty jobs
+  f = turn.settle cfg false fr Map.empty jobs
   postAll (posts f)
   renderZoom r

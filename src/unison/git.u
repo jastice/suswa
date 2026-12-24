@@ -1546,7 +1546,7 @@ suswa.git.pack.internal.readRange : Text -> Nat -> Nat ->{IO, Exception} Bytes
 suswa.git.pack.internal.readRange path start end =
   use Bytes size
   use Nat + - == toText
-  h = FilePath.open (FilePath path) Read
+  h = FilePath.open (FilePath path) FileMode.Read
   r = catch do
     seekTo h start
     getBytes h (end - start)

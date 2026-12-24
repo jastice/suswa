@@ -10,44 +10,7 @@
 <title>suswa</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
 </head>
-<body>
-<header>
-  <h1>
-    <svg viewBox="0 0 64 64" width="22" height="22" aria-hidden="true"><path class="rim" d="M56.9 17.1A29 29 0 1 0 46.5 57.1A25.4 25.4 0 1 1 56.9 17.1Z"/><path class="crater" d="M53 33A15 15 0 1 1 23 33A15 15 0 1 1 53 33ZM32.6 44.6A4.4 4.4 0 1 1 23.8 44.6A4.4 4.4 0 1 1 32.6 44.6ZM37.7 44.4A11.8 11.8 0 1 0 28.8 26.1A10.4 10.4 0 1 1 37.7 44.4Z"/></svg>
-    suswa
-  </h1>
-  <p id="link" role="status"></p>
-</header>
-<main id="scroll" tabindex="-1">
-  <div id="empty" hidden>
-    <p>Say something to start.</p>
-    <p>Everything you write here goes into one memory, and later answers can draw on all of it.</p>
-  </div>
-  <div id="turns"></div>
-  <div id="now"></div>
-  <div id="live"></div>
-  <div id="state" role="status"></div>
-  <div id="next"></div>
-</main>
-<form id="compose">
-  <div id="field">
-    <div id="shots" hidden></div>
-    <p id="note" role="status"></p>
-    <textarea id="text" rows="1" aria-label="Message" placeholder="Write a message" enterkeyhint="send" autocomplete="off"></textarea>
-  </div>
-  <button id="send" type="submit" aria-label="Send">
-    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-  </button>
-</form>
-<dialog id="context" aria-labelledby="context-title">
-  <div id="context-head">
-    <h2 id="context-title">What the model was given</h2>
-    <button id="context-close" class="text" type="button">Close</button>
-  </div>
-  <div id="context-body"></div>
-</dialog>
-<script src="render.js"></script>
-<script src="app.js"></script>
-</body>
+<body></body>
 </html>

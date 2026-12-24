@@ -207,7 +207,7 @@ adds to it, so only the last one is kept.
 
 - It is the loop's request, before it is turned into one of the two APIs.
   Pictures are only named, in `images`.
-- The first message has one block per entry of the memory view, so the page can
+- The first message has one block per entry of the memory view, so the service can
   tell the memory's lines and this turn's messages apart by an entry's first line.
 - If the file can't be written, that is logged and the turn goes on.
 - Summary jobs aren't kept here; their files have their prompts.
@@ -378,16 +378,30 @@ Three steps, each with its own protection:
 | Request | Answer |
 |---|---|
 | `GET /health` | `{"ok":true}` |
-| `GET /`, `/app.css`, `/app.js`, `/render.js`, `/panel.js`, `/panel.wasm`, `/favicon.svg` | the page; no other file is served |
+| `GET /`, `/app.css`, `/app.js`, `/app.wasm`, `/favicon.svg` | the page; no other file is served |
 | any of these paths after `/v/<id>` | the same, from that version (see New versions) |
-| `GET /chats/<number>` | `{turns, waiting, working, turn, problem}`, the last 50 turns. `turn` is null or `{elapsed, attempts, size, reasoning, text}`: milliseconds since it opened, starts, how many of `waiting` are in it, and what the model has written so far |
-| `GET /chats/<number>/after/<turnId>` | the same, with only turns newer than that one |
-| `GET /chats/<number>/prompts/<turnId>` | what the model was given in that turn (see Prompts) |
-| `GET /chats/<number>/prompts/<turnId>/given` | the same, sorted for the page's panel, as a Unison value (see The panel) |
-| `POST /chats/<number>/messages` `{"text":.., "key":..}` | 202 `{"accepted":true}`. `key` is optional, 1 to 100 characters |
-| `POST /images`, a PNG or JPEG file as `image/png` or `image/jpeg` | 201 `{"image":"<SHA-256>.png"}`. At most 10 MB (413). 501 if the model can't see images |
-| `GET /images/<name>` | the image |
-| `POST /chats/<number>/retry` `{}` | 202; starts a given-up turn again |
+| `GET /images/<name>` | a stored image |
+| `GET /chats/<number>` | `Read`: the chat with its last 50 turns |
+| `GET /chats/<number>/after/<turnId>` | `Read`: the same, with only turns newer than that one |
+| `GET /chats/<number>/prompts/<turnId>` | `Prompt`: what the model was given in that turn (see Prompts) |
+| `POST /chats/<number>/messages` `{"key":.., "text":..}` | `Send`: answered once the message is on disk. `key` has 1 to 100 characters |
+| `POST /chats/<number>/retry` `{}` | `Retry`: starts a given-up turn again |
+| `POST /images`, a PNG or JPEG file as `image/png` or `image/jpeg` | `Keep`: the image's name. At most 10 MB (413). 501 if the model can't see images |
+
+The last six are the calls of `suswa.web.Call`, a type that the page, the service and
+the tests share. Each call has the type of its answer.
+
+- **Answers** are serialized Unison values with the hash of `Call` (`Call.encode`). The
+  hash covers the types of all answers. If it is another one than the page's, the
+  page says that the service has a newer version and offers to reload.
+- **Calls** are paths and JSON (`Call.request`, `Call.answer`), not values. A value can hold
+  code, and `Value.load` doesn't check types (see Code), so the service must not
+  load what anyone may send it.
+- **Refusals** have an HTTP status and their reason as plain text. `Trouble.of` says
+  what a status means for the page: 400, 413, 415 and 501 are final, 403 is about the device,
+  404 is that there is no such thing, and after anything else it asks again.
+- There is no JSON to read the chat with. A program in Unison does it with `Call`,
+  as `suswa.local.e2e.Service.ask` does.
 
 An unknown `Host` gets 403. A body not sent as `application/json` (or as an image to `/images`) gets 415, so a
 page of another site can't post without a preflight, which gets no consent. A
@@ -418,13 +432,30 @@ header. A program on the Mac itself is trusted.
 
 ## Page
 
-`web/`, without libraries. The scripts are TypeScript with strict typing, which
-Bazel compiles (`:web_js`) to the files the page loads. It shows chat 1: there is
-one memory for everything.
+The page is a Unison program (`suswa.web`), compiled to WebAssembly by a changed
+[Warp](https://share.unison-lang.org/@dfreeman/warp) (`:web_app`) and shown with a
+changed [Proscenium](https://share.unison-lang.org/@dfreeman/proscenium). `web/` has only the
+HTML that loads it, the style sheet and the icon. The one piece of JavaScript of our
+own is `suswa.web.build.starter`, three lines that start the program. It shows chat 1:
+there is one memory for everything.
 
-- `render.ts` shows a reply: Markdown, with HTML from the knowledge bases in it.
-  It turns the Markdown into HTML, parses that into an inert document, and builds
-  new nodes from it with only the elements and attributes on its lists. Images
+It needs a browser with WebAssembly's garbage collection and tail calls: Chrome 119,
+Firefox 121 or Safari 18.2. The tests use Chrome only.
+
+| Part | What |
+|---|---|
+| `suswa.web.Call` | what the page and the service say to each other (see HTTP) |
+| `suswa.web.markdown` | a reply's Markdown as HTML, which isn't safe yet |
+| `suswa.web.html` | what may be shown of it |
+| `suswa.web.page.PageState` | all that the page knows, and pure functions that change it |
+| `suswa.web.page.Host` | what the page needs from around it, as an ability |
+| `suswa.web.page.view` | what it shows |
+| `suswa.web.page.browser` | `Host` in a browser: all that touches the DOM and the network |
+
+- **Replies** are Markdown, with HTML from the knowledge bases in it. `markdown.toHtml`
+  makes HTML of it, the browser's own parser reads that into a document where nothing
+  runs, and `html.copy` builds a `html.Safe` from it, with only the elements and
+  attributes on its lists. Only a `Safe` can be shown. Images
   become their alternative text, relative links become text, and a link shows
   the host it leads to. Blocks of HTML appear in a box, set apart from the
   agent's own words. MathML is shown; TeX is kept as code, not typeset.
@@ -433,42 +464,42 @@ one memory for everything.
 - Images are dropped anywhere on the page or pasted, up to 8 in a message. The
   page redraws each one as PNG or JPEG, at most 1540 pixels long, which also
   drops a photo's location, and sends it to the service at once.
-- `app.ts` keeps a message in `localStorage` until it has its 202. It asks for
+- A message stays in `localStorage` until the service has confirmed it. The page asks for
   news every 0.4 seconds while a turn runs, every 5 seconds otherwise, and not at
   all while the page is hidden.
 - A second small icon there opens what the model was given for that answer, in
   sections: system prompt, tools, memory (its lines), messages
   whose line isn't written yet, this message and tool calls. Each picture is
   where the model saw it; answers from before that was kept list them at the
-  end. Answers from before anything was kept say so.
+  end. Answers from before anything was kept say so. The service sorts the kept
+  prompt (`given.ofPrompt`).
 - While the model writes, the page shows its text as it comes. A small icon
   above each answer, also for past turns, shows the reasoning as plain text. It
   sits beside the question, so it takes no line of its own. The
   page follows the end until the start of the answer reaches the top, and stops
   when the reader scrolls away or opens the reasoning.
+- An open turn and the closed one it becomes are the same element, so what the
+  reader opened stays open.
 
-### The panel
+### Writing for the browser
 
-"What the model was given" is a trial of a page written in Unison (`suswa.web`),
-with [Proscenium](https://share.unison-lang.org/@dfreeman/proscenium), compiled to
-WebAssembly by a changed [Warp](https://share.unison-lang.org/@dfreeman/warp)
-(`:web_panel`).
-`app.ts` loads it when it is first opened.
-
-- The service sorts a kept prompt into a `suswa.web.Given` (`given.ofPrompt`) and
-  sends it as a serialized Unison value, with the hash of its type
-  (`given.encode`). The page has the same type. If the hash is another one, it
-  says that the page has to be reloaded.
-- The page only reads such values. It must not send any that the service loads
-  without checks, because a value can contain code (see Code).
 - Warp is our copy of 1.4.2, the project `warp` in `codebase/`
   (`lib.suswa_warp_1_4_2` in `suswa`). There a `Text` is a sequence of
   characters, as in UCM, and values are read in versions 4 and 5 of UCM's
   format. `SuswaChanges` in that project lists the changes and how to make more.
-- Code with anonymous records (`{ x : 1 }`) compiles for the page, and such
-  records are read and written in the values that go between it and the service.
-  Types such as `suswa.local.ChatState` can be shared.
-- `given.view` is tested without a browser (`suswa.web.given.tests`).
+- Proscenium is our copy of 0.4.3, the project `proscenium` in `codebase/`
+  (`lib.suswa_proscenium_0_4_3` in `suswa`). It numbers the nodes of the page, so it
+  doesn't have to find each one by its path. `SuswaChanges` there says more.
+- Proscenium's `Render.on` always calls `preventDefault`. So a listener for key
+  presses, or for clicks around a `summary`, would break them: those are in
+  `page.browser.listen`, which decides at once and gives the page an event.
+- An effect or listener needs the page's whole set of abilities in its type,
+  `{Held, Host, Parser}`, even if it uses one of them.
+- The stack is small. A function that calls itself for each element of a list of
+  thousands, as base's `Text.join` does, ends the page. `markdown.joined` doesn't.
+- `Text.isEmpty`, `Text.size` and `Text.take` count characters from the start. In a loop
+  over a long text compare with `""` instead.
+- In Warp a `Pattern.capture` in another one gives both captures, in UCM only the outer one.
 
 ## Tests
 
@@ -497,10 +528,13 @@ WebAssembly by a changed [Warp](https://share.unison-lang.org/@dfreeman/warp)
 - `bazel test //:local_models_test`: loading on demand, unloading,
   a crash, another model in the middle of an answer, one that can't be loaded,
   and a killed service, with stand-ins for model servers.
-- `bazel test //:web_panel_test`: the compiled panel in headless Chrome, under the
-  service's content policy. Manual, because it needs Chrome.
-- `bazel test //:web_render_test`: `render.ts` in headless
-  Chrome, with attacks and hostile sizes. Manual, because it needs Chrome.
+- `suswa.web.page.tests.*` (pure): the page with a stand-in for the browser and the
+  service (`page.tests.Stage`). Most of the page is tested there.
+- `bazel test //:web_page_test`: the page as it ships, under the service's content
+  policy, used in headless Chrome by another Unison program. The service is a stand-in that
+  answers with `Call.answer`, as the real one does. Manual, because it needs Chrome.
+- `bazel test //:web_replies_test`: replies in headless Chrome, with attacks and hostile
+  sizes. Manual, because it needs Chrome.
 - `bazel test //:local_model_test --test_output=all`: real turns
   on the model in `local/model.env`, which it starts. Manual, because CI has no
   such model.

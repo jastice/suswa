@@ -1433,7 +1433,7 @@ suswa.tree.runCompactorJobWith idx ctx job =
           s = Summary active None seen [] (text None)
           match orThrow (recordFresh idx (JobContext.who ctx) node s) with
             Some r -> Recorded r
-            None   -> Refused
+            None   -> JobResult.Refused
 
 {{
 Force-close every open chunk up the spine until one root remains. Used when a
@@ -1912,11 +1912,11 @@ suswa.tree.tests.drain ctx frames0 jobs0 =
         []        -> fr
         j +: rest ->
           match runCompactorJob (ctx fr) j with
-            Right (Framed k b)    -> go (fuel - 1) (addFrame k b fr) rest
-            Right (Recorded _)    -> go (fuel - 1) fr rest
-            Right (Deferred kids) -> go (fuel - 1) fr (kids ++ (j +: rest))
-            Right Refused         -> go (fuel - 1) fr (rest :+ j)
-            Left e                -> raiseGeneric "job failed" e
+            Right (Framed k b)      -> go (fuel - 1) (addFrame k b fr) rest
+            Right (Recorded _)      -> go (fuel - 1) fr rest
+            Right (Deferred kids)   -> go (fuel - 1) fr (kids ++ (j +: rest))
+            Right JobResult.Refused -> go (fuel - 1) fr (rest :+ j)
+            Left e                  -> raiseGeneric "job failed" e
   go 1000000 frames0 jobs0
 
 {{
@@ -2301,7 +2301,7 @@ suswa.tree.tests.resultTag = cases
   Right (Recorded (Existing _)) -> "existing"
   Right (Framed _ _)            -> "framed"
   Right (Deferred _)            -> "deferred"
-  Right Refused                 -> "refused"
+  Right JobResult.Refused       -> "refused"
   Left e                        -> e
 
 test> suswa.tree.tests.sasaZamani = 
