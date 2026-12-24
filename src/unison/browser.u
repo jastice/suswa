@@ -1,0 +1,788 @@
+unique[suswa.browser.Browser] ability suswa.browser.Browser where
+  read : Text ->{Browser} Either Text Text
+
+unique[suswa.browser.Chrome] type suswa.browser.Chrome
+  = Chrome {input: Handle, port: Nat, process: Process, profile: Text}
+
+unique[suswa.browser.Tab] type suswa.browser.Tab
+  = Tab
+      { asked: Ref {IO} Nat,
+        frame: Ref {IO} Text,
+        idle: Ref {IO} Boolean,
+        socket: WebSocket}
+
+unique[suswa.browser.Taken] type suswa.browser.Taken
+  = Taken
+      {links: [(Text, Text)], status: Nat, text: Text, title: Text, url: Text}
+
+suswa.browser.Browser.doc = {{
+Read-only access to web pages through a browser on this machine, which runs a
+page's scripts and reaches the local network.
+
+* `read url` gives a page as text, as a person would see it.
+
+`Left` says for the model what went wrong, as in {type Web}.
+}}
+
+suswa.browser.Chrome.doc = {{
+A Chrome that runs, with a profile of its own that goes with it.
+
+* `port`: where its debugging protocol is, on 127.0.0.1.
+* `input`: closing it stops the browser and all its processes
+  ({suswa.local.ModelServer.script}).
+}}
+
+suswa.browser.Tab.doc = {{
+A connection to one of the browser's tabs.
+
+* `asked`: how many requests were sent.
+* `idle`: whether the page has had nothing to load for half a second.
+* `frame`: the page's own frame, once it has been told to open an address.
+}}
+
+suswa.browser.Taken.doc = {{
+What is taken from a page. `status` is that of its HTTP answer, 0 if unknown,
+and `links` are text and address.
+}}
+
+{{
+A page from the browser as text. Raises if it can't be read.
+}}
+suswa.browser.Browser.page : Text ->{Exception, Browser} Text
+suswa.browser.Browser.page url = match Browser.read url with
+  Right text -> text
+  Left why   -> pack.internal.fail why
+
+{{
+The arguments for Chrome. It has no window, no account and no keychain.
+
+The service at `own` treats every request from this machine as its user's, so
+its two local addresses can't be opened: neither by the agent nor by a page, a
+redirect or a script. Under any other name the service refuses the request.
+}}
+suswa.browser.Chrome.arguments : Nat -> Text -> [Text]
+suswa.browser.Chrome.arguments own profile =
+  use Text ++
+  hide host = "MAP " ++ host ++ ":" ++ Nat.toText own ++ " ~NOTFOUND"
+  [ "--headless"
+  , "--disable-gpu"
+  , "--mute-audio"
+  , "--no-first-run"
+  , "--no-default-browser-check"
+  , "--disable-background-networking"
+  , "--disable-breakpad"
+  , "--use-mock-keychain"
+  , "--window-size=1365,900"
+  , "--remote-debugging-port=0"
+  , "--host-resolver-rules=" ++ hide "127.0.0.1" ++ "," ++ hide "localhost"
+  , "--user-data-dir=" ++ profile
+  , "about:blank"
+  ]
+
+{{
+Ask the browser itself, outside of any tab. The answer is text.
+}}
+suswa.browser.Chrome.ask : Method -> Text -> Chrome ->{IO, Exception} Text
+suswa.browser.Chrome.ask method path = cases
+  Chrome c ->
+    use Nat toText
+    use Text ++
+    uri = URI.parse ("http://127.0.0.1:" ++ toText c@port ++ path)
+    req = HttpRequest.method.set method (HttpRequest.get uri)
+    match internal.transport (Duration.seconds +10) req with
+      Right (200, _, body) -> fromUtf8 body
+      Right (n, _, _) ->
+        raiseGeneric ("the browser answered with " ++ toText n) ()
+      Left why -> raiseGeneric ("the browser doesn't answer: " ++ why) ()
+
+{{
+Read a page in a tab of its own, which is closed afterwards. `Left` if the page
+can't be opened or has nothing to read. Raises if the browser doesn't work or
+takes longer than 45 seconds.
+}}
+suswa.browser.Chrome.read : Text -> Chrome ->{IO, Exception} Either Text Text
+suswa.browser.Chrome.read url chrome =
+  use Chrome ask
+  use IO ref
+  use Text ++
+  (Chrome c) = chrome
+  made = Json.fromText (ask PUT "/json/new?about:blank" chrome)
+  id = internal.text "id" made
+  uri =
+    URI.parse
+      ("http://127.0.0.1:" ++ Nat.toText c@port ++ "/devtools/page/" ++ id)
+  result = 
+    Threads.run do
+      timeout (Duration.seconds +45) do
+        handle
+          runLocal do
+            tab =
+              Tab
+                { asked: ref 0,
+                  frame: ref "",
+                  idle: ref false,
+                  socket: Http.webSocket (HttpRequest.get uri)}
+            Tab.read url tab
+        with ioHandler
+  _ = ask GET ("/json/close/" ++ id) chrome
+  result
+
+{{
+Start the browser with a new, empty profile and wait until it can be used.
+`own` is the port of the service itself.
+}}
+suswa.browser.Chrome.start : Text -> Nat ->{IO, Exception} Chrome
+suswa.browser.Chrome.start program own =
+  use Handle close
+  use Nat - >
+  profile = FilePath.toText (createTempDirectory (FilePath "suswa-browser"))
+  log = profile Text.++ "/log"
+  args =
+    ["-c", ModelServer.script, "browser", profile, log, "5", program]
+      List.++ Chrome.arguments own profile
+  (input, out, err, p) = Process.start "/bin/bash" args
+  use Text ++
+  close out
+  close err
+  chrome port = Chrome {input: input, port: port, process: p, profile: profile}
+  t0 = nowMillis()
+  failed why =
+    said = testing.tail 500 log
+    Chrome.stop (chrome 0)
+    raiseGeneric ("the browser didn't start: " ++ why ++ "\n" ++ said) ()
+  port _ =
+    match catch do readFileUtf8 (FilePath (profile ++ "/DevToolsActivePort")) with
+      Right t -> Optional.flatMap Nat.fromText (List.head (Text.lines t))
+      Left _  -> None
+  wait : '{IO, Exception} Chrome
+  wait _ = match port() with
+    Some n -> chrome n
+    None   ->
+      match exitCode p with
+        Some n -> failed ("it exited with " ++ Nat.toText n)
+        None   ->
+          if nowMillis() - t0 > 20000 then failed "it took too long"
+          else
+            concurrent.sleep (milliseconds +50)
+            wait()
+  wait()
+
+{{
+Stop the browser and remove its profile.
+}}
+suswa.browser.Chrome.stop : Chrome ->{IO, Exception} ()
+suswa.browser.Chrome.stop = cases
+  Chrome c ->
+    Handle.close c@input
+    _ = Process.wait c@process
+    _ = catch do removeDirectory (FilePath c@profile)
+    ()
+
+{{
+Without a browser: every request gets an error.
+}}
+suswa.browser.none : '{g, Browser} a ->{g} a
+suswa.browser.none thunk =
+  browser.runWith (_ -> Left "there is no browser") 0 thunk
+
+{{
+Answer {type Browser} with the Chrome at the path `program`. It's started for
+the first page and stopped at the end, so nothing of a page, no cookie and no
+login, is left for the next turn. One that hangs is stopped at once, and the
+next page gets a new one. A turn has 60 pages. `own` is the service's port,
+which can't be opened ({suswa.browser.Chrome.arguments}).
+}}
+suswa.browser.run :
+  Optional Text -> Nat -> '{g, IO, Exception, Browser} a ->{g, IO, Exception} a
+suswa.browser.run program own thunk =
+  use Ref write
+  slot : Ref {IO} (Optional Chrome)
+  slot = IO.ref None
+  stop _ =
+    now = Ref.read slot
+    write slot None
+    Optional.foreach Chrome.stop now
+  web u = startsWith "https://" u || startsWith "http://" u
+  open path u =
+    use IO catchAll
+    use Text ++
+    address = trim u
+    get _ = match Ref.read slot with
+      Some c -> c
+      None   ->
+        c = Chrome.start path own
+        write slot (Some c)
+        c
+    if Boolean.not (web (Text.toLowercase address)) then
+      Left ("not the address of a web page: " ++ u)
+    else
+      match catchAll do Chrome.read address get() with
+        Right r -> r
+        Left e  ->
+          _ = catchAll do stop()
+          Left ("the page can't be read: " ++ Failure.message e)
+  match program with
+    None -> browser.none thunk
+    Some path ->
+      bracket (do ()) stop (_ -> browser.runWith (open path) 60 thunk)
+
+{{
+Answer {type Browser} with a function, for at most `most` pages. After that
+each request gets an error that tells the model to answer.
+}}
+suswa.browser.runWith :
+  (Text ->{g} Either Text Text) -> Nat -> '{g, Browser} a ->{g} a
+suswa.browser.runWith open most thunk =
+  handle thunk() with browser.runWith.handler open most most
+
+suswa.browser.runWith.handler :
+  (Text ->{g} Either Text Text)
+  -> Nat
+  -> Nat
+  -> abilities.Request {Browser} a
+  ->{g} a
+suswa.browser.runWith.handler open most left = cases
+  { a } -> a
+  { Browser.read u -> resume } ->
+    use Nat - >
+    use Text ++
+    r =
+      if most === 0 || left > 0 then open u
+      else
+        Left
+          ("you have opened "
+            ++ Nat.toText most
+            ++ " pages in this turn, which is the most. Answer with what you have")
+    handle resume r with suswa.browser.runWith.handler open most (left - 1)
+
+{{
+Send a command of the
+[DevTools protocol](https://chromedevtools.github.io/devtools-protocol/) and
+wait for its result. What the browser tells meanwhile is taken note of
+({suswa.browser.Tab.hear}).
+}}
+suswa.browser.Tab.ask :
+  Text -> [(Text, Json)] -> Tab ->{IO, Exception, WebSockets} Json
+suswa.browser.Tab.ask method params tab =
+  use Text ++
+  (Tab t) = tab
+  id = Tab.send method params tab
+  go : '{IO, Exception, WebSockets} Json
+  go _ =
+    match WebSockets.receive t@socket with
+      BinaryMessage _ -> go()
+      TextMessage m ->
+        j = Json.fromText m
+        if optionalArg "id" j === Some (Json.nat id) then
+          match optionalArg "error" j with
+            Some e ->
+              raiseGeneric (method ++ ": " ++ internal.text "message" e) ()
+            None -> Optional.getOrElse Null (optionalArg "result" j)
+        else
+          hear j tab
+          go()
+  go()
+
+{{
+Take note of what the browser tells by itself: whether the page still loads
+something. A dialog of the page is closed, because its scripts wait for that.
+}}
+suswa.browser.Tab.hear : Json -> Tab ->{IO, Exception, WebSockets} ()
+suswa.browser.Tab.hear event tab =
+  use Ref write
+  use internal text
+  (Tab t) = tab
+  params = Optional.getOrElse Null (optionalArg "params" event)
+  match text "method" event with
+    "Page.lifecycleEvent"| text "frameId" params === Ref.read t@frame  ->
+      match text "name" params with
+        "init"        -> write t@idle false
+        "networkIdle" -> write t@idle true
+        _             -> ()
+    "Page.javascriptDialogOpening" ->
+      _ =
+        Tab.send
+          "Page.handleJavaScriptDialog" [("accept", Json.boolean false)] tab
+      ()
+    _ -> ()
+
+{{
+What a JavaScript expression gives in the page.
+}}
+suswa.browser.Tab.inPage : Text -> Tab ->{IO, Exception, WebSockets} Json
+suswa.browser.Tab.inPage js tab =
+  r =
+    Tab.ask
+      "Runtime.evaluate"
+      [("expression", Json.text js), ("returnByValue", Json.boolean true)]
+      tab
+  match optionalArg "exceptionDetails" r with
+    Some _ -> raiseGeneric "a script failed in the page" ()
+    None ->
+      Optional.getOrElse
+        Null (Optional.flatMap (optionalArg "value") (optionalArg "result" r))
+
+{{
+How many characters the page shows. `None` while there is no page, or while it
+goes on to another one.
+}}
+suswa.browser.Tab.length : Tab ->{IO, Exception, WebSockets} Optional Nat
+suswa.browser.Tab.length tab =
+  js =
+    "document.readyState === 'loading' || !document.body ? null : document.body.innerText.length"
+  match catch do inPage js tab with
+    Right j ->
+      match catch do runParsed Decoder.nat j with
+        Right n -> Some n
+        Left _  -> None
+    Left _  -> None
+
+{{
+Open an address, wait for the page and take what it shows.
+}}
+suswa.browser.Tab.read :
+  Text -> Tab ->{IO, Exception, WebSockets} Either Text Text
+suswa.browser.Tab.read url tab =
+  use Json boolean
+  use Ref write
+  use Tab ask
+  use Text ++
+  (Tab t) = tab
+  _ = ask "Page.enable" [] tab
+  _ = ask "Page.setLifecycleEventsEnabled" [("enabled", boolean true)] tab
+  _ = ask "Browser.setDownloadBehavior" [("behavior", Json.text "deny")] tab
+  tree = ask "Page.getFrameTree" [] tab
+  own k j = Optional.getOrElse Null (optionalArg k j)
+  write t@frame (internal.text "id" (own "frame" (own "frameTree" tree)))
+  write t@idle false
+  opened = ask "Page.navigate" [("url", Json.text url)] tab
+  if optionalArg "isDownload" opened === Some (boolean true) then
+    Left "this is a file to download, not a page"
+  else
+    match internal.text "errorText" opened with
+      ""  ->
+        Tab.settle tab
+        scroll 8 tab
+        shown = inPage Taken.script tab
+        Taken.toText (runParsed Taken.decoder shown)
+      why -> Left ("the page can't be opened: " ++ why)
+
+{{
+Scroll to the end, at most `most` times, for as long as that brings more text
+within a second.
+}}
+suswa.browser.Tab.scroll : Nat -> Tab ->{IO, Exception, WebSockets} ()
+suswa.browser.Tab.scroll most tab =
+  use Nat - >
+  use Optional getOrElse
+  use Tab length
+  js =
+    "(() => { const e = document.scrollingElement; if (!e || e.scrollHeight <= innerHeight) return false; window.scrollTo({ top: e.scrollHeight, behavior: 'instant' }); return true; })()"
+  more : Nat -> Nat ->{IO, Exception, WebSockets} Boolean
+  more before tries =
+    if tries === 0 then false
+    else
+      concurrent.sleep (milliseconds +250)
+      now = getOrElse 0 (length tab)
+      now > before || more before (tries - 1)
+  if most === 0 then ()
+  else
+    before = getOrElse 0 (length tab)
+    moved = inPage js tab === Json.boolean true
+    if moved && more before 4 then suswa.browser.Tab.scroll (most - 1) tab
+    else ()
+
+{{
+Send a command without waiting for its result, and return its number.
+}}
+suswa.browser.Tab.send :
+  Text -> [(Text, Json)] -> Tab ->{IO, Exception, WebSockets} Nat
+suswa.browser.Tab.send method params = cases
+  Tab t ->
+    use Json object
+    id = Nat.increment (Ref.read t@asked)
+    Ref.write t@asked id
+    WebSockets.send
+      t@socket
+      (TextMessage
+        (Json.toText
+          (object
+            [ ("id", Json.nat id)
+            , ("method", Json.text method)
+            , ("params", object params)
+            ])))
+    id
+
+{{
+Wait until the page is there: until it has nothing more to load and its text
+stays as long as it is for half a second. A page that never stops loading is
+taken after its text has stayed the same for 4 seconds, and any page after 15.
+}}
+suswa.browser.Tab.settle : Tab ->{IO, Exception, WebSockets} ()
+suswa.browser.Tab.settle tab =
+  (Tab t) = tab
+  t0 = nowMillis()
+  go : Optional Nat -> Nat ->{IO, Exception, WebSockets} ()
+  go before same =
+    use Nat + - >=
+    now = Tab.length tab
+    again = if isSome now && now === before then same + 1 else 0
+    enough =
+      if Boolean.not (Ref.read t@idle) then 16
+      else if now === Some 0 then 8 else 2
+    if again >= enough || nowMillis() - t0 >= 15000 then ()
+    else
+      concurrent.sleep (milliseconds +250)
+      go now again
+  go None 0
+
+suswa.browser.Taken.decoder : '{Decoder} Taken
+suswa.browser.Taken.decoder = do
+  use Decoder text
+  use object at!
+  link : '{Decoder} (Text, Text)
+  link = do
+    t = at! "text" text
+    u = at! "url" text
+    (t, u)
+  title = at! "title" text
+  url = at! "url" text
+  status = at! "status" Decoder.nat
+  body = at! "text" text
+  links = at! "links" (Decoder.array link)
+  Taken {links: links, status: status, text: body, title: title, url: url}
+
+{{
+The JavaScript that takes a page's text and links. The browser knows what is
+visible and where lines end, so it is left to it. Only headings are marked. All
+else is done in {Taken.toText}.
+}}
+suswa.browser.Taken.script : Text
+suswa.browser.Taken.script =
+  """
+  (() => {
+    for (const h of document.querySelectorAll("h1,h2,h3,h4,h5,h6")) h.prepend("#".repeat(Number(h.tagName[1])) + " ");
+    const navigation = performance.getEntriesByType("navigation")[0];
+    return {
+      title: document.title,
+      url: location.href,
+      status: navigation?.responseStatus ?? 0,
+      text: (document.body?.innerText ?? "").slice(0, 400000),
+      links: Array.from(document.querySelectorAll("a[href]"))
+        .filter((a) => a.checkVisibility() && /^https?:/.test(a.href))
+        .slice(0, 2000)
+        .map((a) => ({ text: a.innerText, url: a.href })),
+    };
+  })()
+  """
+
+{{
+A page for the model: title, address, text and at most 200 links, together
+about 100,000 characters at most. `Left` if it shows no text.
+}}
+suswa.browser.Taken.toText : Taken -> Either Text Text
+suswa.browser.Taken.toText = cases
+  Taken s ->
+    use Boolean not
+    use List map
+    use Nat > >=
+    use Text join size takeWhile
+    words t = join " " (Text.words t)
+    bare = takeWhile (c -> c !== ?#)
+    onlyMarks t = not (Text.isEmpty t) && takeWhile (c -> c === ?#) t === t
+    squeeze : [Text] -> Text -> [Text]
+    squeeze acc l =
+      use List :+
+      line = trim l
+      if onlyMarks line then acc
+      else
+        if Text.isEmpty line && Optional.getOrElse "" (List.last acc) === "" then
+          acc
+        else acc :+ line
+    body = trim (join "\n" (List.foldLeft squeeze [] (Text.lines s@text)))
+    cut =
+      if size body > 80000 then
+        Text.take 80000 body Text.++ "\n[the rest of the page is left out]"
+      else body
+    useful : (Text, Text) -> Boolean
+    useful = cases
+      (t, u) -> not (Text.isEmpty t) && 1000 > size u && bare u !== bare s@url
+    links =
+      s@links
+        |> (map cases (t, u) -> (Text.take 100 (words t), u))
+        |> List.filter useful
+        |> distinctBy Tuple.at2
+    listed =
+      map
+        (cases (t, u) -> "- " Text.++ t Text.++ ": " Text.++ u)
+        (List.take 200 links)
+    status =
+      if s@status >= 400 then
+        [ "The server's answer has the HTTP status "
+            Text.++ Nat.toText s@status
+            Text.++ "."
+        ]
+      else []
+    end =
+      if List.isEmpty links then []
+      else [join "\n" (["Links:"] List.++ listed)]
+    if Text.isEmpty body then
+      Left (join " " (["the page shows no text."] List.++ status))
+    else
+      Right
+        (Text.take
+          100000
+          (join
+            "\n\n"
+            (["# " Text.++ words s@title, s@url]
+              List.++ status
+              List.++ [cut]
+              List.++ end)))
+
+test> suswa.browser.tests.limits = test.verify do
+  use Browser read
+  use test ensureEqual
+  asked = browser.runWith (u -> Right u) 2 do [read "a", read "b", read "c"]
+  ensureEqual (List.take 2 asked) [Right "a", Right "b"]
+  match List.at 2 asked with
+    Some (Left why) -> ensure (Text.contains "2 pages" why)
+    other           -> test.raiseFailure "no limit" other
+  ensureEqual (browser.none do read "a") (Left "there is no browser")
+
+{{
+Reads awkward pages with the real Chrome: `bazel test //:browser_test`. CHROME
+names another binary.
+}}
+suswa.browser.tests.main : '{IO, Exception} ()
+suswa.browser.tests.main =
+  do
+    use Boolean not
+    use List :+
+    use Nat toText
+    use Text ++ contains toUtf8
+    use testing check respond serve
+    program = tests.program()
+    touched : Ref {IO} [Text]
+    touched = IO.ref []
+    own =
+      serve
+        (req sock ->
+          let
+            modify.deprecated touched (ps -> ps :+ Req.path req)
+            respond
+              sock
+              200
+              [("content-type", "text/html")]
+              (toUtf8 "<p>the chats</p>"))
+    html = ("content-type", "text/html; charset=utf-8")
+    port =
+      serve
+        (req sock ->
+          (match Req.path req with
+            "/slow" ->
+              concurrent.sleep (milliseconds +900)
+              respond
+                sock
+                200
+                [("content-type", "text/plain")]
+                (toUtf8 "the slow part")
+            "/away" ->
+              respond
+                sock
+                302
+                [("location", "http://localhost:" ++ toText own ++ "/chats")]
+                Bytes.empty
+            "/file" ->
+              respond
+                sock
+                200
+                [ ("content-type", "application/octet-stream")
+                , ( "content-disposition"
+                  , "attachment; filename=suswa-test.bin"
+                  )
+                ]
+                (toUtf8 "data")
+            "/cookie" ->
+              had = isSome (testing.header "cookie" (Req.headers req))
+              respond
+                sock
+                200
+                [html, ("set-cookie", "a=b; Max-Age=9999")]
+                (toUtf8 (if had then "<p>known" else "<p>new here"))
+            path ->
+              match tests.page own path with
+                Some t -> respond sock 200 [html] (toUtf8 t)
+                None   -> respond sock 404 [html] (toUtf8 "<p>no such page")))
+    at p = "http://127.0.0.1:" ++ toText port ++ p
+    look p =
+      use Nat -
+      t0 = nowMillis()
+      r = Browser.read (at p)
+      printLine (p ++ ": " ++ toText (nowMillis() - t0) ++ " ms")
+      r
+    has p parts =
+      match look p with
+        Left why -> raiseGeneric (p ++ ": " ++ why) ()
+        Right t ->
+          List.foreach
+            (part ->
+              check (contains part t) (p ++ " lacks " ++ part ++ ":\n" ++ t))
+            parts
+          t
+    lacks p part t =
+      check (not (contains part t)) (p ++ " has " ++ part ++ ":\n" ++ t)
+    refused what part = cases
+      Left why -> check (contains part why) (what ++ ": " ++ why)
+      Right t  -> check false (what ++ " was read:\n" ++ t)
+    browsing : '{g, IO, Exception, Browser} a ->{g, IO, Exception} a
+    browsing act = browser.run (Some program) own act
+    _ = 
+      browsing do
+        plain =
+          has
+            "/plain"
+            ["# Test", "# Ferries", "On Tuesday.", "- Later: " ++ at "/late"]
+        lacks "/plain" "secret" plain
+        lacks "/plain" "Here:" plain
+        lacks "/late" "Loading" (has "/late" ["the slow part"])
+        _ = has "/alert" ["after the alert: false"]
+        _ = has "/moved" ["Ferries"]
+        _ = has "/more" ["part 1", "part 4"]
+        _ = has "/ticks" ["Clock"]
+        _ = has "/nothing" ["HTTP status 404", "no such page"]
+        refused "an empty page" "no text" (look "/empty")
+        refused "a file" "download" (look "/file")
+        refused
+          "a local file" "not the address" (Browser.read "file:///etc/hosts")
+        refused
+          "no server" "can't be opened" (Browser.read "http://127.0.0.1:1/")
+        lacks "/inside" "reached" (has "/inside" ["Outer", "refused"])
+        refused
+          "the service, after a redirect" "can't be opened" (look "/away")
+        mine name = "http://" ++ name ++ ":" ++ toText own ++ "/chats"
+        refused
+          "the service" "can't be opened" (Browser.read (mine "127.0.0.1"))
+        refused
+          "the service, by name"
+          "can't be opened"
+          (Browser.read (mine "localhost"))
+        refused
+          "the service, as a number"
+          "can't be opened"
+          (Browser.read (mine "2130706433"))
+        check
+          (Ref.read touched === [])
+          ("the service was reached: " ++ Text.join ", " (Ref.read touched))
+        _ = has "/cookie" ["new here"]
+        _ = has "/cookie" ["known"]
+        refused "a page that hangs" "can't be read" (look "/hangs")
+        has "/plain" ["Ferries"]
+    _ = browsing do has "/cookie" ["new here"]
+    (Chrome c) = Chrome.start program own
+    check (listens c@port) "the browser doesn't listen"
+    Chrome.stop (Chrome c)
+    check (not (listens c@port)) "the browser still runs"
+    check
+      (not (FilePath.exists (FilePath c@profile))) "the profile is still there"
+    printLine "OK: the browser"
+
+{{
+Pages for {{ docLink (docEmbedTermLink do tests.main) }}, by path. `own` is a
+port that must not be reached.
+}}
+suswa.browser.tests.page : Nat -> Text -> Optional Text
+suswa.browser.tests.page own path =
+  use Text ++
+  html body = Some ("<!doctype html><title>Test</title><body>" ++ body)
+  mine = "http://127.0.0.1:" ++ Nat.toText own ++ "/chats"
+  match path with
+    "/plain" ->
+      html
+        "<h1>Ferries</h1><p>On <b>Tuesday</b>.<p hidden>secret<p><a href=/late>Later</a> <a href=#x>Here</a>"
+    "/late" ->
+      html
+        "<p id=t>Loading</p><script>setTimeout(async () => { t.textContent = await (await fetch('/slow')).text(); }, 300)</script>"
+    "/alert" ->
+      html
+        "<p id=t></p><script>alert('hello'); t.textContent = 'after the alert: ' + confirm('sure?')</script>"
+    "/moved" -> html "<script>location.replace('/plain')</script>"
+    "/more" ->
+      html
+        "<div id=l></div><p id=end>.</p><script>let n = 0; const add = () => { n += 1; const p = document.createElement('p'); p.style.height = '2000px'; p.textContent = 'part ' + n; l.append(p); }; add(); new IntersectionObserver((e) => { if (e[0].isIntersecting && n < 4) add(); }).observe(end)</script>"
+    "/ticks" ->
+      html
+        "<p>Clock</p><p id=t></p><script>setInterval(() => { t.textContent = String(Date.now()); fetch('/slow'); }, 400)</script>"
+    "/hangs" ->
+      html
+        "<p>Busy</p><script>setTimeout(() => { while (true); }, 100)</script>"
+    "/inside" ->
+      html
+        ("<p>Outer</p><iframe src='"
+          ++ mine
+          ++ "'></iframe><img src='"
+          ++ mine
+          ++ "'><p id=t></p><script>fetch('"
+          ++ mine
+          ++ "', { mode: 'no-cors' }).then(() => { t.textContent = 'reached'; }, () => { t.textContent = 'refused'; })</script>")
+    "/empty" -> html ""
+    _ -> None
+
+{{
+The Chrome that the tests use. CHROME names another binary.
+}}
+suswa.browser.tests.program : '{IO, Exception} Text
+suswa.browser.tests.program = do match getEnv.impl "CHROME" with
+  Right path | path !== "" -> path
+  _          -> "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+test> suswa.browser.tests.shown = 
+  test.verify do
+    use test ensureEqual
+    page links status text =
+      Taken.toText
+        (Taken
+          { links: links,
+            status: status,
+            text: text,
+            title: "A  page",
+            url: "http://a.example/x#top"})
+    ensureEqual
+      (page
+        [ ("Go\n on", "http://a.example/y")
+        , ("again", "http://a.example/y")
+        , ("here", "http://a.example/x#end")
+        , ("", "http://a.example/z")
+        ]
+        200
+        "# One\n\n\n\n## \ntwo  ")
+      (Right
+        "# A page\n\nhttp://a.example/x#top\n\n# One\n\ntwo\n\nLinks:\n- Go on: http://a.example/y")
+    ensureEqual
+      (page [] 404 "gone")
+      (Right
+        "# A page\n\nhttp://a.example/x#top\n\nThe server's answer has the HTTP status 404.\n\ngone")
+    ensureEqual (page [] 200 " \n ") (Left "the page shows no text.")
+    labeled "a long page" do match page [] 200 (Text.repeat 90000 "a") with
+      Right t -> ensure (Text.contains "is left out" t)
+      Left e  -> test.raiseFailure "no text" e
+
+{{
+The browser as a tool, for an agent that can't run programs.
+}}
+suswa.browser.tools : Boolean -> [tools.Tool {g, Browser}]
+suswa.browser.tools there =
+  spec =
+    ToolSpec
+      "browser_read"
+      "Read a web page as text in a browser on this machine, which runs its scripts. For a page that web_read can't read, and for addresses on the local network. Slower than web_read."
+      (schemaOf
+        [ ( "url"
+          , "string"
+          , "The page's address, such as https://example.com/page"
+          , true
+          )
+        ])
+  read input = Browser.page (textArg "url" input)
+  if there then
+    [tools.Tool.Tool {effect: Reads, most: Some 20000, run: read, spec: spec}]
+  else []

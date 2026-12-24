@@ -44,7 +44,7 @@ toolchains. The tests need no model and no API key: they use scripted stand-ins.
 ```sh
 bazel test //...                             # Unison tests, service tests, export freshness, docs
 bazel test --config=fake //rules_unison:all  # ruleset smoke tests, fake UCM
-bazel test //:web_page_test //:web_replies_test  # need Chrome; CHROME names the binary (--test_env=CHROME)
+bazel test //:web_page_test //:web_replies_test //:browser_test  # need Chrome; CHROME names the binary (--test_env=CHROME)
 ```
 
 CI also checks the TypeScript of the [hosted harness](#the-hosted-harness)'s Worker:
