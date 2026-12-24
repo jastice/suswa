@@ -9,7 +9,7 @@ unique[suswa.knowledge.Knowledge] ability suswa.knowledge.Knowledge where
   search : Optional Text -> Text -> Nat ->{Knowledge} Either Text [Hit]
 
 unique[suswa.knowledge.Obsidian] type suswa.knowledge.Obsidian
-  = { cli : Text, vaults : [Text] }
+  = { cli : Text, vaults : [Text], start : [Text] }
 
 unique[suswa.knowledge.Page] type suswa.knowledge.Page
   = { id : DocId, number : Nat, pages : Nat, text : Text }
@@ -42,9 +42,10 @@ Obsidian vaults as a source, through Obsidian's own command line program at
 `cli`. `vaults` are the names of those that may be read; the first is the
 default.
 
-The program talks to the running app and starts it if needed. A vault that
-isn't open yet is opened, with a window. Only `files`, `vaults`, `search` and
-`read` are ever called: the program can also change notes.
+The program only talks to the running app. If that doesn't run, the command
+`start` starts it (none if empty). A vault that isn't open yet is opened, with
+a window. Only `files`, `vaults`, `search` and `read` are ever called: the
+program can also change notes.
 }}
 
 suswa.knowledge.Page.doc = {{
@@ -213,6 +214,17 @@ suswa.knowledge.Obsidian.internal.inside root paths =
       _ -> []
 
 {{
+Start Obsidian. A failure shows in the next call.
+}}
+suswa.knowledge.Obsidian.internal.launch : Obsidian ->{IO} ()
+suswa.knowledge.Obsidian.internal.launch o =
+  use Obsidian start
+  if List.isEmpty (start o) then ()
+  else
+    _ = catch do internal.output 30 (start o)
+    ()
+
+{{
 The text of a note. The path must have passed
 {{ docLink (docEmbedTermLink do inside) }}.
 }}
@@ -275,21 +287,24 @@ suswa.knowledge.Obsidian.internal.plain path =
     && not (contains "\NUL" path)
 
 {{
-Waits until a vault is open, and returns how many files it has. While Obsidian
-opens a vault, the program's answers for it are wrong, not only late.
+Waits until a vault is open, and returns how many files it has. If Obsidian
+doesn't answer, it is started. While it opens a vault, the program's answers
+for it are wrong, not only late.
 }}
 suswa.knowledge.Obsidian.internal.ready :
   Obsidian -> Text ->{IO, Exception} Nat
 suswa.knowledge.Obsidian.internal.ready o vault =
-  go : Nat ->{IO, Exception} Nat
-  go tries =
+  go : Boolean -> Nat ->{IO, Exception} Nat
+  go started tries =
+    use Boolean not
     use Nat - ==
     use Text ++
-    out = match catch do Obsidian.internal.call o vault ["files", "total"] with
+    said = catch do Obsidian.internal.call o vault ["files", "total"]
+    out = match said with
       Right t -> trim t
       Left f  -> if tries == 0 then Exception.raise f else ""
     match Nat.fromText out with
-      Some n| Boolean.not (n == 0) || tries == 0  -> n
+      Some n| not (n == 0) || tries == 0  -> n
       _ ->
         if out === "Vault not found." then
           raiseGeneric ("Obsidian has no vault " ++ vault) ()
@@ -298,9 +313,11 @@ suswa.knowledge.Obsidian.internal.ready o vault =
             raiseGeneric
               ("Obsidian didn't open the vault " ++ vault ++ " in time") ()
           else
+            starts = not started && Either.isLeft said
+            when starts do launch o
             sleepMicroseconds 500000
-            go (tries - 1)
-  go 40
+            go (started || starts) (tries - 1)
+  go false 40
 
 {{
 The folder of a vault, from Obsidian's own list.

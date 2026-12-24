@@ -5,7 +5,8 @@ unique[suswa.code.Codebase] ability suswa.code.Codebase where
   docs : Text ->{Codebase} Text
 
 unique[suswa.code.internal.Event] type suswa.code.internal.Event
-  = Asked ('{IO, Exception, Web, Memory, Browser, Codebase, Knowledge} ())
+  = Asked
+      ('{IO, Files, Exception, Web, Memory, Browser, Codebase, Knowledge} ())
   | Ended (Either Failure ())
 
 unique[suswa.code.internal.Piece] type suswa.code.internal.Piece
@@ -110,7 +111,7 @@ suswa.code.compile :
   -> Text
   ->{IO, Exception} Either
     Text
-    ( '{Exception, Web, Memory, Browser, Codebase, Output, Knowledge} (),
+    ( '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} (),
       [Text])
 suswa.code.compile ucm source =
   use Boolean not
@@ -193,10 +194,10 @@ suswa.code.compile ucm source =
 
 {{
 Runs a program in a thread of its own and does here what it asks for, with the
-caller's {type Codebase}, {type Knowledge}, {type Memory}, {type Web} and
-{type Browser}. If it goes over a limit, the thread is killed. That stops a
-loop that never ends, which `Threads.timeout` can't, and no request is ever cut
-off in the middle, because none runs in that thread.
+caller's {type Codebase}, {type Knowledge}, {type Memory}, {type Web},
+{type Browser} and {type Files}. If it goes over a limit, the thread is killed.
+That stops a loop that never ends, which `Threads.timeout` can't, and no
+request is ever cut off in the middle, because none runs in that thread.
 
 `results` are those of the turn's earlier programs. Returns what the program
 said, and why it failed if it did.
@@ -204,8 +205,8 @@ said, and why it failed if it did.
 suswa.code.execute :
   code.Limits
   -> [Text]
-  -> '{Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
-  ->{IO, Exception, Web, Memory, Browser, Codebase, Knowledge} ( [internal.Piece],
+  -> '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
+  ->{IO, Files, Exception, Web, Memory, Browser, Codebase, Knowledge} ( [internal.Piece],
     Optional Failure)
 suswa.code.execute limits results program =
   use Nat >=
@@ -232,7 +233,7 @@ suswa.code.execute limits results program =
   go :
     Nat
     -> Nat
-    ->{IO, Exception, Web, Memory, Browser, Codebase, Knowledge} Optional
+    ->{IO, Files, Exception, Web, Memory, Browser, Codebase, Knowledge} Optional
       Failure
   go left asked =
     use Nat + - / toText
@@ -263,20 +264,28 @@ suswa.code.execute limits results program =
 
 {{
 What the model is told about writing programs. `notes` says whether there are
-notes to search, and `web` whether there is access to the web.
+notes to search, `web` and `browser` whether there is access to the web, and
+`files` whether to the files on this Mac.
 }}
-suswa.code.instructions : Boolean -> Boolean -> Boolean -> Text
-suswa.code.instructions notes web browser =
+suswa.code.instructions : Boolean -> Boolean -> Boolean -> Boolean -> Text
+suswa.code.instructions notes web browser files =
   fenced t = "```unison\n" Text.++ t Text.++ "\n```\n"
+  net =
+    (if web then ["Web"] else []) List.++ (if browser then ["Browser"] else [])
+  disk = if files then ["Files"] else if browser then ["Browser"] else []
+  only what through =
+    if List.isEmpty through then "There is no " Text.++ what Text.++ "."
+    else
+      "The "
+        Text.++ what
+        Text.++ " is only there through "
+        Text.++ Text.join " and " through
+        Text.++ "."
   outside =
-    match (web, browser) with
-      (true, true) ->
-        "There is no clock, the network is only there through Web and Browser, and files only through Browser."
-      (true, false) ->
-        "There are no files and no clock, and the network is only there through Web."
-      (false, true) ->
-        "There is no clock, and the network and files are only there through Browser."
-      _ -> "There are no files, no network and no clock."
+    "There is no clock. "
+      Text.++ only "network" net
+      Text.++ " "
+      Text.++ only "disk with the person's files" disk
   start =
     [ "You can write and run Unison programs with the run tool. It is your default way to do work: to calculate, count, sort or compare, to work with dates and text, and to look up several things and combine them. Don't calculate in your head. A program can do many steps in one call, so prefer one program over many calls, and let it pick out what you need instead of reading everything. It can only use the abilities below. "
         Text.++ outside
@@ -305,15 +314,17 @@ suswa.code.instructions notes web browser =
     (start
       List.++ List.map fenced (internal.examples notes web)
       List.++ rules
-      List.++ List.join (abilities notes web browser))
+      List.++ List.join (abilities notes web browser files))
 
 {{
 What a program may do, for the model: for each ability the lines about its
 operations. {type Knowledge} is only there if there are notes to search, and
-{type Web} with access to the web, and {type Browser} with a browser.
+{type Web} with access to the web, {type Browser} with a browser, and
+{type Files} with access to the files on this Mac.
 }}
-suswa.code.internal.abilities : Boolean -> Boolean -> Boolean -> [[Text]]
-suswa.code.internal.abilities notes web browser =
+suswa.code.internal.abilities :
+  Boolean -> Boolean -> Boolean -> Boolean -> [[Text]]
+suswa.code.internal.abilities notes web browser files =
   List.join
     [ [ [ "  Output.say : a ->{Output} ()   (shows a value besides the result, also if the program fails later)"
         , "  Output.whole : Text ->{Output} ()   (shows a long text that you have to read. Other results are cut at 20000 characters)"
@@ -346,6 +357,15 @@ suswa.code.internal.abilities notes web browser =
     , if browser then
         [ [ "  Browser.page : Text ->{Browser, Exception} Text   (a web page as a browser on this machine shows it, with its scripts run, and then its links as lines - text: address. For a page that Web.page can't read or that lacks what it should have, and for addresses on the local network, such as http://localhost:3000. A file or folder on this machine is read by its whole path, such as file:///Users/ida/plan.html, with %20 for a space. It takes a few seconds)"
           , "  Browser.read : Text ->{Browser} Either Text Text   (like Browser.page, but it doesn't fail)"
+          ]
+        ]
+      else []
+    , if files then
+        [ [ "  Files.find : Text ->{Files, Exception} [File]   (the best 8 files on the person's Mac that have all of some words in their name or text, PDFs and Office documents too. If none has all, those with all but one)"
+          , "  Files.text : Text ->{Files, Exception} Text   (a file as text, by its path, such as ~/Documents/plan.pdf. For a folder a list of what is in it, the newest first. It can be 400000 characters: pick out the lines you need)"
+          , "  Files.search : Optional Text -> Text -> Nat ->{Files} Either Text [File]   (a folder or None for all, words, limit: Files.search (Some \"~/Downloads\") \"boat ticket\" 20)"
+          , "  Files.read : Text ->{Files} Either Text Text   (like Files.text, but it doesn't fail)"
+          , "  File.path, File.changed (a day, such as 2026-10-30) and File.excerpt : File -> Text, File.size : File -> Nat (bytes), File.toText : File -> Text (all of it)"
           ]
         ]
       else []
@@ -511,6 +531,8 @@ suswa.code.internal.contract =
   , typeLink Web
   , typeLink Browser
   , typeLink Found
+  , typeLink Files
+  , typeLink File
   ]
 
 {{
@@ -520,19 +542,21 @@ ability that isn't in it is a type error. Its result can have any type, and is
 said last.
 }}
 suswa.code.internal.emit :
-  '{Exception, Web, Memory, Browser, Codebase, Output, Knowledge} a
+  '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} a
   -> '{IO, Exception} ()
-suswa.code.internal.emit main = do
-  use Value value
-  program : '{Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
-  program = do
-    a = main()
-    if toDebugText a === "()" then () else Output.say a
-  v = value program
-  pack = cases (l, c) -> (l, Code.serialize 3 c)
-  codes = List.map pack (closure (Value.dependencies v))
-  whole = value (internal.contract, codes, Value.serialize 5 v)
-  writeFile (FilePath "result") (Value.serialize 5 whole)
+suswa.code.internal.emit main =
+  do
+    use Value value
+    program :
+      '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
+    program = do
+      a = main()
+      if toDebugText a === "()" then () else Output.say a
+    v = value program
+    pack = cases (l, c) -> (l, Code.serialize 3 c)
+    codes = List.map pack (closure (Value.dependencies v))
+    whole = value (internal.contract, codes, Value.serialize 5 v)
+    writeFile (FilePath "result") (Value.serialize 5 whole)
 
 {{
 The lines of `source.u` that UCM's error text points to.
@@ -688,7 +712,8 @@ which is allowed.
 }}
 suswa.code.internal.load :
   Bytes
-  ->{IO, Exception} '{Exception,
+  ->{IO, Exception} '{Files,
+  Exception,
   Web,
   Memory,
   Browser,
@@ -756,6 +781,10 @@ suswa.code.internal.named text =
     , (toDebugText (DocId ""), "DocId")
     , (toDebugText (Hit (DocId "") "" 1 ""), "Hit")
     , (toDebugText (Page (DocId "") 1 1 ""), "Page")
+    , (toDebugText (File.File "" "" 0 ""), "File")
+    , ( toDebugText (Found {excerpt: "", published: None, title: "", url: ""})
+      , "Found"
+      )
     ]
   put t = cases (shown, name) -> replaceAll (mark shown) name t
   if Text.contains "#" text then List.foldLeft put text known else text
@@ -832,7 +861,7 @@ suswa.code.internal.perform :
   MVar internal.Event
   -> Ref {IO} [internal.Piece]
   -> [Text]
-  -> '{Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
+  -> '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
   ->{IO} ()
 suswa.code.internal.perform events said results program =
   run : '{IO, Exception} ()
@@ -842,8 +871,10 @@ suswa.code.internal.perform events said results program =
         handle
           handle
             handle
-              handle handle program() with perform.output said results
-              with codebase events
+              handle
+                handle handle program() with perform.output said results
+                with codebase events
+              with perform.files events
             with perform.knowledge events
           with perform.online events
         with perform.browser events
@@ -858,7 +889,7 @@ the turn ends the program.
 }}
 suswa.code.internal.perform.ask :
   MVar internal.Event
-  -> '{IO, Exception, Web, Memory, Browser, Codebase, Knowledge} a
+  -> '{IO, Files, Exception, Web, Memory, Browser, Codebase, Knowledge} a
   ->{IO, Exception} a
 suswa.code.internal.perform.ask events work =
   use MVar put
@@ -890,6 +921,17 @@ suswa.code.internal.perform.codebase events = cases
   { Codebase.typecheck q -> resume } ->
     r = perform.ask events do Codebase.typecheck q
     handle resume r with suswa.code.internal.perform.codebase events
+
+suswa.code.internal.perform.files :
+  MVar internal.Event -> abilities.Request {Files} a ->{IO, Exception} a
+suswa.code.internal.perform.files events = cases
+  { a }                                     -> a
+  { Files.search folder words n -> resume } ->
+    r = perform.ask events do Files.search folder words n
+    handle resume r with suswa.code.internal.perform.files events
+  { Files.read p -> resume }                ->
+    r = perform.ask events do Files.read p
+    handle resume r with suswa.code.internal.perform.files events
 
 suswa.code.internal.perform.knowledge :
   MVar internal.Event -> abilities.Request {Knowledge} a ->{IO, Exception} a
@@ -1020,7 +1062,7 @@ suswa.code.internal.session ucm seconds source commands =
   use Nat - toText
   (Ucm u) = ucm
   args =
-    ["-c", internal.script, "code", u@program, u@codebase, toText seconds]
+    ["-c", code.internal.script, "code", u@program, u@codebase, toText seconds]
       List.++ commands
   (inp, out, err, p) = Process.start "/bin/bash" args
   use Text ++
@@ -2071,9 +2113,10 @@ each, and anything else as Unison writes it.
 suswa.code.show : a -> Text
 suswa.code.show a =
   t = toDebugText a
+  isTexts = startsWith "[\"" t || startsWith "[ \"" t
   if startsWith "\"" t then unsafeExtract (Any a)
   else
-    if startsWith "[\"" t then Text.join "\n" (unsafeExtract (Any a))
+    if isTexts then Text.join "\n" (unsafeExtract (Any a))
     else internal.named t
 
 test> suswa.code.tests.advice = 
@@ -2270,7 +2313,7 @@ and if it failed the reason after that.
 }}
 suswa.code.tests.outcome :
   code.Limits
-  -> '{Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
+  -> '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
   ->{IO} Either Text Text
 suswa.code.tests.outcome limits program =
   use Failure message
@@ -2300,9 +2343,11 @@ suswa.code.tests.outcome limits program =
     do
       online.none do
         browser.none do
-          knowledge.none do
-            handle handle code.execute limits ["before"] program with answering
-            with remembering
+          files.none do
+            knowledge.none do
+              handle
+                handle code.execute limits ["before"] program with answering
+              with remembering
   match IO.catchAll run with
     Left e               -> Left (message e)
     Right (said, failed) ->
@@ -2321,6 +2366,11 @@ test> suswa.code.tests.show = test.verify do
   noTexts : [Text]
   noTexts = []
   ensureEqual (show noTexts) "[]"
+
+test> suswa.code.tests.showLongTexts = test.verify do
+  use Text ++
+  long = Text.repeat 100 "ab"
+  test.ensureEqual (code.show [long, long]) (long ++ "\n" ++ long)
 
 test> suswa.code.tests.shownPieces = test.verify do
   use test ensureEqual
@@ -2343,7 +2393,8 @@ suswa.code.tool :
   -> TurnConfig
   -> ChatId
   -> TurnId
-  -> tools.Tool {g, IO, Exception, Web, MemStore, Relay, Browser, Knowledge}
+  -> tools.Tool
+    {g, IO, Files, Exception, Web, MemStore, Relay, Browser, Knowledge}
 suswa.code.tool ucm results cfg chat t =
   use Ref read
   use Text ++ take
@@ -2371,7 +2422,9 @@ suswa.code.tool ucm results cfg chat t =
           if Text.isEmpty shown then ""
           else "It said this and then failed:\n" ++ shown ++ "\n\n"
         fail (changed ++ before ++ take most (Failure.message e))
-  go : Json ->{g, IO, Exception, Web, MemStore, Relay, Browser, Knowledge} Text
+  go :
+    Json
+    ->{g, IO, Files, Exception, Web, MemStore, Relay, Browser, Knowledge} Text
   go input =
     match compile ucm (textArg "source" input) with
       Left why ->
@@ -2387,7 +2440,7 @@ suswa.code.toolSpec : ToolSpec
 suswa.code.toolSpec =
   ToolSpec
     "run"
-    "Compile and run a Unison program and return its result. What it may do are the abilities Exception, Output, Memory, Knowledge, Web, Browser and Codebase. The result, or the compiler's errors, come back to you."
+    "Compile and run a Unison program and return its result. What it may do are the abilities Exception, Output, Memory, Knowledge, Web, Browser, Files and Codebase. The result, or the compiler's errors, come back to you."
     (schemaOf
       [ ( "source"
         , "string"

@@ -10,6 +10,7 @@ unique[suswa.web.Call] type suswa.web.Call a where
   SignOut : Call ()
   Send : Outgoing -> Call ()
   SignIn : Signed -> Call ()
+  Steps : Text -> Call [given.Step]
 
 unique[suswa.web.ChatView] type suswa.web.ChatView
   = ChatView
@@ -51,6 +52,12 @@ unique[suswa.web.given.Step] type suswa.web.given.Step
 
 unique[suswa.web.given.Tool] type suswa.web.given.Tool
   = { name : Text, description : Text, schema : Text }
+
+unique[suswa.web.given.Work] type suswa.web.given.Work
+  = Did Text Text (Optional (Boolean, Text))
+  | Thought Text
+  | Remark Text
+  | Seen Text
 
 unique[suswa.web.Html] type suswa.web.Html
   = Element
@@ -101,6 +108,7 @@ unique[suswa.web.OpenView] type suswa.web.OpenView
         elapsed: Nat,
         reasoning: Text,
         size: Nat,
+        stage: Nat,
         text: Text,
         turn: Text}
 
@@ -193,6 +201,7 @@ unique[suswa.web.page.PageState] type suswa.web.page.PageState
         dragging: Boolean,
         errand: Optional Errand,
         following: Boolean,
+        found: Optional (Place, Text),
         invite: Optional Text,
         loaded: Boolean,
         note: Text,
@@ -321,6 +330,16 @@ that only the provider reads, as JSON text.
 suswa.web.given.Tool.doc = {{
 A tool the model could call: its name, what it was told about it, and the JSON
 Schema of its input as text.
+}}
+
+suswa.web.given.Work.doc = {{
+One thing that the model did before its answer, as the page shows it.
+
+* `Thought`: its reasoning.
+* `Remark`: what it wrote besides a tool call.
+* `Did`: a tool call, with what it sent as text, and the result and whether the
+  tool failed. There is none while the tool runs.
+* `Seen`: a picture that a tool brought back.
 }}
 
 suswa.web.Html.doc = {{
@@ -500,7 +519,8 @@ All that the page knows:
   away from the end stops it, back to the end starts it again.
 * `prompt`: the turn whose prompt is open.
 * `vaults`: the vaults whose notes can be opened, and `reading` the notes that
-  are open, the last one first.
+  are open, the last one first. `found` is the note that was read last: how it
+  was asked for, and its ID.
 
 The text being written isn't in here: the browser has it, and the page asks for
 it when it is sent.
@@ -650,6 +670,7 @@ suswa.web.Call.answer run = cases
           ["chats", c, "after", t] ->
             chat c (n -> done (run n (Read (Some t))))
           ["chats", c, "prompts", t] -> chat c (n -> done (run n (Prompt t)))
+          ["chats", c, "steps", t] -> chat c (n -> done (run n (Steps t)))
           _ -> missing
       Some (kind, body) ->
         match r@path with
@@ -680,9 +701,10 @@ suswa.web.Call.answer run = cases
           _ -> missing
 
 {{
-Read the answer to a call that {Call.encode} wrote, with `load` to make a value
-of it: {Value.load} in a program, and {loadValue} in the page. `None` if the
-service has another {type Call} than this.
+Read the answer to a call that {{ docLink (docEmbedTermLink do Call.encode) }}
+wrote, with `load` to make a value of it: {Value.load} in a program, and
+{loadValue} in the page. `None` if the service has another {type Call} than
+this.
 }}
 suswa.web.Call.decode :
   (Value ->{g} Either [Link.Term] (Link.Type, Any))
@@ -696,7 +718,8 @@ suswa.web.Call.decode load call bytes =
 
 {{
 An answer as bytes: the type {type Call} and the value, as Unison serializes
-them. {Call.decode} reads it. The format is version 4, UCM's default.
+them. {{ docLink (docEmbedTermLink do Call.decode) }} reads it. The format is
+version 4, UCM's default.
 }}
 suswa.web.Call.encode : a -> Bytes
 suswa.web.Call.encode a =
@@ -710,6 +733,7 @@ suswa.web.Call.path chat call =
     Read None     -> ["chats", n]
     Read (Some t) -> ["chats", n, "after", t]
     Prompt t      -> ["chats", n, "prompts", t]
+    Steps t       -> ["chats", n, "steps", t]
     Note _ _      -> ["chats", n, "notes"]
     Send _        -> ["chats", n, "messages"]
     Retry         -> ["chats", n, "retry"]
@@ -752,6 +776,7 @@ test> suswa.web.Call.tests.requests =
   test.verify do
     use Call Join Keep Read
     use Text ++ repeat
+    use given.Step Said
     use test ensureEqual
     signed = {client: 0xs7b7d, device: 0xs00ff, id: 0xs01, signature: 0xs30}
     made = {client: 0xs7b7d, device: 0xs00ff}
@@ -775,6 +800,7 @@ test> suswa.web.Call.tests.requests =
               turns: [],
               vaults: [],
               waiting: []})
+      Steps t -> Right [Said t]
       Prompt _ -> Left (Refusal {status: 404, why: "not found"})
       Note from name -> Right (NoteView {id: from, text: name})
       Send _ -> Right()
@@ -810,6 +836,7 @@ test> suswa.web.Call.tests.requests =
     answers (Send (Outgoing {key: "k", text: "Grüße 🙂\n\"x\""})) ()
     answers
       (Note "l:ä.md" "b \"c\"") (NoteView {id: "l:ä.md", text: "b \"c\""})
+    answers (Steps "t1") [Said "t1"]
     answers Retry ()
     answers (Keep Png 0xs00ff) "00ff"
     answers Challenge "c"
@@ -924,6 +951,24 @@ suswa.web.given.groupParts steps =
       _                 -> acc
   (done, open) = List.foldLeft step ([], []) steps
   if List.isEmpty open then done else done :+ open
+
+{{
+What was sent to a tool, to be read: the text itself if there is only one, such
+as the source of a program, and otherwise a line for each argument.
+}}
+suswa.web.given.inputText : Text -> Text
+suswa.web.given.inputText input =
+  use Json Text
+  use Text ++
+  value = cases
+    Text t -> t
+    j      -> Json.toText j
+  match tryFromText input with
+    Right (Object [(_, Text t)]) -> t
+    Right (Object fields) ->
+      Text.join
+        "\n" (List.map (cases (name, j) -> name ++ ": " ++ value j) fields)
+    _ -> input
 
 {{
 Give each picture its name: the names are in the order of the pictures. Returns
@@ -1164,6 +1209,42 @@ test> suswa.web.given.tests.unplaced =
         ["a", "b"] [[given.Step.Said "x", Pictured ""], [given.Step.Said "y"]])
       (["b"], [[given.Step.Said "x", Pictured "a"], [given.Step.Said "y"]])
 
+test> suswa.web.given.tests.work = 
+  test.verify do
+    use List ++ :+
+    use given work
+    use test ensureEqual
+    steps = Given.steps given.tests.shown
+    before = [Thought "hm", Remark "Looking"]
+    after = [Did "zoom" "ä" (Some (true, "no")), Work.Seen "x.png"]
+    ensureEqual (work "hm\n\nso" steps) (before ++ after :+ Thought "so")
+    ensureEqual (work "" steps) (before ++ after)
+    ensureEqual (work "hm" []) [Thought "hm"]
+    ensureEqual
+      (work
+        ""
+        [ Called "a" "{}"
+        , Called "b" "{\"x\":1,\"y\":\"z\"}"
+        , Returned false "1"
+        ])
+      [Did "a" "" (Some (false, "1")), Did "b" "x: 1\ny: z" None]
+    ensureEqual (inputText "[1]") "[1]"
+
+{{
+What a call of a tool is called on the page.
+}}
+suswa.web.given.toolLabel : Text -> Text
+suswa.web.given.toolLabel = cases
+  "run"          -> "Ran a program"
+  "zoom"         -> "Looked into the memory"
+  "note"         -> "Kept a note"
+  "search"       -> "Searched the notes"
+  "read"         -> "Read a note"
+  "web_search"   -> "Searched the web"
+  "web_read"     -> "Read a web page"
+  "browser_read" -> "Read a page in the browser"
+  other          -> other
+
 {{
 Without the whitespace at the end.
 }}
@@ -1266,6 +1347,95 @@ suswa.web.given.view images turn =
               div [class "part pics"] do foreach picture names
 
 {{
+What the model did in a turn, in order, from the steps of its kept prompt and
+all of its reasoning. That of the last call isn't in the prompt, and while the
+model writes, neither is that of the current one: what the steps don't have
+comes at the end.
+}}
+suswa.web.given.work : Text -> [given.Step] -> [Work]
+suswa.web.given.work reasoning steps =
+  use List +: :+
+  answered : (Boolean, Text) -> [Work] -> [Work]
+  answered r = cases
+    Did tool input None +: rest -> Did tool input (Some r) +: rest
+    w +: rest                   -> w +: answered r rest
+    []                          -> []
+  step acc s =
+    (left, done) = acc
+    match s with
+      Reasoned t ->
+        r = trim t
+        if r === "" then acc
+        else
+          more =
+            if startsWith r left then trimStart (Text.drop (Text.size r) left)
+            else left
+          (more, done :+ Thought r)
+      given.Step.Said t ->
+        if trim t === "" then acc else (left, done :+ Remark (trim t))
+      Called tool input -> (left, done :+ Did tool (inputText input) None)
+      Returned failed t -> (left, answered (failed, t) done)
+      Pictured name -> (left, done :+ Work.Seen name)
+      Other _ -> acc
+  (left, done) = List.foldLeft step (trim reasoning, []) steps
+  if left === "" then done else done :+ Thought left
+
+{{
+What the model did before its answer: its reasoning, and each tool call, which
+opens to what was sent and what came back. All as plain text, but the notes
+that a result names are links.
+}}
+suswa.web.given.workView :
+  Text
+  -> [Text]
+  -> Boolean
+  -> [Work]
+  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.given.workView images vaults live work =
+  do
+    use Render text
+    use Text ++
+    use el div span
+    quiet : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    quiet t = span [class "quiet"] do text t
+    one : Work ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    one = cases
+      Thought t -> div [class "thought"] do text t
+      Remark t -> div [class "remark"] do text t
+      Work.Seen name ->
+        img
+          [ attribute "src" (images ++ name)
+          , attribute "alt" "Picture the model was given"
+          ]
+      Did tool input result ->
+        first =
+          Optional.getOrElse
+            "" (List.find (l -> trim l !== "") (Text.lines input))
+        details [class "call"] do
+          el.summary [] do
+            span [class "tool"] do text (toolLabel tool)
+            match result with
+              Some (true, _) -> span [class "failed"] do text "failed"
+              None           | live -> quiet "running"
+              _              -> ()
+            span [class "hint"] do text (trim first)
+          when (input !== "") do pre [class "code"] do text input
+          match result with
+            None ->
+              quiet
+                (if live then "No result yet." else "The result wasn't kept.")
+            Some (failed, t) ->
+              pre [class (if failed then "result bad" else "result")] do
+                shown = useMemo do note.ids vaults t
+                html.view (_ to words -> placeView to words ()) shown ()
+    match work with
+      [] ->
+        quiet
+          (if live then "Nothing yet."
+          else "Nothing was recorded before this answer.")
+      _ -> List.foreach one work
+
+{{
 Whether an attribute of an element is copied: only these, only on these
 elements, and only if they say something of this form.
 }}
@@ -1291,6 +1461,7 @@ suswa.web.html.allows element name value =
     "align" -> on ["td", "th"] && contains value ["left", "right", "center"]
     "start" -> on ["ol"] && number
     "value" -> on ["li"] && number
+    "data-task" -> on ["li"] && contains value ["open", "done"]
     "open" -> on ["details"]
     "title" -> on ["abbr", "dfn"]
     "datetime" -> on ["time"]
@@ -1864,7 +2035,7 @@ suswa.web.markdown.blocks depth lines =
   use Nat * + < > min toText
   use Optional fold getOrElse
   use Text isEmpty
-  use block start starts
+  use block starts
   use markdown escape isBlank joined
   use suswa.web.markdown blocks
   tagged tag body =
@@ -1926,9 +2097,9 @@ suswa.web.markdown.blocks depth lines =
       match body with
         first +: rest ->
           match Text.take 4 first with
-            "[ ] " -> ("☐ ", trimStart (Text.drop 4 first) +: rest)
-            "[x] " -> ("☑ ", trimStart (Text.drop 4 first) +: rest)
-            "[X] " -> ("☑ ", trimStart (Text.drop 4 first) +: rest)
+            "[ ] " -> ("open", trimStart (Text.drop 4 first) +: rest)
+            "[x] " -> ("done", trimStart (Text.drop 4 first) +: rest)
+            "[X] " -> ("done", trimStart (Text.drop 4 first) +: rest)
             _      -> ("", body)
         _             -> ("", body)
     use Text ++
@@ -1939,7 +2110,8 @@ suswa.web.markdown.blocks depth lines =
           Some (first, more) -> first ++ more
           None               -> html
       else html
-    tagged "li" (mark ++ tight)
+    start = if mark === "" then "<li>" else "<li data-task=\"" ++ mark ++ "\">"
+    start ++ tight ++ "</li>"
   excerpt left seen rest =
     use List ++ size
     use Nat -
@@ -1990,7 +2162,7 @@ suswa.web.markdown.blocks depth lines =
     None            ->
       if isRule line then go left (out Text.++ "<hr>") rest
       else
-        match start line with
+        match block.start line with
           Some t | startsWith ">" t -> quote left out (line +: rest)
           _      -> notQuote left out line rest
   notHtml left out line rest =
@@ -2058,7 +2230,7 @@ suswa.web.markdown.blocks depth lines =
             None -> notHtml left out line rest
   quote left out ls =
     use Text ++ drop
-    quoted l = fold (do false) (startsWith ">") (start l)
+    quoted l = fold (do false) (startsWith ">") (block.start l)
     (body, after) =
       span (l -> quoted l || not (isBlank l) && not (starts l)) ls
     bare l =
@@ -2718,7 +2890,9 @@ test> suswa.web.markdown.toHtml.tests.examples =
     is
       "Steps:\n1. a\n\n   ```\n   x\n   ```\n2. b"
       "<p>Steps:</p><ol><li>a<pre><code>x\n</code></pre></li><li>b</li></ol>"
-    is "- [ ] a\n- [x] b\n\nend" "<ul><li>☐ a</li><li>☑ b</li></ul><p>end</p>"
+    is
+      "- [ ] a\n- [x] b\n\nend"
+      "<ul><li data-task=\"open\">a</li><li data-task=\"done\">b</li></ul><p>end</p>"
     is "It was in\n1999. A good year" "<p>It was in<br>1999. A good year</p>"
     is
       "> a\n> - b\n\nc"
@@ -4317,7 +4491,7 @@ suswa.web.page.chatView images page =
     turns before = cases
       []        -> before
       t +: rest ->
-        turn before false t
+        turn before None t
         (ClosedTurn c) = t
         turns (Some c@closedAt) rest
     isEmpty =
@@ -4340,7 +4514,7 @@ suswa.web.page.chatView images page =
         Some (OpenView o) ->
           turn
             last
-            true
+            (Some (o@attempts, o@stage))
             (ClosedTurn
               { closedAt: p@since,
                 head: "",
@@ -4352,7 +4526,7 @@ suswa.web.page.chatView images page =
       div [id "state", attribute "role" "status"] do
         match (p@open, p@problem) with
           (Some open, _) ->
-            when (p@connection === Online) do workView p@since open ()
+            when (p@connection === Online) do page.workView p@since open ()
           (None, Some why)| Boolean.not (List.isEmpty unanswered)  ->
             problemView why ()
           _ -> ()
@@ -4765,15 +4939,23 @@ suswa.web.page.noteView part place =
     again : '{Update, Held, Host, Parser} ()
     again = do setTries (n -> n + 1)
     quiet : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
-    quiet t = p [class "quiet"] do text t
+    quiet t = el.p [class "quiet"] do text t
     region tries do
       (Place.Place at) = place
       (answer, update) = useState do None
       load : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
-      load = do
-        got = Suspend.await (Host.ask (Note at@from at@note))
-        update (_ -> Some got)
-        if part then () else Host.act ShowHeading
+      load =
+        do
+          got = Suspend.await (Host.ask (Note at@from at@note))
+          update (_ -> Some got)
+          if part then ()
+          else
+            match got with
+              Right (NoteView n) ->
+                page.change cases
+                  PageState p -> PageState p@{found: Some (place, n@id)}
+              Left _ -> ()
+            Host.act ShowHeading
       useEffect load
       match answer with
         None -> quiet "Loading the note"
@@ -4782,7 +4964,7 @@ suswa.web.page.noteView part place =
           quiet
             "The service has a newer version than this page. Reload the page."
         Some (Left _) ->
-          p [class "quiet"] do
+          el.p [class "quiet"] do
             text
               "The note can't be read. Obsidian may still be opening the vault. "
             button [class "text", type' "button", onClick again] do
@@ -4857,6 +5039,7 @@ suswa.web.page.PageState.fail trouble = cases
       PageState
         p@{ connection: connection,
           account: None,
+          found: None,
           loaded: false,
           open: None,
           problem: None,
@@ -5017,6 +5200,7 @@ suswa.web.page.PageState.new outbox shots =
       dragging: false,
       errand: None,
       following: true,
+      found: None,
       invite: None,
       loaded: false,
       note: "",
@@ -5258,18 +5442,20 @@ suswa.web.page.read place =
   Host.act FocusNote
 
 {{
-The notes that are open, beside the chat. The one opened last is shown.
+The notes that are open, beside the chat. The one opened last is shown, with
+the way to it in Obsidian once it is known which one it is.
 }}
 suswa.web.page.readerView :
-  [Place] -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
-suswa.web.page.readerView reading =
+  PageState -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.readerView page =
   do
-    match reading with
+    use attr id
+    use el div
+    (PageState p) = page
+    match p@reading with
       [] -> ()
       place +: before ->
         (Place.Place at) = place
-        use attr id
-        use el div
         back : '{Update, Held, Host, Parser} ()
         back =
           do
@@ -5294,6 +5480,20 @@ suswa.web.page.readerView reading =
             when (Boolean.not (List.isEmpty before)) do
               control "Back to the note before" "M10 3L5 8l5 5" back
             h2 [id "reader-title"] do Render.text (note.name at@note)
+            match p@found with
+              Some (asked, found)| asked === place  ->
+                a
+                  [ attribute "href" (note.address found)
+                , attribute "title" "Open in Obsidian"
+                , attribute "aria-label" "Open in Obsidian"
+                ]
+                  do
+                  icon
+                    16
+                    "M9.3 1.5L4.6 5.4 5 9 2.6 12 6.6 14.5 11 14.3 13.4 10.2 12 5zM9.3 1.5L8.6 7.2 5 9M8.6 7.2L11 14.3M8.6 7.2L13.4 10.2"
+                    [("stroke-width", "1.1")]
+                    ()
+              _ -> ()
             control "Close the note" "M4 4l8 8M12 4l-8 8" stopReading
           div [id "reader-body"] do
             region (List.size before, place) (noteView false place)
@@ -5312,45 +5512,6 @@ suswa.web.page.readMessage text =
       else (Text.join "\n" (lines :+ line), names)
     _ -> ("", names)
   go [] (Text.split ?\n text)
-
-{{
-The model's reasoning, closed until asked for. It is shown as plain text: it is
-notes, not an answer. `live` is for the turn that is being worked on, whose
-reasoning is read at its end. Whoever opens it wants to read it, so the page
-stays there.
-}}
-suswa.web.page.reasoningView :
-  Text
-  -> Boolean
-  -> Text
-  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
-suswa.web.page.reasoningView turn live text =
-  do
-    use Text ++
-    use el div
-    name = "reasoning-" ++ turn
-    opened : Boolean ->{Update, Held, Host, Parser} ()
-    opened on =
-      if on then
-        page.change cases PageState p -> PageState p@{following: false}
-        Host.act (Reveal name)
-      else ()
-    details
-      [ class "reasoning"
-    , attr.id name
-    , Render.on "toggle" (boolean.atPath ["target", "open"]) opened
-    ]
-      do
-      el.summary
-        [attribute "title" "Reasoning", attribute "aria-label" "Reasoning"]
-        do
-        icon
-          16
-          "M6 11.5c0-1.4-2-2.3-2-4.8a4 4 0 0 1 8 0c0 2.5-2 3.4-2 4.8zM6.5 14h3"
-          [("stroke-width", "1.3")]
-          ()
-      div [class (if live then "thoughts live" else "thoughts")] do
-        div [] do Render.text text
 
 {{
 The reply of `turn` ({html.clean}), with links to the notes in `vaults` that it
@@ -5531,6 +5692,7 @@ suswa.web.page.tests.answer stand call =
     Read None -> ("read", s@chat)
     Read (Some t) -> ("read " ++ t, s@chat)
     Prompt t -> ("prompt " ++ t, s@given)
+    Steps t -> ("steps " ++ t, Either.mapRight Given.steps s@given)
     Note from name -> ("note " ++ from ++ " " ++ name, s@note)
     Send (Outgoing m) -> ("send " ++ m@key ++ " " ++ m@text, s@sent)
     Retry -> ("retry", Right())
@@ -5577,6 +5739,28 @@ suswa.web.page.tests.closed n text reply =
       name: "t" ++ Nat.toText n,
       reasoning: Some "thinking",
       reply: Some reply}
+
+test> suswa.web.page.tests.followsWork =
+  use Json object
+  use test ensureEqual
+  use tests ring
+  view n =
+    (OpenView o) = tests.open "hm" ""
+    page.tests.chat [] [tests.message 90 "go"] (Some (OpenView o@{stage: n}))
+  play [] (stand (view 1)) do
+    asked _ =
+      (Stand s) = tests.seen()
+      List.filter (startsWith "steps") s@asked
+    triggerEvent
+      (dom.find (hasClass "reasoning"))
+      "toggle"
+      (object [("target", object [("open", Json.boolean true)])])
+    ensureEqual asked() ["steps t90"]
+    ring()
+    ensureEqual asked() ["steps t90"]
+    tests.set cases Stand s -> Stand s@{chat: Right (view 2)}
+    ring()
+    ensureEqual asked() ["steps t90", "steps t90"]
 
 test> suswa.web.page.tests.joins =
   use test ensureEqual
@@ -5661,6 +5845,7 @@ suswa.web.page.tests.open reasoning text =
       elapsed: 61000,
       reasoning: reasoning,
       size: 1,
+      stage: 1,
       text: text,
       turn: "t90"}
 
@@ -5690,13 +5875,17 @@ test> suswa.web.page.tests.opensNotes =
     press "life:travel/Kenya.md"
     List.foreach
       (shows true)
-      [ "life:travel/Kenya.md Open in Obsidian"
-      , "Propertiestag: x"
+      [ "life:travel/Kenya.mdPropertiestag: x"
       , "<h1>Flight</h1><p>soon</p><h1>Visa</h1>"
       ]
     (Stand s) = seen()
     ensureEqual (takeEnd 1 s@asked) ["note  life:travel/Kenya.md"]
     ensureEqual (takeEnd 2 s@acts) [FocusNote, ShowHeading]
+    leads _ =
+      List.flatMap
+        (valuesForAttribute (Unqualified "href"))
+        (Stream.toList (findAll (hasTagName "a")))
+    ensureEqual leads() ["obsidian://open?vault=life&file=travel%2fKenya.md"]
     press "the cheese"
     (Stand s) = seen()
     ensureEqual (takeEnd 1 s@asked) ["note life:travel/Kenya.md Cheese"]
@@ -5762,7 +5951,7 @@ suswa.web.page.tests.playFrom :
   -> [Result]
 suswa.web.page.tests.playFrom first stand body =
   provider : Provider (Scope s) {Held, Stage, Host, Parser}
-  provider = holding first <&> stage stand
+  provider = holding first <&> tests.stage stand
   app.verify provider do
     ui : '{Held, Stage, Host, Parser, Render {Held, Stage, Host, Parser}} ()
     ui = coerceAbilities (page.view "/v/x/")
@@ -5973,6 +6162,46 @@ test> suswa.web.page.tests.showsPrompt =
     tests.set cases Stand s -> Stand s@{given: Left Trouble.Missing}
     press "What the model was given"
     shows true "This wasn't recorded for this answer."
+
+test> suswa.web.page.tests.showsWork =
+  use Json boolean object
+  use dom find
+  use test ensureEqual
+  use tests seen
+  (ChatView c) = page.tests.chat [tests.closed 1 "hi" "Hello"] [] None
+  withVault = ChatView c@{vaults: ["life"]}
+  play [] (stand withVault) do
+    asked _ =
+      (Stand s) = seen()
+      List.filter (startsWith "steps") s@asked
+    shows true "thinking"
+    shows false "Looking"
+    ensureEqual asked() []
+    triggerEvent
+      (find (hasClass "reasoning"))
+      "toggle"
+      (object [("target", object [("open", boolean true)])])
+    ensureEqual asked() ["steps t1"]
+    shows true "hmLookingLooked into the memoryfailedääno"
+    shows true "thinking"
+    work =
+      [ Called "run" "{\"source\":\"find\"}"
+      , Returned false "life:a.md (page 1)"
+      ]
+    answer = Given 5 "m" "" [] [] [] [] work []
+    tests.set cases Stand s -> Stand s@{given: Right answer}
+    triggerEvent
+      (find (hasClass "reasoning"))
+      "toggle"
+      (object [("target", object [("open", boolean false)])])
+    triggerEvent
+      (find (hasClass "reasoning"))
+      "toggle"
+      (object [("target", object [("open", boolean true)])])
+    shows true "Ran a programfindfindlife:a.md (page 1)"
+    press "life:a.md"
+    (Stand s) = seen()
+    ensureEqual (List.last s@asked) (Some "note  life:a.md")
 
 test> suswa.web.page.tests.signsIn =
   use Trouble SignedOut
@@ -6199,19 +6428,20 @@ suswa.web.page.tests.written format n =
     TimeOfDay      -> toText n
 
 {{
-A turn: the messages, the model's reasoning, and its reply. An open turn
-becomes a closed one in place, so what the reader opened in it stays open.
+A turn: the messages, what the model did ({workingsView}), and its reply.
+`live` is for the open turn: the attempt, and the `stage` of its
+{type OpenView}. An open turn becomes a closed one in place, so what the reader
+opened in it stays open.
 }}
 suswa.web.page.turnView :
   Text
   -> [Text]
   -> Optional Nat
-  -> Boolean
+  -> Optional (Nat, Nat)
   -> ClosedTurn
   -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.turnView images vaults before live turn =
   do
-    use Boolean not
     use InMessage date
     use Nat *
     (ClosedTurn t) = turn
@@ -6227,7 +6457,7 @@ suswa.web.page.turnView images vaults before live turn =
       List.foreach
         (m -> messageView images (Some (date m)) (InMessage.text m) ())
         t@messages
-      when (not live) do
+      when (isNone live) do
         button
           [ class "given"
         , type' "button"
@@ -6241,13 +6471,12 @@ suswa.web.page.turnView images vaults before live turn =
             "M8 2.5l5.5 3L8 8.5l-5.5-3zM2.5 8.5l5.5 3 5.5-3M2.5 11.2l5.5 3 5.5-3"
             [("stroke-width", "1.3")]
             ()
-      match t@reasoning with
-        Some r | r !== "" -> reasoningView t@name live r ()
-        _      -> ()
+      thoughts = Optional.getOrElse "" t@reasoning
+      workingsView images vaults t@name live thoughts ()
       match t@reply with
         Some r| r !== ""  -> replyView vaults t@name r ()
         _ ->
-          when (not live) do
+          when (isNone live) do
             el.p [class "none"] do
               Render.text "This turn ended without a reply."
 
@@ -6307,28 +6536,79 @@ suswa.web.page.view base =
     when (isLocked page) do doorView page ()
     chatView images page ()
     composeView images page ()
-    readerView p@reading ()
+    readerView page ()
     promptView images p@prompt ()
 
 {{
-All of a note, with the way to it in Obsidian.
+All of a note.
 }}
 suswa.web.page.wholeView :
   Text -> NoteView -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.wholeView heading found =
   do
-    use Render text
+    use List ++
     (NoteView n) = found
     shown = useMemo do
-      use List ++
       (front, body) = note.parts n@text
       properties front ++ markHeading heading (note.clean n@id body)
-    p [class "quiet"] do
-      use Text ++
-      text (n@id ++ " ")
-      a [attribute "href" (note.address n@id)] do text "Open in Obsidian"
+    p [class "quiet"] do Render.text n@id
     el.div
       [class "reply"] (html.view (_ to words -> placeView to words ()) shown)
+
+{{
+All that happened before the answer ({given.workView}), closed until asked for.
+The reasoning comes with the chat, and the steps when it is opened, again
+whenever there are more of them. `live` is for the turn that is being worked
+on, which is read at its end: the attempt, and the `stage` of its
+{type OpenView}. Whoever opens it wants to read it, so the page stays there.
+}}
+suswa.web.page.workingsView :
+  Text
+  -> [Text]
+  -> Text
+  -> Optional (Nat, Nat)
+  -> Text
+  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.workingsView images vaults turn live reasoning =
+  do
+    use Text ++
+    use el div
+    name = "reasoning-" ++ turn
+    (isOpen, setOpen) = useState do false
+    (steps, setSteps) = useState do []
+    opened : Boolean ->{Update, Held, Host, Parser} ()
+    opened on =
+      setOpen (_ -> on)
+      if on then
+        page.change cases PageState p -> PageState p@{following: false}
+        Host.act (Reveal name)
+      else ()
+    load : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+    load = do match Suspend.await (Host.ask (Steps turn)) with
+      Right got -> setSteps (_ -> got)
+      Left _    -> ()
+    when isOpen do region live do useEffect load
+    details
+      [ class "reasoning"
+    , attr.id name
+    , Render.on "toggle" (boolean.atPath ["target", "open"]) opened
+    ]
+      do
+      el.summary
+        [ attribute "title" "Reasoning and tool calls"
+      , attribute "aria-label" "Reasoning and tool calls"
+      ]
+        do
+        icon
+          16
+          "M6 11.5c0-1.4-2-2.3-2-4.8a4 4 0 0 1 8 0c0 2.5-2 3.4-2 4.8zM6.5 14h3"
+          [("stroke-width", "1.3")]
+          ()
+      isLive = isSome live
+      div [class (if isLive then "thoughts live" else "thoughts")] do
+        div [] do
+          work = useMemo do given.work reasoning steps
+          given.workView images vaults isLive work ()
 
 {{
 How the page says for how long a turn has been worked on.
@@ -6397,6 +6677,7 @@ suswa.web.tests.echo =
     use Nat % + / > toText
     use Ref read write
     use Text ++
+    use given.tests shown
     turns = ref []
     open = ref None
     reads = ref 0
@@ -6434,6 +6715,7 @@ suswa.web.tests.echo =
                       elapsed: 1000,
                       reasoning: "Let me think.",
                       size: 1,
+                      stage: 1,
                       text: "You said:",
                       turn: "t" ++ toText n})
               )
@@ -6453,7 +6735,8 @@ suswa.web.tests.echo =
       Note _ name ->
         Right
           (NoteView {id: "life:" ++ note.name name ++ ".md", text: noteText})
-      Prompt _ -> Right given.tests.shown
+      Prompt _ -> Right shown
+      Steps _ -> Right (Given.steps shown)
       Retry -> Right()
       Call.Keep _ b ->
         if Bytes.size b > 100 then Right (Text.repeat 64 "a" ++ ".png")
@@ -6675,6 +6958,9 @@ suswa.web.tests.replies.known =
     )
   , ( "- a\n- b\n  - c\n  - d\n- e"
     , "<ul><li>a</li><li>b<ul><li>c</li><li>d</li></ul></li><li>e</li></ul>"
+    )
+  , ( "- [ ] a\n\n- [x] b"
+    , "<ul><li data-task=\"open\"><p>a</p></li><li data-task=\"done\"><p>b</p></li></ul>"
     )
   , ("3. a\n4. b", "<ol start=\"3\"><li>a</li><li>b</li></ol>")
   , ( "> a\n> - b\n\nc"
@@ -6924,10 +7210,18 @@ suswa.web.tests.visit _ =
   until "the open turn" do
     size (all ".turn .reply") === 1 && size (all ".work") === 1
   click ".reasoning summary"
+  until "the tool call" do size (all ".reasoning .call") === 1
+  click ".reasoning .call summary"
+  ensure "the call isn't open" (asBoolean! (first ".call" :: "open"))
+  ensure
+    "wrong call"
+    (texts ".call .code" === ["ä"]
+      && texts ".call .result" === ["no"])
   until "the answer" do not (isEmpty (all ".given"))
   ensure
     "the reasoning closed with the turn"
-    (asBoolean! (first ".reasoning" :: "open"))
+    (asBoolean! (first ".reasoning" :: "open")
+      && asBoolean! (first ".call" :: "open"))
   ensure
     "wrong answer"
     (texts ".turn .reply" === ["You said:Hello there 😀 "]

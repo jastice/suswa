@@ -1,0 +1,1488 @@
+unique[suswa.files.File] type suswa.files.File
+  = { path : Text, changed : Text, size : Nat, excerpt : Text }
+
+unique[suswa.files.Files] ability suswa.files.Files where
+  read : Text ->{Files} Either Text Text
+  search : Optional Text -> Text -> Nat ->{Files} Either Text [File]
+
+unique[suswa.files.Seen] type suswa.files.Seen
+  = { path : Text,
+      kind : Text,
+      size : Nat,
+      time : Nat,
+      day : Text,
+      problem : Nat }
+
+suswa.files.File.doc = {{
+A file that a search found: its whole path, the day it was changed, such as
+`2026-10-30`, its size in bytes, and what its text says around the words. The
+excerpt is empty for a folder and for a file without text.
+}}
+
+suswa.files.Files.doc = {{
+Read-only access to the files on this Mac.
+
+* `search folder words limit` finds files that have all of the words in their
+  name or their text, the best first. Without a folder it searches the person's
+  home folder.
+* `read path` gives a file as text, also a PDF or an Office document, and of a
+  folder what is in it.
+
+`Left` says for the model what went wrong, as in {type Knowledge}.
+}}
+
+suswa.files.Seen.doc = {{
+What the system says about a path.
+
+* `path`: where it really is, with symbolic links followed.
+* `kind`: `f` for a file, `d` for a folder, `o` for anything else.
+* `time` and `day`: when it was changed, in seconds since 1970 and as a day
+  here.
+* `problem`: the number of the system's error if it can't be opened, 0 if it
+  can.
+}}
+
+{{
+A file as text: path, day, size and excerpt.
+}}
+suswa.files.File.toText : File -> Text
+suswa.files.File.toText f =
+  use Text ++
+  said = File.excerpt f
+  File.path f
+    ++ " ("
+    ++ changed f
+    ++ ", "
+    ++ sizeText (File.size f)
+    ++ ")"
+    ++ (if Text.isEmpty said then "" else "\n" ++ said)
+
+{{
+The best files for some words, from the person's home folder. Raises if it
+can't be searched.
+}}
+suswa.files.Files.find : Text ->{Files, Exception} [File]
+suswa.files.Files.find words = match Files.search None words 8 with
+  Right files -> files
+  Left why    -> pack.internal.fail why
+
+{{
+A file as text. Raises if it can't be read.
+}}
+suswa.files.Files.text : Text ->{Files, Exception} Text
+suswa.files.Files.text path = match Files.read path with
+  Right text -> text
+  Left why   -> pack.internal.fail why
+
+{{
+The text of a file that can be read, at the place where it really is.
+}}
+suswa.files.internal.body : Text ->{IO, Exception} Either Text Text
+suswa.files.internal.body path =
+  use Nat >
+  use Text ++ isEmpty toLowercase
+  use internal utf8
+  cut t =
+    if Text.size t > 400000 then
+      Text.take 400000 t ++ "\n[the rest of the file is left out]"
+    else t
+  orNone why t = if isEmpty (trim t) then Left why else Right (cut t)
+  most = 1700000
+  decoded b = Optional.getOrElse "" (utf8 most b)
+  if endsWith ".pdf" (toLowercase path) then
+    orNone
+      "this PDF has no text. It may be scanned pages, or locked"
+      (decoded
+        (printed
+          60
+          most
+          ["/usr/bin/osascript", "-l", "JavaScript", "-e", pdfScript, path]))
+  else
+    if isDocument path then
+      low = toLowercase path
+      isSheet =
+        List.any (e -> endsWith e low) [".xlsx", ".xls", ".numbers", ".ods"]
+      imports _ =
+        text = imported path
+        if isSheet && Boolean.not (isEmpty (trim text)) then
+          "[the numbers in this spreadsheet can't be read, only its text]\n"
+            ++ text
+        else text
+      read = if endsWith ".xlsx" low then xlsx path else None
+      orNone
+        "there is no text in this document"
+        (Optional.fold imports (x -> x) read)
+    else
+      raw = printed 60 most ["/usr/bin/head", "-c", Nat.toText most, path]
+      from encoding =
+        decoded
+          (printed
+            60
+            most
+            ["/usr/bin/iconv", "-c", "-f", encoding, "-t", "UTF-8", path])
+      start = Bytes.toList (Bytes.take 8000 raw)
+      match start with
+        254 +: (255 +: _) -> Right (cut (from "UTF-16"))
+        255 +: (254 +: _) -> Right (cut (from "UTF-16"))
+        _                 
+          | List.contains 0 start -> Left "this file isn't text"
+          | otherwise             ->
+            match utf8 most raw with
+              Some t -> Right (cut t)
+              None   -> Right (cut (from "CP1252"))
+
+{{
+Why macOS doesn't let a folder or file be read, for the model. `None` for other
+problems.
+}}
+suswa.files.internal.closed : Text -> Nat -> Optional Text
+suswa.files.internal.closed path problem =
+  use Text ++
+  settings = "System Settings, Privacy & Security, Files & Folders"
+  match problem with
+    1 ->
+      Some
+        ("macOS doesn't let this service read "
+          ++ path
+          ++ ". The person can allow it for unison on the Mac: "
+          ++ settings)
+    60 ->
+      Some
+        ("macOS hasn't let this service read "
+          ++ path
+          ++ " yet. It may be asking on the Mac's screen whether unison may: the person has to allow it there, or in "
+          ++ settings)
+    _ -> None
+
+{{
+Spotlight's condition for a word: in the name, and with `contents` also at the
+start of a word of the text. The words are letters and digits only
+({text.terms}).
+}}
+suswa.files.internal.condition : Boolean -> Text -> Text
+suswa.files.internal.condition contents word =
+  use Text ++
+  name = "kMDItemFSName == \"*" ++ word ++ "*\"cd"
+  if contents then
+    "(" ++ name ++ " || kMDItemTextContent == \"" ++ word ++ "*\"cdw)"
+  else name
+
+{{
+Spotlight's condition for documents, as opposed to source code, pictures and
+what programs keep.
+}}
+suswa.files.internal.documents : Text
+suswa.files.internal.documents =
+  use List map
+  kinds =
+    map
+      (k -> "kMDItemContentTypeTree == \"public." Text.++ k Text.++ "\"")
+      ["composite-content", "email-message"]
+  names =
+    map
+      (e -> "kMDItemFSName == \"*." Text.++ e Text.++ "\"c")
+      ["md", "txt", "csv", "tsv", "rtf"]
+  "(" Text.++ Text.join " || " (kinds List.++ names) Text.++ ")"
+
+{{
+What is in a folder, without what is hidden.
+}}
+suswa.files.internal.entries : Text ->{IO, Exception} [Seen]
+suswa.files.internal.entries folder = internal.seen "in" [folder]
+
+{{
+What a file says around the words, on one line. Empty if it has no text.
+}}
+suswa.files.internal.excerpt : [Text] -> Text ->{IO, Exception} Text
+suswa.files.internal.excerpt words path =
+  match IO.catchAll do internal.body path with
+    Right (Right t) ->
+      text.excerpt
+        300 words (Text.take 200000 (Text.filter (ch -> ch !== ?\r) t))
+    _ -> ""
+
+{{
+Runs a program for at most `seconds`: whether it did its work, and at most
+`most` bytes of what it printed, also if it was stopped.
+}}
+suswa.files.internal.finished :
+  Nat -> Nat -> [Text] ->{IO, Exception} (Boolean, Bytes)
+suswa.files.internal.finished seconds most command =
+  use Handle close
+  use List ++
+  (inp, out, err, p) =
+    Process.start
+      "/usr/bin/perl"
+      ([ "-e"
+      , "alarm shift; open STDERR, '>', '/dev/null'; exec {$ARGV[0]} @ARGV; exit 127"
+      , Nat.toText seconds
+      ]
+        ++ command)
+  close inp
+  got = getBytes out most
+  full = Bytes.size got === most
+  if full then Process.kill p else ()
+  close out
+  close err
+  code = Process.wait p
+  (full || code === 0, got)
+
+{{
+What a file gets for being new: 2 for one of today, 1 after a year, and so on.
+Both times in seconds.
+}}
+suswa.files.internal.freshness : Nat -> Nat -> Float
+suswa.files.internal.freshness now changed =
+  use Float + /
+  use Nat -
+  years = Float.fromNat (now - changed) / 3.15576e7
+  2.0 / (1.0 + years)
+
+{{
+The folders for which macOS asks before a program may read them. Spotlight
+leaves out what is in them until then, without saying so.
+}}
+suswa.files.internal.guarded : Text -> [Text]
+suswa.files.internal.guarded home =
+  use Text ++
+  List.map
+    (p -> home ++ "/" ++ p)
+    [ "Documents"
+    , "Desktop"
+    , "Downloads"
+    , "Library/Mobile Documents/com~apple~CloudDocs"
+    ]
+
+suswa.files.internal.home : '{IO, Exception} Text
+suswa.files.internal.home = do getEnv "HOME"
+
+{{
+The text of a document as Spotlight's importer for it reads it: a trial import,
+which leaves the index as it is. Empty if there is none.
+}}
+suswa.files.internal.imported : Text ->{IO, Exception} Text
+suswa.files.internal.imported path =
+  use Text ++
+  testing.withDir
+    (dir ->
+      let
+        to = dir ++ "/attributes"
+        _ = printed 60 1000000 ["/usr/bin/mdimport", "-t", "-o", to, path]
+        match catch do
+          printed
+            30
+            1700000
+            [ "/usr/bin/plutil"
+            , "-extract"
+            , "kMDItemTextContent"
+            , "raw"
+            , "-o"
+            , "-"
+            , to
+            ] with
+          Right b -> Optional.getOrElse "" (internal.utf8 1700000 b)
+          Left _  -> "")
+
+{{
+Whether Spotlight's importers read this kind of file. Some of these are folders
+that look like a file.
+}}
+suswa.files.internal.isDocument : Text -> Boolean
+suswa.files.internal.isDocument path =
+  use Text ++
+  low = Text.toLowercase path
+  List.any
+    (e -> endsWith ("." ++ e) low)
+    [ "docx"
+    , "doc"
+    , "xlsx"
+    , "xls"
+    , "pptx"
+    , "ppt"
+    , "pages"
+    , "numbers"
+    , "key"
+    , "rtf"
+    , "rtfd"
+    , "odt"
+    , "ods"
+    , "odp"
+    , "webarchive"
+    ]
+
+{{
+A folder for the model, the newest first, at most 200 of what is in it.
+}}
+suswa.files.internal.listing : Text -> [Seen] -> Text
+suswa.files.internal.listing folder seen =
+  use List +:
+  use Nat >
+  use Text ++
+  newest = sortBy (s -> Int.negate (Nat.toInt (Seen.time s))) seen
+  name s = Optional.getOrElse "" (List.last (Text.split ?/ (Seen.path s)))
+  one s =
+    Seen.day s
+      ++ "  "
+      ++ name s
+      ++ (if Seen.kind s === "d" then "/"
+         else " (" ++ sizeText (Seen.size s) ++ ")")
+  count = List.size seen
+  head =
+    if count === 0 then folder ++ " is empty"
+    else
+      folder
+        ++ " has "
+        ++ Nat.toText count
+        ++ (if count === 1 then " entry" else " entries, the newest first")
+        ++ (if count > 200 then ", of which these are 200:" else ":")
+  Text.join "\n" (head +: List.map one (List.take 200 newest))
+
+{{
+What the system says about some paths. Where macOS asks the person whether this
+may be read, it waits for the answer for 30 seconds, and then `problem` is 60
+(timed out).
+}}
+suswa.files.internal.look : [Text] ->{IO, Exception} [Seen]
+suswa.files.internal.look paths =
+  use List ++
+  if List.isEmpty paths then []
+  else
+    known = internal.seen "each" paths
+    known ++ List.map internal.unanswered (List.drop (List.size known) paths)
+
+{{
+Reads a PDF with macOS's PDFKit, in JavaScript for Automation.
+}}
+suswa.files.internal.pdfScript : Text
+suswa.files.internal.pdfScript =
+  Text.join
+    "\n"
+    [ "ObjC.import('PDFKit');"
+    , "function run(argv) {"
+    , "  const d = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));"
+    , "  if (d.isNil()) return '';"
+    , "  const pages = []; let size = 0, words = false;"
+    , "  for (let i = 0; i < d.pageCount && size < 400001; i++) {"
+    , "    const t = ObjC.unwrap(d.pageAtIndex(i).string) || '';"
+    , "    if (t.trim()) words = true;"
+    , "    pages.push('[page ' + (i + 1) + ']\\n' + t); size += t.length;"
+    , "  }"
+    , "  return words ? pages.join('\\n\\n') : '';"
+    , "}"
+    ]
+
+{{
+The whole path for what the model wrote: a path, one from the home folder, or a
+`file:` address.
+}}
+suswa.files.internal.place : Text -> Text -> Text
+suswa.files.internal.place home given =
+  use Text ++ drop
+  t = trim given
+  low = Text.toLowercase t
+  bare = Text.takeWhile (c -> c !== ?? && c !== ?#)
+  decoded u = match catch do unquote (Text.join "%2B" (Text.split ?+ u)) with
+    Right p -> p
+    Left _  -> u
+  if startsWith "file://localhost/" low then decoded (bare (drop 16 t))
+  else
+    if startsWith "file://" low then decoded (bare (drop 7 t))
+    else
+      if startsWith "file:" low then decoded (bare (drop 5 t))
+      else
+        if startsWith "/" t then t
+        else
+          if t === "~" || t === "" then home
+          else if startsWith "~/" t then home ++ drop 1 t else home ++ "/" ++ t
+
+{{
+Runs a program for at most `seconds` and returns at most `most` bytes of what
+it prints. Raises if it fails.
+}}
+suswa.files.internal.printed : Nat -> Nat -> [Text] ->{IO, Exception} Bytes
+suswa.files.internal.printed seconds most command =
+  match internal.finished seconds most command with
+    (true, got) -> got
+    _ ->
+      raiseGeneric
+        (Optional.getOrElse "" (List.head command)
+          Text.++ " failed or took too long")
+        ()
+
+{{
+How well a path fits the words: 3 for each in the name and 1 for each in a
+folder's name, 2 more for a document, and 6 less for what is only there for a
+program, such as `node_modules`.
+}}
+suswa.files.internal.score : Text -> [Text] -> Text -> Float
+suswa.files.internal.score home words path =
+  use Float + -
+  use List any
+  use Text ++ toLowercase
+  low = toLowercase path
+  under = toLowercase home ++ "/"
+  parts =
+    Text.split
+      ?/
+      (if startsWith under low then Text.drop (Text.size under) low else low)
+  name = Optional.getOrElse "" (List.last parts)
+  folders = List.dropEnd 1 parts
+  one w =
+    if Text.contains w name then 3.0
+    else if any (Text.contains w) folders then 1.0 else 0.0
+  document =
+    any
+      (e -> endsWith ("." ++ e) name)
+      ["pdf", "md", "txt", "csv", "tsv", "eml", "epub"]
+      || isDocument name
+  tools =
+    [ "node_modules"
+    , "vendor"
+    , "site-packages"
+    , "build"
+    , "dist"
+    , "target"
+    , "out"
+    , "venv"
+    , "caches"
+    , "pkg"
+    , "library"
+    ]
+  machinery =
+    any
+      (p -> List.contains p tools || endsWith ".app" p || startsWith "." p)
+      folders
+  Float.sum (List.map one words) + (if document then 2.0 else 0.0)
+    - (if machinery then 6.0 else 0.0)
+
+{{
+The Perl script that asks the system about paths (`each`), or about what is in
+a folder (`in`), and prints the fields of {type Seen} with a NUL after each. A
+path is also opened, because only that shows whether macOS allows it.
+}}
+suswa.files.internal.script : Text
+suswa.files.internal.script =
+  Text.join
+    "\n"
+    [ "use Cwd 'realpath'; use POSIX 'strftime';"
+    , "$| = 1; my $how = shift; my @paths = @ARGV;"
+    , "if ($how eq 'in') { my $d = $ARGV[0]; opendir(my $h, $d) or exit 1; @paths = map { \"$d/$_\" } grep { !/^\\./ } readdir $h }"
+    , "for my $p (@paths) {"
+    , "  my @s = stat $p; my $e = @s ? 0 : $!+0;"
+    , "  my $k = !@s ? 'o' : -f _ ? 'f' : -d _ ? 'd' : 'o';"
+    , "  my $r = $p;"
+    , "  if ($how eq 'each') {"
+    , "    my $q = realpath($p); $r = $q if defined $q;"
+    , "    if ($k eq 'f') { open(my $h, '<', $p) or $e = $!+0 }"
+    , "    if ($k eq 'd') { opendir(my $h, $p) or $e = $!+0 }"
+    , "  }"
+    , "  print join(\"\\0\", $r, $k, $s[7] || 0, $s[9] || 0, strftime('%Y-%m-%d', localtime($s[9] || 0)), $e), \"\\0\";"
+    , "}"
+    ]
+
+suswa.files.internal.secretText : Text
+suswa.files.internal.secretText =
+  "this is left out, because keys or passwords are kept there"
+
+suswa.files.internal.seen : Text -> [Text] ->{IO, Exception} [Seen]
+suswa.files.internal.seen how paths =
+  use List ++ :+
+  use Optional getOrElse
+  (_, out) =
+    internal.finished
+      30
+      20000000
+      (["/usr/bin/perl", "-e", files.internal.script, how] ++ paths)
+  nat t = getOrElse 0 (Nat.fromText t)
+  go : [Text] -> [Seen] -> [Seen]
+  go fields acc =
+    match fields with
+      path +: (kind +: (size +: (time +: (day +: (problem +: rest))))) ->
+        go
+          rest
+          (acc :+ Seen.Seen path kind (nat size) (nat time) day (nat problem))
+      _ -> acc
+  go (Text.split ?\0 (getOrElse "" (internal.utf8 20000000 out))) []
+
+suswa.files.internal.sizeText : Nat -> Text
+suswa.files.internal.sizeText n =
+  use Nat / < toText
+  use Text ++
+  if n < 1000 then toText n ++ " bytes"
+  else
+    if n < 1000000 then toText (n / 1000) ++ " KB"
+    else toText (n / 1000000) ++ " MB"
+
+{{
+Paths in a folder that Spotlight has for a query, in no order, at most about
+10,000.
+}}
+suswa.files.internal.spotlight : Text -> Text ->{IO, Exception} [Text]
+suswa.files.internal.spotlight folder query =
+  most = 1000000
+  out = printed 30 most ["/usr/bin/mdfind", "-0", "-onlyin", folder, query]
+  paths = Text.split ?\0 (Optional.getOrElse "" (internal.utf8 most out))
+  List.dropEnd 1 paths
+
+suswa.files.internal.unanswered : Text -> Seen
+suswa.files.internal.unanswered path = Seen.Seen path "o" 0 0 "" 60
+
+{{
+Text from the output of a program that was taken up to `most` bytes, so its
+last character may be cut off. `None` if it isn't UTF-8.
+}}
+suswa.files.internal.utf8 : Nat -> Bytes -> Optional Text
+suswa.files.internal.utf8 most b =
+  use Bytes size
+  use Nat + - >=
+  odd = if size b >= most then 3 else 0
+  go n = match fromUtf8.impl (Bytes.take (size b - n) b) with
+    Right t -> Some t
+    Left _  -> if n >= odd then None else go (n + 1)
+  go 0
+
+{{
+Whether a file belongs in the results of a search in `root`.
+}}
+suswa.files.internal.wanted : Text -> Text -> Text -> Boolean
+suswa.files.internal.wanted home root path =
+  use Text ++
+  library = home ++ "/Library/"
+  theirs =
+    List.any
+      (p -> startsWith (library ++ p ++ "/") path)
+      ["CloudStorage", "Mobile Documents"]
+  inLibrary = startsWith library (root ++ "/")
+  theirs || inLibrary
+    || Boolean.not (startsWith library path)
+
+{{
+Without files: every request gets an error.
+}}
+suswa.files.none : '{g, Files} a ->{g} a
+suswa.files.none thunk =
+  files.runWith
+    (_ _ _ -> Left "there is no access to files")
+    (_ -> Left "there is no access to files")
+    thunk
+
+{{
+A file as text, or what is in a folder. `Left` says why not. At most 400,000
+characters.
+
+Text is read as it is, HTML and source code too. A PDF is read by macOS's
+PDFKit, with a line `[page 2]` before each page, Excel workbooks by
+{{ docLink (docEmbedTermLink do xlsx) }}, and other Office, iWork and RTF
+documents by Spotlight's importers.
+
+`ask` is {{ docLink (docEmbedTermLink do look) }}, or a stand-in for it.
+}}
+suswa.files.open :
+  Text
+  -> ([Text] ->{IO, Exception} [Seen])
+  -> Text
+  ->{IO, Exception} Either Text Text
+suswa.files.open home ask given =
+  use Seen kind
+  use Text ++
+  path = internal.place home given
+  match ask [path] with
+    [s] ->
+      if secret path
+        || secret (Seen.path s) then Left secretText
+      else
+        match Seen.problem s with
+          0 ->
+            if kind s === "d" && Boolean.not (isDocument (Seen.path s)) then
+              Right (listing path (internal.entries path))
+            else
+              if kind s === "o" then Left "this is neither a file nor a folder"
+              else internal.body (Seen.path s)
+          2 ->
+            Left
+              ("there is no file "
+                ++ path
+                ++ ". Search for it, or read the folder to see what is there")
+          13 -> Left ("this user may not read " ++ path)
+          n ->
+            Left
+              (Optional.getOrElse
+                (path ++ " can't be opened: error " ++ Nat.toText n)
+                (internal.closed path n))
+    _ -> Left ("the path can't be read: " ++ given)
+
+{{
+Answer {type Files} from this Mac, if it's allowed: with Spotlight's index
+({suswa.files.search}) and the programs that come with macOS
+({suswa.files.open}). A failure becomes an error for the model.
+
+While the person doesn't answer macOS's question whether a folder may be read,
+only the first request of a turn waits for it.
+}}
+suswa.files.run :
+  Boolean -> '{g, IO, Files, Exception} a ->{g, IO, Exception} a
+suswa.files.run allowed thunk =
+  use internal home
+  safely : '{IO, Exception} Either Text x ->{IO, Exception} Either Text x
+  safely act = match IO.catchAll act with
+    Right r -> r
+    Left f  -> Left (Failure.message f)
+  slow : Ref {IO} Boolean
+  slow = IO.ref false
+  ask paths =
+    use List any
+    use Text ++
+    guarded = internal.guarded home()
+    isGuarded p = any (g -> startsWith (g ++ "/") (p ++ "/")) guarded
+    if Ref.read slow
+      && List.all isGuarded paths then List.map internal.unanswered paths
+    else
+      seen = look paths
+      if any (s -> Seen.problem s === 60) seen then Ref.write slow true else ()
+      seen
+  if allowed then
+    files.runWith
+      (folder words limit ->
+        safely do files.search home() ask folder words limit)
+      (path -> safely do files.open home() ask path)
+      thunk
+  else files.none thunk
+
+{{
+Answer {type Files} with two functions.
+}}
+suswa.files.runWith :
+  (Optional Text -> Text -> Nat ->{g} Either Text [File])
+  -> (Text ->{g} Either Text Text)
+  -> '{g, Files} a
+  ->{g} a
+suswa.files.runWith search open thunk =
+  handle thunk() with files.runWith.handler search open
+
+suswa.files.runWith.handler :
+  (Optional Text -> Text -> Nat ->{g} Either Text [File])
+  -> (Text ->{g} Either Text Text)
+  -> abilities.Request {Files} a
+  ->{g} a
+suswa.files.runWith.handler search open = cases
+  { a }                                         -> a
+  { Files.search folder words limit -> resume } ->
+    r = search folder words limit
+    handle resume r with suswa.files.runWith.handler search open
+  { Files.read path -> resume }                 ->
+    r = open path
+    handle resume r with suswa.files.runWith.handler search open
+
+{{
+Find files with Spotlight, which has names and contents in its index, those of
+PDFs and Office documents too. A file must have every word, in its name or at
+the start of a word of its text. If none has, those with all words but one.
+
+Spotlight doesn't rank. Here words in the name count most, then those in the
+folders' names, then whether it's a document rather than a part of a program,
+and how new it is ({suswa.files.internal.score}). Left out are secrets
+({suswa.files.secret}), and what apps keep in `Library`, unless the folder is
+in there. Hidden folders aren't in the index.
+
+A common word is in hundreds of thousands of files, most of them source code.
+So documents are asked for first, and all files only if there are few.
+
+`ask` is {{ docLink (docEmbedTermLink do look) }}, or a stand-in for it. A
+folder that macOS doesn't let this process read comes last in the results, with
+that as its excerpt, since Spotlight leaves out what is in it without saying
+so.
+}}
+suswa.files.search :
+  Text
+  -> ([Text] ->{IO, Exception} [Seen])
+  -> Optional Text
+  -> Text
+  -> Nat
+  ->{IO, Exception} Either Text [File]
+suswa.files.search home ask folder query limit =
+  use File File
+  use List filter isEmpty take
+  use Nat - / > >=
+  use Optional getOrElse
+  use Seen day kind path problem
+  use Text join
+  words = text.terms query
+  base = getOrElse home (Optional.map (internal.place home) folder)
+  match ask [base] with
+    _| isEmpty words  -> Left "give one or more words"
+    [s]
+      | problem s === 0 && kind s === "d"  ->
+        use List map
+        root = path s
+        query = spotlight root
+        anywhere = condition true
+        inRoot p = List.any (r -> startsWith (r Text.++ "/") p) [root, base]
+        guarded = filter inRoot (internal.guarded home)
+        closed =
+          filter
+            (s -> isSome (internal.closed "" (problem s)))
+            (if isEmpty guarded then [] else ask guarded)
+        all = join " && " (map anywhere words)
+        named = query (join " && " (map (condition false) words))
+        some =
+          distinct (named List.++ query (documents Text.++ " && " Text.++ all))
+        every =
+          if List.size some >= 30 then some
+          else distinct (some List.++ query all)
+        fewer =
+          if isEmpty every
+            && List.size words > 1 then
+            use Nat +
+            without i =
+              map anywhere (take i words List.++ List.drop (i + 1) words)
+            one i = "(" Text.++ join " && " (without i) Text.++ ")"
+            query (join " || " (map one (Nat.range 0 (List.size words))))
+          else []
+        wanted = internal.wanted home root
+        now = nowMillis() / 1000
+        score p = internal.score home words p
+        best n scored = take n (sortBy (cases (x, _) -> Float.negate x) scored)
+        first =
+          map (p -> (score p, p)) (filter wanted (every List.++ fewer))
+            |> best 60
+        seen = look (map Tuple.at2 first)
+        fresh = cases
+          ((x, p), f) ->
+            if problem f === 0 && Boolean.not (secret (path f)) then
+              Some (x Float.+ freshness now (Seen.time f), (p, f))
+            else None
+        found = best limit (List.filterMap fresh (List.zip first seen))
+        start = nowMillis()
+        file = cases
+          (_, (p, f)) ->
+            late = nowMillis() - start > 10000
+            said =
+              if late || kind f !== "f" then ""
+              else internal.excerpt words (path f)
+            File p (day f) (Seen.size f) said
+        notSearched s =
+          File
+            (path s)
+            (day s)
+            0
+            "not searched, because macOS doesn't let this service read this folder"
+        Right (map file found List.++ map notSearched closed)
+      | otherwise                          ->
+        Left
+          (getOrElse
+            ("there is no folder " Text.++ base)
+            (internal.closed base (problem s)))
+    _ -> Left ("there is no folder " Text.++ base)
+
+{{
+Whether a path is one where keys and passwords are kept. Neither {type Files}
+nor {type Browser} reads these: a page or a file that misleads the model could
+otherwise have it put them into a web address. It goes by names only, so it
+isn't a guarantee.
+}}
+suswa.files.secret : Text -> Boolean
+suswa.files.secret path =
+  use Boolean not
+  use List any contains
+  use Text ++ toLowercase
+  parts = Text.split ?/ (toLowercase path)
+  name = Optional.getOrElse "" (List.last parts)
+  folders =
+    [ ".ssh"
+    , ".gnupg"
+    , ".aws"
+    , ".azure"
+    , ".kube"
+    , ".docker"
+    , ".password-store"
+    , "keychains"
+    , "gcloud"
+    ]
+  names =
+    [ ".netrc"
+    , ".git-credentials"
+    , ".npmrc"
+    , ".pypirc"
+    , ".pgpass"
+    , ".vault-token"
+    , ".env"
+    , "cookies"
+    , "login data"
+    , "logins.json"
+    , "key4.db"
+    , "cookies.sqlite"
+    , "cookies.binarycookies"
+    ]
+  endings =
+    [ ".env"
+    , ".pem"
+    , ".p12"
+    , ".pfx"
+    , ".ppk"
+    , ".jks"
+    , ".keystore"
+    , ".kdbx"
+    , ".keychain"
+    , ".keychain-db"
+    , ".mobileprovision"
+    ]
+  samples = ["example", "sample", "template", "dist"]
+  isEnv =
+    startsWith ".env." name
+      && not (any (s -> endsWith ("." ++ s) name) samples)
+  isKey =
+    any (p -> startsWith p name) ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+      && not (endsWith ".pub" name)
+  github = endsWith "/gh/hosts.yml" (toLowercase path)
+  any (p -> contains p folders) parts || contains name names
+    || any (e -> endsWith e name) endings
+    || isEnv
+    || isKey
+    || github
+
+{{
+{secret} for a `file:` address, with symbolic links followed.
+}}
+suswa.files.secretAt : Text ->{IO, Exception} Boolean
+suswa.files.secretAt url =
+  if startsWith "file:" (Text.toLowercase (trim url)) then
+    path = internal.place "/" url
+    secret path || List.any (s -> secret (Seen.path s)) (look [path])
+  else false
+
+test> suswa.files.tests.asTools = 
+  test.verify do
+    use Json text
+    use List :+
+    use files tools
+    use test ensureEqual
+    long = Text.join "\n" (List.replicate 2000 do "a line of text")
+    file = File.File "/a/plan.pdf" "2026-10-30" 1234567 "by ferry"
+    search folder words n =
+      if words === "ferry" then Right [file]
+      else
+        if words === "none" then Right []
+        else Left (toDebugText (folder, words, n))
+    open path =
+      if path === "/long" then Right long else Left "there is no file"
+    call name input =
+      use tools.Tool Tool
+      outcome : '{g, Exception} a ->{g} Either Text a
+      outcome act = match catch act with
+        Right a -> Right a
+        Left e  -> Left (Failure.message e)
+      spec = cases Tool t -> t@spec
+      files.runWith search open do
+        match tools true with
+          [Tool s, Tool r] ->
+            outcome do
+              (if name === "search" then s@run else r@run) (Json.object input)
+          _ -> Left "no tools"
+    words t = [("query", text t)]
+    ensureEqual
+      (call "search" (words "ferry"))
+      (Right "/a/plan.pdf (2026-10-30, 1 MB)\nby ferry")
+    ensure (isRight (call "search" (words "none")))
+    ensureEqual
+      (call "search" (words "x" :+ ("folder", text "~/d")))
+      (Left (toDebugText (Some "~/d", "x", 8)))
+    match call "read" [("path", text "/long"), ("page", Json.nat 2)] with
+      Right t -> ensure (startsWith "[page 2 of 2]" t)
+      Left e  -> test.raiseFailure "no page" e
+    ensureEqual
+      (call "read" [("path", text "/gone")]) (Left "there is no file")
+    noTools : [tools.Tool {Files}]
+    noTools = tools false
+    ensureEqual (List.size noTools) 0
+    ensureEqual
+      (files.none do Files.read "/a") (Left "there is no access to files")
+
+test> suswa.files.tests.leftOut = 
+  test.verify do
+    use List ++
+    kept =
+      [ "/Users/ida/.ssh/config"
+      , "/Users/ida/.SSH/id_rsa"
+      , "/w/app/.env"
+      , "/w/app/.env.local"
+      , "/w/local/service.env"
+      , "/Users/ida/Library/Keychains/login.keychain-db"
+      , "/Users/ida/.config/gh/hosts.yml"
+      , "/k/id_ed25519"
+      , "/Users/ida/Library/Application Support/Google/Chrome/Default/Cookies"
+      , "/k/server.pem"
+      ]
+    open =
+      [ "/Users/ida/Documents/plan.pdf"
+      , "/w/app/.env.example"
+      , "/k/id_ed25519.pub"
+      , "/Users/ida/Talk.key"
+      , "/Users/ida/cookies.md"
+      , "/w/environment.ts"
+      , "/Users/ida"
+      ]
+    test.ensureEqual (List.filter secret (kept ++ open)) kept
+
+test> suswa.files.tests.order = 
+  test.verify do
+    use Float >
+    use test ensureEqual
+    paths =
+      [ "/Users/ida/work/app/node_modules/tax/tax.md"
+      , "/Users/ida/work/app/TaxReturn.kt"
+      , "/Users/ida/Documents/letter.pdf"
+      , "/Users/ida/Documents/tax/2026.pdf"
+      , "/Users/ida/Documents/tax return.pdf"
+      ]
+    best = sortBy (internal.score "/Users/ida" ["tax", "return"]) paths
+    ensureEqual
+      best
+      [ "/Users/ida/work/app/node_modules/tax/tax.md"
+      , "/Users/ida/Documents/letter.pdf"
+      , "/Users/ida/Documents/tax/2026.pdf"
+      , "/Users/ida/work/app/TaxReturn.kt"
+      , "/Users/ida/Documents/tax return.pdf"
+      ]
+    wanted root = internal.wanted "/Users/ida" root
+    mail = "/Users/ida/Library/Application Support/x.txt"
+    ensureEqual (wanted "/Users/ida" mail) false
+    ensureEqual (wanted "/Users/ida/Library" mail) true
+    ensureEqual
+      (wanted
+        "/Users/ida"
+        "/Users/ida/Library/Mobile Documents/com~apple~CloudDocs/x.txt")
+      true
+    ensure (freshness 2000000000 2000000000 > freshness 2000000000 1000000000)
+
+{{
+A PDF of one page with a line of text. PDFKit does without the table of its
+parts.
+}}
+suswa.files.tests.pdf : Text -> Text
+suswa.files.tests.pdf line =
+  use Text ++
+  draw =
+    if Text.isEmpty line then ""
+    else "BT /F1 24 Tf 72 700 Td (" ++ line ++ ") Tj ET"
+  Text.join
+    "\n"
+    [ "%PDF-1.4"
+    , "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj"
+    , "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj"
+    , "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj"
+    , "4 0 obj << /Length " ++ Nat.toText (Text.size draw) ++ " >> stream"
+    , draw
+    , "endstream endobj"
+    , "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj"
+    , "trailer << /Root 1 0 R /Size 6 >>"
+    , "%%EOF"
+    , ""
+    ]
+
+test> suswa.files.tests.places = 
+  test.verify do
+    place = internal.place "/Users/ida"
+    test.ensureEqual
+      (List.map
+        place
+        [ "/etc/hosts"
+        , "~/a b.txt"
+        , " ~ "
+        , "Documents/x+y.md"
+        , "file:///Users/ida/a%20b+c.txt#top"
+        , "FILE://localhost/x"
+        , "file:/x%C3%A4"
+        ])
+      [ "/etc/hosts"
+      , "/Users/ida/a b.txt"
+      , "/Users/ida"
+      , "/Users/ida/Documents/x+y.md"
+      , "/Users/ida/a b+c.txt"
+      , "/x"
+      , "/xä"
+      ]
+
+{{
+Reads awkward files with the programs that come with macOS:
+`bazel test //:files_test`. Spotlight is tested through the service
+({suswa.local.e2e.files}), since it doesn't index temporary folders.
+}}
+suswa.files.tests.reads : '{IO, Exception} ()
+suswa.files.tests.reads =
+  do
+    use Boolean not
+    use Bytes fromList
+    use List map
+    use Text ++ contains take
+    use files open
+    use testing check
+    run command =
+      (code, said) = testing.capture [("LANG", "en_US.UTF-8")] command
+      check (code === 0) (Text.join " " command ++ ": " ++ said)
+    testing.withDir
+      (dir ->
+        let
+          put name bytes = writeFile (FilePath (dir ++ "/" ++ name)) bytes
+          write name t = put name (Text.toUtf8 t)
+          at name = dir ++ "/" ++ name
+          read given = open dir look given
+          has name parts =
+            match read name with
+              Left why -> raiseGeneric (name ++ ": " ++ why) ()
+              Right t ->
+                List.foreach
+                  (p ->
+                    check
+                      (contains p t)
+                      (name ++ " lacks " ++ p ++ ":\n" ++ take 2000 t))
+                  parts
+          refused name part = match read name with
+            Left why -> check (contains part why) (name ++ ": " ++ why)
+            Right t  -> check false (name ++ " was read:\n" ++ take 2000 t)
+          write "a plan+b.txt" "By ferry.\nKäse"
+          put "latin.txt" (fromList [75, 228, 115, 101])
+          put "wide.txt" (fromList [255, 254, 75, 0, 228, 0, 115, 0, 101, 0])
+          put "data.bin" (fromList [1, 0, 2])
+          write "long.txt" (Text.repeat 450000 "ä")
+          write "ferry.pdf" (pdf "On Tuesday")
+          write "scan.pdf" (pdf "")
+          write ".env" "TOKEN=hidden"
+          write "letter.txt" "The boat leaves at noon."
+          run
+            [ "/usr/bin/textutil"
+            , "-convert"
+            , "docx"
+            , "-output"
+            , at "letter.docx"
+            , at "letter.txt"
+            ]
+          run
+            [ "/usr/bin/textutil"
+            , "-convert"
+            , "rtf"
+            , "-output"
+            , at "letter.rtf"
+            , at "letter.txt"
+            ]
+          run ["/bin/ln", "-s", ".env", at "notes.txt"]
+          run ["/bin/mkdir", "-p", at "book/xl/_rels", at "book/xl/worksheets"]
+          write
+            "book/xl/workbook.xml"
+            "<workbook><sheets><sheet name=\"Power &amp; heat\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+          write
+            "book/xl/_rels/workbook.xml.rels"
+            "<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
+          write
+            "book/xl/worksheets/sheet1.xml"
+            "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Daily</t></is></c><c r=\"B1\"><v>90.9</v></c></row></sheetData></worksheet>"
+          run
+            [ "/bin/sh"
+            , "-c"
+            , "cd \"$1\" && /usr/bin/zip -qr ../book.xlsx xl && rm -r xl"
+            , "sh"
+            , at "book"
+            ]
+          run ["/usr/bin/mkfifo", at "pipe"]
+          run ["/bin/mkdir", at "sub"]
+          run ["/usr/bin/touch", "-t", "202001021200", at "latin.txt"]
+          run ["/usr/bin/touch", "-t", "209901021200", at "sub"]
+          has "a plan+b.txt" ["By ferry.\nKäse"]
+          has ("file://" ++ dir ++ "/a%20plan+b.txt#top") ["Käse"]
+          has "latin.txt" ["Käse"]
+          has "wide.txt" ["Käse"]
+          has "long.txt" ["ää\n[the rest of the file is left out]"]
+          has "ferry.pdf" ["[page 1]", "On Tuesday"]
+          has "letter.docx" ["leaves at noon"]
+          has "letter.rtf" ["leaves at noon"]
+          has "book.xlsx" ["[sheet Power & heat]\nDaily | 90.9"]
+          has
+            "~"
+            [ "entries, the newest first:\n2099-01-02  sub/\n"
+            , "2020-01-02  latin.txt (4 bytes)"
+            ]
+          has "sub" ["is empty"]
+          match read "~" with
+            Right t ->
+              check (not (contains ".env" t)) "a hidden file is listed"
+            Left why -> raiseGeneric why ()
+          run ["/bin/mkdir", at "Documents", at "Desktop"]
+          ask paths =
+            map
+              (p ->
+                (if endsWith "/Desktop" p then Seen.Seen p "o" 0 0 "" 2
+                else internal.unanswered p))
+              paths
+          answer paths = if paths === [dir] then look paths else ask paths
+          match files.search dir answer None "boat" 8 with
+            Right files ->
+              check
+                (map File.path files
+                  === [ dir ++ "/Documents"
+                  , dir ++ "/Downloads"
+                  , dir ++ "/Library/Mobile Documents/com~apple~CloudDocs"
+                  ])
+                ("wrong folders: " ++ toDebugText files)
+              check
+                (List.all (x -> contains "not searched" (File.excerpt x)) files)
+                "a folder that wasn't searched isn't named"
+            Left why -> raiseGeneric why ()
+          match open dir ask "Documents" with
+            Left why -> check (contains "Mac's screen" why) why
+            Right _  -> raiseGeneric "a closed folder was read" ()
+          refused "scan.pdf" "no text"
+          refused "data.bin" "isn't text"
+          refused "pipe" "neither"
+          refused "gone.txt" "there is no file"
+          refused ".env" "left out"
+          refused "notes.txt" "left out"
+          check
+            (secretAt ("file://" ++ dir ++ "/notes.txt"))
+            "a link to a secret is open to the browser"
+          check
+            (not (secretAt "http://a.example/.env"))
+            "a web address isn't a file")
+    printLine "OK: files"
+
+test> suswa.files.tests.workbook = 
+  test.verify do
+    use List map
+    use test ensureEqual
+    styles =
+      "<numFmts><numFmt numFmtId=\"164\" formatCode=\"dd/mm/yy\"/><numFmt numFmtId=\"165\" formatCode=\"[Red]0.0&quot; days&quot;\"/></numFmts><cellStyleXfs><xf numFmtId=\"14\"/></cellStyleXfs><cellXfs count=\"4\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\" fontId=\"1\"/><xf numFmtId=\"164\"><alignment/></xf><xf numFmtId=\"165\"/></cellXfs>"
+    dates = dateStyles styles
+    ensureEqual dates [1, 2]
+    ensureEqual
+      (unprefixed "<x:c r=\"A1\"><x:v>1</x:v></x:c>")
+      "<c r=\"A1\"><v>1</v></c>"
+    ensureEqual (map column ["A1", "Z9", "AA10", "AB3"]) [0, 25, 26, 27]
+    ensureEqual
+      (map moment [46023.0, 46023.75, 0.5])
+      ["2026-01-01", "2026-01-01 18:00", "12:00"]
+    strings =
+      xlsx.strings
+        "<sst><si><t>Rent &amp; heat</t></si><si><r><rPr/><t xml:space=\"preserve\">two </t></r><r><t>parts</t></r></si><si/></sst>"
+    ensureEqual strings ["Rent & heat", "two parts", ""]
+    sheet =
+      "<cols><col min=\"1\"/></cols><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"C1\"><v>90.9</v></c></row><row r=\"2\"/><row r=\"3\"><c r=\"A3\" s=\"1\"><v>46023</v></c><c r=\"B3\" s=\"3\"/><c r=\"C3\" t=\"str\"><f>A1&amp;B1</f><v>x&lt;y</v></c><c r=\"D3\" t=\"b\"><v>1</v></c></row></sheetData>"
+    ensureEqual
+      (rows (Map.fromList [(0, "Rent & heat")]) dates sheet)
+      ["Rent & heat |  | 90.9", "2026-01-01 |  | x<y | TRUE"]
+
+{{
+The tools `files_search` and `files_read`, for an agent that can't run
+programs.
+}}
+suswa.files.tools : Boolean -> [tools.Tool {g, Files}]
+suswa.files.tools allowed =
+  use tools.Tool Tool
+  search =
+    ToolSpec
+      "files_search"
+      "Find files on the person's Mac by words in their names and contents, PDFs and Office documents included. Returns the best files, each with its path, the day it was changed, its size and an excerpt."
+      (schemaOf
+        [ ( "query"
+          , "string"
+          , "A few distinctive words, not a question. A file must have all of them"
+          , true
+          )
+        , ( "folder"
+          , "string"
+          , "Search only in this folder, such as ~/Documents. Default: the whole home folder"
+          , false
+          )
+        , ("limit", "integer", "Most results, 1 to 30. Default: 8", false)
+        ])
+  read =
+    ToolSpec
+      "files_read"
+      "Read a file on the person's Mac as text, also a PDF or an Office document. For a folder it lists what is in it, the newest first."
+      (schemaOf
+        [ ("path", "string", "The path, such as ~/Documents/plan.pdf", true)
+        , ( "page"
+          , "integer"
+          , "Which part of a long text to read, of about 15000 characters each. Default: 1"
+          , false
+          )
+        ])
+  if allowed then
+    [ Tool {effect: Reads, most: Some 20000, run: callSearch, spec: search}
+    , Tool {effect: Reads, most: Some 20000, run: callRead, spec: read}
+    ]
+  else []
+
+suswa.files.tools.callRead : Json ->{Files, Exception} Text
+suswa.files.tools.callRead input =
+  use Nat - toText
+  use Text ++
+  n = natArg "page" 1 1000000 input
+  parts = text.pages 15000 (Text.lines (Files.text (textArg "path" input)))
+  count = List.size parts
+  match List.at (n - 1) parts with
+    Some (_, body) ->
+      if count === 1 then body
+      else "[page " ++ toText n ++ " of " ++ toText count ++ "]\n\n" ++ body
+    None -> pack.internal.fail ("the text has pages 1 to " ++ toText count)
+
+suswa.files.tools.callSearch : Json ->{Files, Exception} Text
+suswa.files.tools.callSearch input =
+  use pack.internal fail
+  folder = match optionalArg "folder" input with
+    None               -> None
+    Some (Json.Text t) -> Some t
+    Some _             -> fail "the argument \"folder\" must be a string"
+  match Files.search folder (textArg "query" input) (natArg "limit" 8 30 input) with
+    Left why -> fail why
+    Right [] -> "Nothing found. Try fewer or other words, or another language."
+    Right files -> Text.join "\n\n" (List.map File.toText files)
+
+{{
+An Excel workbook as text: for each sheet a line `[sheet name]`, and then a
+line for each row, with ` | ` between the cells. `None` if it isn't one that
+this can read.
+
+Spotlight's importer leaves out all numbers of a spreadsheet. The file is a zip
+archive of XML, which `unzip` opens.
+}}
+suswa.files.xlsx : Text ->{IO, Exception} Optional Text
+suswa.files.xlsx path =
+  use List filterMap
+  use Optional getOrElse
+  use Text ++ join
+  use xlsx elements given
+  part most name =
+    (_, b) = internal.finished 30 most ["/usr/bin/unzip", "-p", path, name]
+    unprefixed (getOrElse "" (internal.utf8 most b))
+  book = part 1000000 "xl/workbook.xml"
+  targets =
+    filterMap
+      (r -> Optional.map2 (id to -> (id, to)) (given "Id" r) (given "Target" r))
+      (elements "Relationship" (part 1000000 "xl/_rels/workbook.xml.rels"))
+  dates = dateStyles (part 2000000 "xl/styles.xml")
+  strings =
+    Map.fromList
+      (List.map
+        (cases (t, i) -> (i, t))
+        (List.indexed (xlsx.strings (part 10000000 "xl/sharedStrings.xml"))))
+  longest = 4000000
+  lines xml =
+    use Boolean not
+    use List :+
+    all = rows strings dates xml
+    if not (List.isEmpty all) && not (Text.contains "</sheetData>" xml) then
+      List.dropEnd 1 all :+ "[the rest of this sheet is left out]"
+    else all
+  file to = if startsWith "/" to then Text.drop 1 to else "xl/" ++ to
+  sheet : Text ->{IO, Exception} Optional Text
+  sheet s =
+    use List +:
+    id = getOrElse "" (given "r:id" s)
+    name = getOrElse "" (given "name" s)
+    match List.find (cases (i, _) -> i === id) targets with
+      Some (_, to) ->
+        Some
+          (join
+            "\n"
+            ("[sheet " ++ xlsx.plain name ++ "]"
+              +: lines (part longest (file to))))
+      None -> None
+  match filterMap sheet (elements "sheet" book) with
+    []     -> None
+    sheets -> Some (join "\n\n" sheets)
+
+{{
+The number of a column, from 0, in a place such as `AB12`.
+}}
+suswa.files.xlsx.column : Text -> Nat
+suswa.files.xlsx.column place =
+  use Char toNat
+  use Nat * + - <= >=
+  letters =
+    List.takeWhile (ch -> toNat ch >= 65 && toNat ch <= 90) (toCharList place)
+  Nat.decrement (List.foldLeft (n ch -> n * 26 + (toNat ch - 64)) 0 letters)
+
+{{
+The numbers of the cell styles that show a number as a date or time: those with
+one of Excel's own date formats, or with a format that names a year, day, hour
+or second.
+}}
+suswa.files.xlsx.dateStyles : Text -> [Nat]
+suswa.files.xlsx.dateStyles xml =
+  use List filterMap indexed
+  use Nat <= >=
+  use Optional getOrElse
+  use Text toLowercase
+  use xlsx elements given
+  num name e = Optional.flatMap Nat.fromText (given name e)
+  bare code =
+    use List map
+    use Nat %
+    use Text join split
+    unquoted =
+      join
+        ""
+        (map
+          Tuple.at1
+          (List.filter
+            (cases (_, i) -> i % 2 === 0) (indexed (splitOnText "&quot;" code))))
+    toLowercase
+      (join
+        ""
+        (map (p -> getOrElse "" (List.last (split ?] p))) (split ?[ unquoted)))
+  isDate code =
+    List.any (ch -> Text.contains ch (bare code)) ["y", "d", "h", "s"]
+  custom =
+    filterMap
+      (e ->
+        (match (num "numFmtId" e, given "formatCode" e) with
+          (Some n, Some code)| isDate code
+            && Boolean.not (Text.contains "general" (toLowercase code))  ->
+            Some n
+          _ -> None))
+      (elements "numFmt" xml)
+  shows n = n >= 14 && n <= 22 || n >= 45 && n <= 47 || List.contains n custom
+  formats = elements "xf" (getOrElse "" (enclosed "<cellXfs" "</cellXfs>" xml))
+  filterMap
+    (cases
+      (e, i) -> if shows (getOrElse 0 (num "numFmtId" e)) then Some i else None)
+    (indexed formats)
+
+{{
+The start tags of the elements with this name, each with what follows up to the
+next one.
+}}
+suswa.files.xlsx.elements : Text -> Text -> [Text]
+suswa.files.xlsx.elements name xml =
+  use Text ++
+  isTag t = match Text.uncons t with
+    Some (ch, _) -> ch === ?\s || ch === ?> || ch === ?/ || ch === ?\n
+    None         -> false
+  List.filter isTag (List.drop 1 (splitOnText ("<" ++ name) xml))
+
+{{
+What stands between two marks.
+}}
+suswa.files.xlsx.enclosed : Text -> Text -> Text -> Optional Text
+suswa.files.xlsx.enclosed start end t = match splitOnText start t with
+  _ +: (rest +: _) -> List.head (splitOnText end rest)
+  _                -> None
+
+{{
+An attribute of the start tag that a text begins with.
+}}
+suswa.files.xlsx.given : Text -> Text -> Optional Text
+suswa.files.xlsx.given name element =
+  use Text ++ takeWhile
+  tag = takeWhile (ch -> ch !== ?>) element
+  match splitOnText (" " ++ name ++ "=\"") tag with
+    _ +: (rest +: _) -> Some (takeWhile (ch -> ch !== ?\") rest)
+    _                -> None
+
+{{
+Excel's number for a day and time as text. It counts days from the end of 1899.
+}}
+suswa.files.xlsx.moment : Float -> Text
+suswa.files.xlsx.moment n =
+  use Float *
+  use LocalDate +
+  use Nat % / <
+  use Text ++
+  minutes = Optional.getOrElse 0 (Float.toNat (Float.round (n * 1440.0)))
+  day = LocalDate.toText (LocalDate +1899 12 30 + Nat.toInt (minutes / 1440))
+  rest = minutes % 1440
+  two k = if k < 10 then "0" ++ Nat.toText k else Nat.toText k
+  clock = two (rest / 60) ++ ":" ++ two (rest % 60)
+  if minutes < 1440 then clock
+  else if rest === 0 then day else day ++ " " ++ clock
+
+{{
+XML text without its escapes.
+}}
+suswa.files.xlsx.plain : Text -> Text
+suswa.files.xlsx.plain t =
+  put acc = cases (escape, ch) -> replaceAll escape ch acc
+  if Text.contains "&" t then
+    List.foldLeft
+      put
+      t
+      [ ("&lt;", "<")
+      , ("&gt;", ">")
+      , ("&quot;", "\"")
+      , ("&apos;", "'")
+      , ("&#10;", " ")
+      , ("&#13;", "")
+      , ("&amp;", "&")
+      ]
+  else t
+
+{{
+The rows of a sheet that aren't empty. `strings` and `dates` are those of the
+workbook.
+}}
+suswa.files.xlsx.rows : Map Nat Text -> [Nat] -> Text -> [Text]
+suswa.files.xlsx.rows strings dates xml =
+  use Optional flatMap getOrElse
+  use xlsx elements given
+  number t = flatMap (i -> Map.get i strings) (Nat.fromText t)
+  cell e =
+    raw =
+      getOrElse
+        ""
+        (enclosed
+          "<v>" "</v>" (getOrElse "" (List.head (splitOnText "</c>" e))))
+    style = getOrElse 0 (flatMap Nat.fromText (given "s" e))
+    match given "t" e with
+      Some "s" -> getOrElse "" (number raw)
+      Some "inlineStr" -> said e
+      Some "b" ->
+        if raw === "1" then "TRUE" else if raw === "0" then "FALSE" else ""
+      Some "str" -> xlsx.plain raw
+      Some "e" -> raw
+      _
+        | raw !== "" && List.contains style dates  ->
+          Optional.fold (do raw) moment (Float.fromText raw)
+        | otherwise                                -> raw
+  place acc e =
+    use List ++ :+
+    use Nat -
+    at = Optional.map column (given "r" e)
+    gap = Nat.min 100 (getOrElse 0 at - List.size acc)
+    acc ++ (List.replicate gap do "") :+ cell e
+  row r =
+    cells = List.foldLeft place [] (elements "c" r)
+    full = List.dropEndWhile Text.isEmpty cells
+    if List.isEmpty full then None else Some (Text.join " | " full)
+  List.filterMap row (elements "row" xml)
+
+{{
+The text of a string, which may be in several parts with a format each, on one
+line.
+}}
+suswa.files.xlsx.said : Text -> Text
+suswa.files.xlsx.said xml =
+  use List head
+  use Optional getOrElse
+  use Text join
+  inner t =
+    Text.drop
+      1
+      (Text.dropWhile
+        (ch -> ch !== ?>) (getOrElse "" (head (splitOnText "</t>" t))))
+  own = getOrElse "" (head (splitOnText "<rPh" xml))
+  join
+    " "
+    (Text.lines (xlsx.plain (join "" (List.map inner (xlsx.elements "t" own)))))
+
+{{
+The strings that cells refer to by number.
+}}
+suswa.files.xlsx.strings : Text -> [Text]
+suswa.files.xlsx.strings xml = List.map said (xlsx.elements "si" xml)
+
+{{
+XML without the prefix `x:` that some programs give every element.
+}}
+suswa.files.xlsx.unprefixed : Text -> Text
+suswa.files.xlsx.unprefixed xml =
+  if Text.contains "<x:" xml then
+    replaceAll "</x:" "</" (replaceAll "<x:" "<" xml)
+  else xml

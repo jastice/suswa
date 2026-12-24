@@ -82,22 +82,49 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .problem details p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .problem button { font: inherit; font-weight: 500; padding: 7px 14px; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
 
-/* The model's reasoning: a small icon that opens it. It takes no line of its own: it sits in
+/* The model's reasoning and tool calls: a small icon that opens them. It takes no line of its own: it sits in
    the space that .mine leaves free at the left, level with the end of the question. */
 .reasoning { margin: -34px 0 10px; color: var(--soft); }
-.reasoning summary {
+.reasoning > summary {
   display: grid; place-items: center; width: 24px; height: 24px; margin-left: -4px;
-  border-radius: 6px; cursor: pointer; list-style: none; opacity: .65;
+  border-radius: 6px; opacity: .65;
 }
 .reasoning summary::-webkit-details-marker { display: none; }
-.reasoning[open] summary, .reasoning summary:is(:hover, :focus-visible) { opacity: 1; }
-.reasoning[open] summary { color: var(--accent); }
+.reasoning summary { cursor: pointer; list-style: none; }
+.reasoning[open] > summary, .reasoning > summary:is(:hover, :focus-visible) { opacity: 1; }
+.reasoning[open] > summary { color: var(--accent); }
 .thoughts {
   max-height: 45dvh; margin: 10px 0 14px; padding: 2px 0 2px 14px; overflow-y: auto; border-left: 2px solid var(--line);
   font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 /* Turned around, a box starts at its end and stays there while it grows. */
 .thoughts.live { display: flex; flex-direction: column-reverse; }
+.thoughts > div > * { display: block; }
+.thoughts > div > * + * { margin-top: 10px; }
+.thoughts img { max-width: 100%; max-height: 160px; border-radius: 8px; }
+.thoughts .remark { color: var(--ink); }
+.thoughts .quiet { font-size: 13px; }
+/* A tool call: a line that opens to what was sent and what came back. */
+.reasoning .call { border: 1px solid var(--line); border-radius: 8px; background: var(--source); }
+.reasoning .call summary {
+  display: flex; align-items: baseline; gap: 8px; padding: 6px 10px;
+  border-radius: 8px; color: var(--ink); font-size: 13px; white-space: nowrap;
+}
+.reasoning .call summary::before { content: "\203a"; color: var(--soft); }
+.reasoning .call[open] summary::before { rotate: 90deg; }
+.call .tool { font-weight: 500; }
+.call .failed { color: var(--bad); }
+.call .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--soft); font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.call pre {
+  max-height: 40dvh; margin: 0; padding: 9px 12px; overflow: auto; border-top: 1px solid var(--line); color: var(--ink);
+  font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* Who opens a call gets it in the page's own scroll, not in a third one. */
+.thoughts:has(.call[open]) { max-height: none; }
+.call .code { background: var(--code); }
+.call .bad { color: var(--bad); }
+.call > .quiet { display: block; padding: 8px 12px; border-top: 1px solid var(--line); }
+
 /* What the model was given: a second icon, right of the reasoning's or in its place. */
 .given {
   display: grid; place-items: center; width: 24px; height: 24px; margin: -34px 0 10px -4px; padding: 0;
@@ -127,9 +154,9 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .part.pics { justify-content: flex-start; }
 .part > img { display: block; max-width: 100%; max-height: 160px; margin: 4px 0; border-radius: 8px; }
 /* A bigger target for fingers, in the same place. */
-@media (pointer: coarse) { .reasoning summary { position: relative; } .reasoning summary::after { content: ""; position: absolute; inset: -10px; }
+@media (pointer: coarse) { .reasoning > summary { position: relative; } .reasoning > summary::after { content: ""; position: absolute; inset: -10px; }
   .given { position: relative; } .given::after { content: ""; position: absolute; inset: -10px; }
-  .given:has(+ .reasoning)::after { left: -1px; } .given + .reasoning summary::after { right: -1px; } }
+  .given:has(+ .reasoning)::after { left: -1px; } .given + .reasoning > summary::after { right: -1px; } }
 
 /* A reply */
 .reply { margin: 0 0 28px; overflow-wrap: break-word; }
@@ -142,6 +169,19 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .reply :is(ul, ol) { padding-left: 1.5em; }
 .reply li { margin: 3px 0; }
 .reply li > :is(ul, ol) { margin: 3px 0; }
+.reply li > p { margin: 0 0 6px; }
+/* A task: its box stands where the bullet would be. */
+.reply li[data-task] { position: relative; list-style: none; }
+.reply li[data-task]::before {
+  content: ""; position: absolute; left: -1.4em; top: .27em; width: 1em; height: 1em;
+  border: 1.5px solid var(--soft); border-radius: 4px;
+}
+.reply li[data-task="open"]::before { content: "" / "To do:"; }
+.reply li[data-task="done"]::before { content: "" / "Done:"; border-color: var(--accent); background: var(--accent); }
+.reply li[data-task="done"]::after {
+  content: ""; position: absolute; left: -1.05em; top: .39em; width: .28em; height: .56em;
+  border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
 .reply dt { font-weight: 600; } .reply dd { margin: 0 0 6px 1.2em; }
 .reply a { color: var(--accent); text-underline-offset: 2px; }
 .cited {
@@ -224,15 +264,14 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 #reader:focus { outline: none; }
 #reader-head { display: flex; align-items: center; gap: 8px; padding: 8px 16px 7px; border-bottom: 1px solid var(--line); }
 #reader-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#reader-head button {
+#reader-head :is(button, a) {
   flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
   background: none; color: var(--soft); cursor: pointer;
 }
-#reader-head button:is(:hover, :focus-visible) { background: var(--code); color: var(--ink); }
+#reader-head :is(button, a):is(:hover, :focus-visible) { background: var(--code); color: var(--ink); }
 #reader-body { flex: 1; min-height: 0; padding: 12px 16px calc(28px + env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
 #reader .quiet { margin: 0 0 14px; }
-#reader .quiet a { color: var(--accent); }
-@media (pointer: coarse) { #reader-head button { width: 44px; height: 44px; } }
+@media (pointer: coarse) { #reader-head :is(button, a) { width: 44px; height: 44px; } }
 @media (min-width: 960px) {
   body:has(> #reader) {
     --pane: min(42vw, 640px); --col: min(720px, 100vw - var(--pane) - 32px);

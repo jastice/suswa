@@ -13,8 +13,8 @@ more and more of them, and it can zoom from any line back to the full messages.
 It is an experiment, not a product. It runs as one service on your own machine:
 you chat with it in the browser, a local model answers, and the memory is a git
 repository on disk. No API key or cloud account is needed. The model can look at
-images, search and read your Obsidian notes, search the web, and write and run
-Unison programs. Web searches go to Keenable or Exa; `SUSWA_SEARCH=none` turns them off.
+images, search and read your files and Obsidian notes, search the web, and write and run
+Unison programs. Web searches go to Keenable or Exa; `SUSWA_SEARCH=none` turns them off, and `SUSWA_FILES=no` the access to files.
 [docs/CONTRACT-4L.md](docs/CONTRACT-4L.md) has the details.
 
 ## Run

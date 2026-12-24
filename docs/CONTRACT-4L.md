@@ -136,11 +136,13 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_TURN_TIMEOUT_SECONDS` | 1800 | limit for one attempt at a turn |
 | `SUSWA_VAULTS` | none | names of the Obsidian vaults the agent may search and read, comma-separated, the default one first. Without it there are no knowledge tools |
 | `SUSWA_OBSIDIAN` | `/usr/local/bin/obsidian` | Obsidian's command line program |
+| `SUSWA_OBSIDIAN_START` | `/usr/bin/open`, `-g`, `-b`, `md.obsidian` | the command that starts Obsidian if it doesn't run, one line for the program and for each argument |
 | `SUSWA_SEARCH` | none; `keenable,exa` in the env files | the search engines the agent may use, in the order in which they are asked (see [Web](#web)). `none` or unset: no access to the web |
 | `SUSWA_KEENABLE_KEY`, `SUSWA_EXA_KEY` | none | an engine's API key. Without it the engine's free access without an account is used |
 | `SUSWA_KEENABLE_MONTHLY`, `SUSWA_EXA_MONTHLY` | 100000, 1000 | the most requests in a month with the key. Raise it to allow requests that cost money |
 | `SUSWA_KEENABLE_URL`, `SUSWA_EXA_URL` | the engine's own | another address for an engine. It gets the key too |
 | `SUSWA_BROWSER` | none; Chrome in the env files | the program of the Chrome that the agent may read pages with (see [Browser](#browser)). `none`, unset or not there: no browser |
+| `SUSWA_FILES` | `no`; `yes` in the env files | whether the agent may search and read the files on this Mac (see [Files](#files-on-this-mac)). macOS only |
 | `SUSWA_CODEBASE` | none | the codebase that the agent's programs are compiled against, a `unison.sqlite3`. `run.sh` and `swap.sh` set it to this build's. Without it, or if it's empty, there is no `run` tool |
 | `UNISON_UCM` | set by the launcher | the UCM that Bazel pins and ships with the build. It compiles the programs. Nothing on the machine's `PATH` is used |
 
@@ -218,6 +220,8 @@ Before each model call of a turn, `Service.keepPrompt` writes the request to
 `prompts/<turn>.json`, for the page to show. A request repeats the one before and
 adds to it, so only the last one is kept.
 
+- When the model has called tools, the request is written again with these calls
+  at its end, before they run. So the page can show a program while it runs.
 - It is the loop's request, before it is turned into one of the two APIs.
   Pictures are only named, in `images`.
 - The first message has one block per entry of the memory view, so the service can
@@ -281,7 +285,7 @@ operation that a program calls, so it can combine several in one call. A new
 capability is an ability for programs, not another tool.
 
 Without a codebase, or on another system than macOS, there is no `run`. Then
-the model gets `note`, `search`, `read`, `web_search`, `web_read` and `browser_read` as tools instead. They and the
+the model gets `note`, `search`, `read`, `web_search`, `web_read`, `browser_read`, `files_search` and `files_read` as tools instead. They and the
 programs' operations are the same code.
 
 The loop has `zoom` and `note` of its own (`LoopConfig.noteTool` turns `note`
@@ -324,8 +328,10 @@ it, or without `run` the model gets two tools; documents are named `vault:folder
 
 - **Obsidian's own program does the work** ([its documentation](https://obsidian.md/cli)),
   so there is no index of ours. It must be turned on in Obsidian's settings. It
-  talks to the running app and starts it if needed. Only `vaults`, `files`,
+  only talks to the running app. Only `vaults`, `files`,
   `search` and `read` are called; it could also change notes.
+- **Obsidian is started if it doesn't run**, in the background, when the model
+  first searches or reads, or a person opens a note (`SUSWA_OBSIDIAN_START`).
 - **A vault that isn't open gets opened, with a window on the Mac**, when the
   model first searches or reads it. Its answers are wrong until it is open, so
   the handler waits until `files total` gives a number, at most about 20 s.
@@ -419,13 +425,64 @@ network, and for files and folders on this machine (`file:///Users/...`). A page
 - **Sites that want a person** often recognise it. Their page comes back as it is, and the
   model is told to say so.
 - **What can be reached:** the web, the local network and every file that the service may
-  read, but not the service itself. Only the agent can open a file: a page can't send it to one. The service trusts every program on this Mac
+  read except keys and passwords ([Files](#files-on-this-mac)), but not the service itself. Only the agent can open a file: a page can't send it to one. The service trusts every program on this Mac
   ([Signing in](#signing-in)), so a page could otherwise have the agent open the chats.
   Chrome is told that `127.0.0.1` and `localhost` don't exist at the service's port. That holds for
   redirects, frames and scripts too, and under other names the service refuses the
   request or asks for a passkey.
 - **What isn't prevented:** a page that misleads the model can have it open a file or
   another local address and put what it read there into an address on the web.
+
+## Files on this Mac
+
+`suswa.files.Files` lets programs search and read the files on this Mac, if `SUSWA_FILES`
+is `yes`. Without `run`, the tools `files_search` and `files_read` do the same.
+
+| Operation | Result |
+|---|---|
+| `Files.search : Optional Text -> Text -> Nat -> Either Text [File]` | the best files for some words, in a folder or the whole home folder |
+| `Files.read : Text -> Either Text Text` | a file as text, at most 400,000 characters, or what is in a folder, the newest first |
+| `Files.find : Text -> [File]`, `Files.text : Text -> Text` | the same (8 files), but a failure ends the program |
+
+A `File` has its `path`, the day it was `changed`, its `size` and an `excerpt` of about 300
+characters around the words. A path may start with `~`, or be a `file:` address.
+
+- **Only what comes with macOS** is used, so there is nothing to install and no index of
+  ours. Spotlight finds the files. A search takes 1 to 3 seconds.
+- **Which files.** Each word must be in the name, or start a word of the text. If no file has
+  all of them, those with all but one count. Spotlight knows the text of PDFs, Office
+  documents and source code.
+- **Ranking.** Spotlight doesn't rank. So words in the name count most, then words in the
+  folders' names, then whether it's a document, then how new it is. What is in
+  `node_modules`, `build` and the like comes last. A common word is in hundreds of
+  thousands of files, so documents are asked for first and all files only if that gives
+  fewer than 30.
+- **Reading.** Text of any kind is read as it is, HTML too. PDFs go through PDFKit, with
+  `[page 2]` before each page, since Spotlight's importer misses the text of many. Excel
+  workbooks (`.xlsx`) are read from their XML, a line for each row with ` | ` between the
+  cells (`suswa.files.xlsx`), because Spotlight's importer leaves out all numbers. Other
+  Office, iWork and RTF documents go through these importers (`mdimport -t`), so the numbers
+  in `.xls`, `.numbers` and `.ods` files are missing, and the text says so. Pictures and
+  scanned PDFs have no text here.
+- **What search leaves out:** hidden files and folders, which aren't in Spotlight's index,
+  what the person excluded from it, and what apps keep in `~/Library` (not iCloud Drive and
+  other cloud storage), unless the search is in a folder in there.
+- **Keys and passwords** are never read (`suswa.files.secret`): `.ssh`, `.gnupg`, `.aws`,
+  keychains, `.env` files, private keys, browsers' cookies and logins and so on, also
+  through a symbolic link. The same holds for `file:` addresses in the browser. It goes by
+  names, so a password in an ordinary file isn't protected.
+- **What isn't prevented:** as with the browser, text that misleads the model can have it
+  read another file and put that into an address on the web. It is only told not to.
+- **macOS asks** the person, once for each of Documents, Desktop, Downloads and iCloud Drive,
+  whether `unison` may read it: that is the program that launchd's job runs. The question
+  comes up on the Mac's screen with the first search or read that needs the folder. The
+  answer can be changed in System Settings, Privacy & Security, Files & Folders. Another
+  UCM version is another program for macOS, so it asks again. A service started in a
+  terminal has the terminal's permissions.
+- **Until the person answers,** a call waits at most 30 seconds, once in a turn. Spotlight
+  leaves out what is in a folder that may not be read, without saying so. So a search has
+  such folders at the end of its results, with "not searched" as the excerpt, and the
+  model is told what that means.
 
 ## Code
 
@@ -440,11 +497,11 @@ have any type: a text is shown as it is, a list of texts with a line for each,
 anything else as Unison writes it (`suswa.code.show`).
 
 **What a program may do** is the type that its `main` must fit,
-`'{Exception, Output, Memory, Knowledge, Web, Browser, Codebase} a`. The service answers these
+`'{Exception, Output, Memory, Knowledge, Web, Browser, Files, Codebase} a`. The service answers these
 abilities, and it alone decides which there are. `Knowledge` is the one of the
 section above, with the same limits, and `Knowledge.find` and
-`Knowledge.document` put its operations together. `Web` and `Browser` have
-sections of their own ([Web](#web), [Browser](#browser)). The others are:
+`Knowledge.document` put its operations together. `Web`, `Browser` and `Files` have
+sections of their own ([Web](#web), [Browser](#browser), [Files](#files-on-this-mac)). The others are:
 
 | Operation | Result |
 |---|---|
@@ -560,6 +617,7 @@ bazel run //:passkey -- remove <ID>    # also ends its sessions
 | `GET /chats/<number>` | `Read`: the chat with its last 50 turns |
 | `GET /chats/<number>/after/<turnId>` | `Read`: the same, with only turns newer than that one |
 | `GET /chats/<number>/prompts/<turnId>` | `Prompt`: what the model was given in that turn (see Prompts) |
+| `GET /chats/<number>/steps/<turnId>` | `Steps`: only what the model did in that turn, from the same file |
 | `POST /chats/<number>/messages` `{"key":.., "text":..}` | `Send`: answered once the message is on disk. `key` has 1 to 100 characters |
 | `POST /chats/<number>/notes` `{"from":.., "note":..}` | `Note`: a note's ID and Markdown. `note` is its ID, or if `from` is the ID of a note, what a link in that one says |
 | `POST /chats/<number>/retry` `{}` | `Retry`: starts a given-up turn again |
@@ -600,7 +658,9 @@ Who isn't on the Mac itself and hasn't signed in gets 401 (see [Signing in](#sig
 - `Service.live` holds what the model has written in each turn being worked on,
   in memory only. The HTTP library can't send a response piece by piece, so the
   page polls it. `reasoning` adds up over the turn's model calls; `text` is the
-  current call's, and is the answer only if that call uses no tool.
+  current call's, and is the answer only if that call uses no tool. `stage` goes
+  up when the kept prompt has more in it, so the page knows when to read the
+  turn's steps again.
 - The local agent answers in plain text: `loopConfig` sets `replyTool` to false.
   Servers hold a tool call back until it is complete, so an answer sent through
   the `reply` tool could not stream.
@@ -655,8 +715,12 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
   end. Answers from before anything was kept say so. The service sorts the kept
   prompt (`given.ofPrompt`).
 - While the model writes, the page shows its text as it comes. A small icon
-  above each answer, also for past turns, shows the reasoning as plain text. It
-  sits beside the question, so it takes no line of its own. The
+  above each answer, also for past turns, shows all that happened before it, in
+  order (`given.work`): the reasoning, what the model wrote between tool calls,
+  and each tool call, which opens to the program or arguments and the result. It
+  sits beside the question, so it takes no line of its own. The reasoning comes
+  with the chat, the rest is loaded when it is opened. Of a turn that was tried
+  again, it shows the last attempt. The
   page follows the end until the start of the answer reaches the top, and stops
   when the reader scrolls away or opens the reasoning.
 - An open turn and the closed one it becomes are the same element, so what the
@@ -664,8 +728,8 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
 
 ### Notes
 
-A note that a reply names opens beside the chat, or over it on a narrow screen. It can
-only be read.
+A note that a reply or a tool's result names opens beside the chat, or over it on a
+narrow screen. It can only be read.
 
 - **In a reply** (`note.cite`), the ID of a note in one of `SUSWA_VAULTS` is a link, also
   in code, as `[[ID#Heading]]` and as the address of a Markdown link. An ID of another
@@ -683,6 +747,8 @@ only be read.
 - **Any note in the listed vaults can be opened**, not only those that the model has read,
   by who may see the chat. That is one account so far. More accounts need a decision
   about the vaults first (see [Signing in](#signing-in)).
+- The icon in the bar over the note opens it in Obsidian. It appears once the note has
+  loaded, because only then is it clear which file a link leads to.
 - A vault that isn't open has to be opened first, so the page waits up to 60 seconds.
 
 ### Writing for the browser
@@ -737,14 +803,19 @@ only be read.
   because it needs Chrome.
 - `bazel test //:local_browser_test`: the same Chrome through the service, for a program in
   `run` and as a tool, with a scripted model. macOS only and manual.
+- `bazel test //:files_test`: awkward files read with macOS's programs: encodings, PDFs,
+  documents, folders, pipes, and secrets behind links. macOS only.
+- `bazel test //:local_files_test`: files found with the real Spotlight through the service,
+  for a program in `run` and as tools, with a scripted model. macOS only and manual: it makes
+  a folder in the home folder and waits for the index.
 - `bazel test //:local_code_test`: programs in `run`, with the real UCM: the
   example of the instructions, lookups, errors, and attempts to get out of the
   types, the compiler's sandbox and the check at loading. macOS only.
 - `bazel test //:local_code_limits_test`: endless loops in a program and in the
   compiler. macOS only.
 - `bazel test //:local_knowledge_test`: `search` and `read` with a
-  scripted model and a stand-in for Obsidian's program: ranking, a vault that
-  opens slowly, refused paths, page limits, and that nothing else is called.
+  scripted model and a stand-in for Obsidian's program: ranking, Obsidian not
+  running, a vault that opens slowly, refused paths, page limits, and that nothing else is called.
 - `bazel test //:local_swap_test`: a new version in the middle of
   a turn, with old and new pages in use; a broken one, one that doesn't fit, the
   way back to the first, other settings, and a restart.
