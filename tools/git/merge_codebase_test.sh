@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests merge-codebase.sh with the pinned UCM: a clean cross-project merge, a
-# new project, and a name conflict that must leave "ours" untouched.
+# new project, a library that one side replaced, and a name conflict that must
+# leave "ours" untouched.
 set -euo pipefail
 
 RUNFILES="${RUNFILES_DIR:-$0.runfiles}"
@@ -41,6 +42,39 @@ grep -q 'merge.fromTheirs = 2' <<< "${out}" || fail "theirs change missing: ${ou
 grep -q 'merge.fromOurs = 1' <<< "${out}" || fail "ours change missing: ${out}"
 grep -qE '^ +[0-9]+\. third$' <<< "${out}" || fail "new project missing: ${out}"
 ! grep -q 'incoming' <<< "${out}" || fail "temporary branch left behind: ${out}"
+
+# One side replaces a library under the same name: UCM keeps both versions, and the
+# driver reports it once, not again in later merges.
+library() {  # library NAME VALUE: install a version of the library `mergelib` in suswa
+  # Without a signature: the new project has no base library, so no name `Nat`.
+  printf 'mergelib.version = %s\n' "$2" > "${T}/lib.u"
+  printf 'load %s\nupdate\nswitch suswa/main\nlib.install.local mergelib/main mergelib_new\ndelete.namespace.force lib.mergelib\nmove.namespace lib.mergelib_new lib.mergelib\nls lib\nquit\n' \
+    "${T}/lib.u" | ucm "$1" -p mergelib/main > "${T}/library.log"
+  grep -qE ' mergelib\. ' "${T}/library.log" || fail "library not installed: $(cat "${T}/library.log")"
+}
+rm -rf "${T}/ours" "${T}/theirs"
+codebase ours
+printf 'project.create-empty mergelib\nquit\n' | ucm ours > /dev/null
+library ours 1
+cp -R "${T}/ours" "${T}/theirs"
+library ours 2
+add theirs suswa 'merge.fromTheirs : Nat\nmerge.fromTheirs = 2\n'
+"${DRIVER}" "$(db ours)" "$(db theirs)" 2> "${T}/library-merge.log" || fail "library merge exited $?"
+grep -q 'suswa now has two versions of the library mergelib:' "${T}/library-merge.log" \
+  || fail "two versions not reported: $(cat "${T}/library-merge.log")"
+# The two sides as reported, checked against the values.
+out="$(printf 'view lib.mergelib__0.mergelib.version\nview lib.mergelib__1.mergelib.version\nquit\n' | ucm ours -p suswa/main)"
+values="$(sed -nE 's/.*version = ([0-9]+)$/\1/p' <<< "${out}" | tr '\n' ' ')"
+case "${values}" in
+  "1 2 ") sides='mergelib__0 is from "theirs", mergelib__1 from "ours"' ;;
+  "2 1 ") sides='mergelib__0 is from "ours", mergelib__1 from "theirs"' ;;
+  *) fail "expected versions 1 and 2: ${out}" ;;
+esac
+grep -qF "${sides}" "${T}/library-merge.log" || fail "wrong sides, expected ${sides}: $(cat "${T}/library-merge.log")"
+add theirs suswa 'merge.later : Nat\nmerge.later = 3\n'
+"${DRIVER}" "$(db ours)" "$(db theirs)" 2> "${T}/later-merge.log" || fail "later merge exited $?"
+grep -q 'merged project suswa' "${T}/later-merge.log" || fail "$(cat "${T}/later-merge.log")"
+! grep -q 'two versions' "${T}/later-merge.log" || fail "reported again: $(cat "${T}/later-merge.log")"
 
 # Conflict: both sides change the same name.
 rm -rf "${T}/ours" "${T}/theirs"
