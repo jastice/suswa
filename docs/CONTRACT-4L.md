@@ -735,6 +735,8 @@ only be read.
 - **Any note in the listed vaults can be opened**, not only those that the model has read,
   by who may see the chat. That is one account so far. More accounts need a decision
   about the vaults first (see [Signing in](#signing-in)).
+- The icon in the bar over the note opens it in Obsidian. It appears once the note has
+  loaded, because only then is it clear which file a link leads to.
 - A vault that isn't open has to be opened first, so the page waits up to 60 seconds.
 
 ### Writing for the browser

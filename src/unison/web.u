@@ -193,6 +193,7 @@ unique[suswa.web.page.PageState] type suswa.web.page.PageState
         dragging: Boolean,
         errand: Optional Errand,
         following: Boolean,
+        found: Optional (Place, Text),
         invite: Optional Text,
         loaded: Boolean,
         note: Text,
@@ -500,7 +501,8 @@ All that the page knows:
   away from the end stops it, back to the end starts it again.
 * `prompt`: the turn whose prompt is open.
 * `vaults`: the vaults whose notes can be opened, and `reading` the notes that
-  are open, the last one first.
+  are open, the last one first. `found` is the note that was read last: how it
+  was asked for, and its ID.
 
 The text being written isn't in here: the browser has it, and the page asks for
 it when it is sent.
@@ -1182,7 +1184,7 @@ The panel "What the model was given" for a turn. `images` is where the pictures
 are.
 }}
 suswa.web.given.view :
-  Text -> Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Text -> Text -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.given.view images turn =
   do
     use Host written
@@ -1191,38 +1193,38 @@ suswa.web.given.view images turn =
     use Text ++
     use el div
     (answer, update) = useState do None
-    load : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+    load : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
     load = do
       got = Suspend.await (Host.ask (Prompt turn))
       update (_ -> Some got)
     useEffect load
     number = written Count
-    quiet : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    quiet : Text ->{Host, Parser, Held, Render {Host, Parser, Held}} ()
     quiet t = p [class "quiet"] do text t
     section :
       Text
       -> Text
-      -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
-      ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+      -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
+      ->{Host, Parser, Held, Render {Host, Parser, Held}} ()
     section name note body = details [] do
       el.summary [] do
         text name
         el.span [class "quiet"] do text note
       body()
-    picture : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    picture : Text ->{Host, Parser, Held, Render {Host, Parser, Held}} ()
     picture name =
       img
         [ attribute "src" (images ++ name)
         , attribute "alt" "Picture the model was given"
         ]
-    shown : Part ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    shown : Part ->{Host, Parser, Held, Render {Host, Parser, Held}} ()
     shown = cases
       Words t      -> text t
       Picture name -> picture name
-    part : [Part] ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    part : [Part] ->{Host, Parser, Held, Render {Host, Parser, Held}} ()
     part parts = div [class "part"] do foreach shown parts
     written' :
-      Text -> [[Part]] ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+      Text -> [[Part]] ->{Host, Parser, Held, Render {Host, Parser, Held}} ()
     written' name blocks =
       if List.isEmpty blocks then ()
       else
@@ -1291,6 +1293,7 @@ suswa.web.html.allows element name value =
     "align" -> on ["td", "th"] && contains value ["left", "right", "center"]
     "start" -> on ["ol"] && number
     "value" -> on ["li"] && number
+    "data-task" -> on ["li"] && contains value ["open", "done"]
     "open" -> on ["details"]
     "title" -> on ["abbr", "dfn"]
     "datetime" -> on ["time"]
@@ -1864,7 +1867,7 @@ suswa.web.markdown.blocks depth lines =
   use Nat * + < > min toText
   use Optional fold getOrElse
   use Text isEmpty
-  use block start starts
+  use block starts
   use markdown escape isBlank joined
   use suswa.web.markdown blocks
   tagged tag body =
@@ -1926,9 +1929,9 @@ suswa.web.markdown.blocks depth lines =
       match body with
         first +: rest ->
           match Text.take 4 first with
-            "[ ] " -> ("☐ ", trimStart (Text.drop 4 first) +: rest)
-            "[x] " -> ("☑ ", trimStart (Text.drop 4 first) +: rest)
-            "[X] " -> ("☑ ", trimStart (Text.drop 4 first) +: rest)
+            "[ ] " -> ("open", trimStart (Text.drop 4 first) +: rest)
+            "[x] " -> ("done", trimStart (Text.drop 4 first) +: rest)
+            "[X] " -> ("done", trimStart (Text.drop 4 first) +: rest)
             _      -> ("", body)
         _             -> ("", body)
     use Text ++
@@ -1939,7 +1942,8 @@ suswa.web.markdown.blocks depth lines =
           Some (first, more) -> first ++ more
           None               -> html
       else html
-    tagged "li" (mark ++ tight)
+    start = if mark === "" then "<li>" else "<li data-task=\"" ++ mark ++ "\">"
+    start ++ tight ++ "</li>"
   excerpt left seen rest =
     use List ++ size
     use Nat -
@@ -1990,7 +1994,7 @@ suswa.web.markdown.blocks depth lines =
     None            ->
       if isRule line then go left (out Text.++ "<hr>") rest
       else
-        match start line with
+        match block.start line with
           Some t | startsWith ">" t -> quote left out (line +: rest)
           _      -> notQuote left out line rest
   notHtml left out line rest =
@@ -2058,7 +2062,7 @@ suswa.web.markdown.blocks depth lines =
             None -> notHtml left out line rest
   quote left out ls =
     use Text ++ drop
-    quoted l = fold (do false) (startsWith ">") (start l)
+    quoted l = fold (do false) (startsWith ">") (block.start l)
     (body, after) =
       span (l -> quoted l || not (isBlank l) && not (starts l)) ls
     bare l =
@@ -2718,7 +2722,9 @@ test> suswa.web.markdown.toHtml.tests.examples =
     is
       "Steps:\n1. a\n\n   ```\n   x\n   ```\n2. b"
       "<p>Steps:</p><ol><li>a<pre><code>x\n</code></pre></li><li>b</li></ol>"
-    is "- [ ] a\n- [x] b\n\nend" "<ul><li>☐ a</li><li>☑ b</li></ul><p>end</p>"
+    is
+      "- [ ] a\n- [x] b\n\nend"
+      "<ul><li data-task=\"open\">a</li><li data-task=\"done\">b</li></ul><p>end</p>"
     is "It was in\n1999. A good year" "<p>It was in<br>1999. A good year</p>"
     is
       "> a\n> - b\n\nc"
@@ -3582,12 +3588,12 @@ suswa.web.Outgoing.json = cases
 Who has signed in, and the way out.
 }}
 suswa.web.page.accountView :
-  PageState -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  PageState -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.accountView page =
   do
     use Text ++
     (PageState p) = page
-    leave : '{Update, Held, Host, Parser} ()
+    leave : '{Update, Host, Parser, Held} ()
     leave =
       do page.change cases PageState p -> PageState p@{errand: Some Leaving}
     match p@account with
@@ -4278,7 +4284,7 @@ Change the page. What has to outlive it is kept, and if the reader follows what
 comes in, it scrolls ({PageState.follow}). Nothing happens if nothing changes.
 }}
 suswa.web.page.change :
-  (PageState -> PageState) ->{Update, Held, Host, Parser} ()
+  (PageState -> PageState) ->{Update, Host, Parser, Held} ()
 suswa.web.page.change f =
   use Host act keep
   before = page.current()
@@ -4298,7 +4304,7 @@ suswa.web.page.change f =
 What is in the chat.
 }}
 suswa.web.page.chatView :
-  Text -> PageState -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Text -> PageState -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.chatView images page =
   do
     use List foreach
@@ -4373,14 +4379,14 @@ suswa.web.page.chatView images page =
 Where a message is written.
 }}
 suswa.web.page.composeView :
-  Text -> PageState -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Text -> PageState -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.composeView images page =
   do
     use List +:
     use attr id
     use el div
     (PageState p) = page
-    typed : Text ->{Update, Held, Host, Parser} ()
+    typed : Text ->{Update, Host, Parser, Held} ()
     typed words = Host.keep "suswa.draft" (Json.toText (Json.text words))
     form
       [ id "compose"
@@ -4409,7 +4415,7 @@ suswa.web.page.composeView images page =
 What the page says about its connection.
 }}
 suswa.web.page.connectionView :
-  page.Connection -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  page.Connection -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.connectionView connection =
   do
     p [attr.id "link", attribute "role" "status"] do
@@ -4421,7 +4427,7 @@ suswa.web.page.connectionView connection =
           Render.text ("The service refused this device: " Text.++ why)
         Outdated ->
           use Render text
-          reload : '{Update, Held, Host, Parser} ()
+          reload : '{Update, Host, Parser, Held} ()
           reload = do Host.act Reload
           text "The service has a newer version than this page. "
           button [class "text", type' "button", onClick reload] do
@@ -4443,7 +4449,7 @@ The heading over the first turn of a day. `before` is when the turn before it
 closed, and `start` when this one was sent, in Unix milliseconds.
 }}
 suswa.web.page.dayView :
-  Optional Nat -> Nat -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Optional Nat -> Nat -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.dayView before start =
   do
     use Format Year
@@ -4467,25 +4473,25 @@ suswa.web.page.dayView before start =
 What the page shows to who hasn't signed in, or comes with an invitation.
 }}
 suswa.web.page.doorView :
-  PageState -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  PageState -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.doorView page =
   do
     use Render text
     use attr id
     use page change
     (PageState p) = page
-    start : Errand -> '{Update, Held, Host, Parser} ()
+    start : Errand -> '{Update, Host, Parser, Held} ()
     start errand =
       do
         change cases
           PageState p -> PageState p@{errand: Some errand, doorNote: ""}
-    leave : '{Update, Held, Host, Parser} ()
+    leave : '{Update, Host, Parser, Held} ()
     leave = do
       change cases PageState p -> PageState p@{invite: None, doorNote: ""}
       Host.act DropInvite
     busy = isSome p@errand
     choose :
-      Text -> Errand -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+      Text -> Errand -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
     choose label errand =
       do
         button
@@ -4523,7 +4529,7 @@ suswa.web.page.doorView page =
 {{
 Take a message back that the service refused, to edit it.
 }}
-suswa.web.page.edit : Outgoing ->{Update, Held, Host, Parser} ()
+suswa.web.page.edit : Outgoing ->{Update, Host, Parser, Held} ()
 suswa.web.page.edit message =
   (Outgoing m) = message
   (words, _) = readMessage m@text
@@ -4537,7 +4543,7 @@ Ask the service for the chat. With `anew`, not only for the turns after the
 ones that the page has.
 }}
 suswa.web.page.fetch :
-  Boolean ->{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+  Boolean ->{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.fetch anew =
   use Nat >=
   use page change
@@ -4560,7 +4566,7 @@ Send the messages of the outbox, oldest first. Returns what stopped it, if
 anything did: then the rest is sent later.
 }}
 suswa.web.page.flush :
-  '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} Optional Trouble
+  '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} Optional Trouble
 suswa.web.page.flush = do match nextLetter page.current() with
   None         -> None
   Some message ->
@@ -4576,7 +4582,7 @@ suswa.web.page.flush = do match nextLetter page.current() with
 {{
 What the page does about an event.
 }}
-suswa.web.page.handleEvent : page.Event ->{Update, Held, Host, Parser} ()
+suswa.web.page.handleEvent : page.Event ->{Update, Host, Parser, Held} ()
 suswa.web.page.handleEvent = cases
   Added files ->
     when (Boolean.not (isLocked page.current())) do
@@ -4639,7 +4645,7 @@ suswa.web.page.icon size path stroke =
 Do an errand at the door, and look at the service again.
 }}
 suswa.web.page.knock :
-  Errand -> '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+  Errand -> '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.knock errand =
   do
     use Host ask
@@ -4682,7 +4688,7 @@ suswa.web.page.letterView :
   Text
   -> Boolean
   -> Letter
-  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.letterView images online letter =
   do
     use Render text
@@ -4693,7 +4699,7 @@ suswa.web.page.letterView images online letter =
     match l@delivery with
       Rejected why ->
         p [class "under bad"] do
-          change : '{Update, Held, Host, Parser} ()
+          change : '{Update, Host, Parser, Held} ()
           change = do edit l@message
           text ("Not sent: " ++ why ++ ". ")
           button [class "text", type' "button", onClick change] do text "Edit"
@@ -4732,7 +4738,7 @@ suswa.web.page.messageView :
   Text
   -> Optional Nat
   -> Text
-  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.messageView images at text =
   do
     use List +:
@@ -4756,24 +4762,32 @@ suswa.web.page.messageView images at text =
 A note, or with `part` only the start of the section that is asked for.
 }}
 suswa.web.page.noteView :
-  Boolean -> Place -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Boolean -> Place -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.noteView part place =
   do
     use Nat +
     use Render text
     (tries, setTries) = useState do 0
-    again : '{Update, Held, Host, Parser} ()
+    again : '{Update, Host, Parser, Held} ()
     again = do setTries (n -> n + 1)
-    quiet : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
-    quiet t = p [class "quiet"] do text t
+    quiet : Text ->{Host, Parser, Held, Render {Host, Parser, Held}} ()
+    quiet t = el.p [class "quiet"] do text t
     region tries do
       (Place.Place at) = place
       (answer, update) = useState do None
-      load : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
-      load = do
-        got = Suspend.await (Host.ask (Note at@from at@note))
-        update (_ -> Some got)
-        if part then () else Host.act ShowHeading
+      load : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+      load =
+        do
+          got = Suspend.await (Host.ask (Note at@from at@note))
+          update (_ -> Some got)
+          if part then ()
+          else
+            match got with
+              Right (NoteView n) ->
+                page.change cases
+                  PageState p -> PageState p@{found: Some (place, n@id)}
+              Left _ -> ()
+            Host.act ShowHeading
       useEffect load
       match answer with
         None -> quiet "Loading the note"
@@ -4782,7 +4796,7 @@ suswa.web.page.noteView part place =
           quiet
             "The service has a newer version than this page. Reload the page."
         Some (Left _) ->
-          p [class "quiet"] do
+          el.p [class "quiet"] do
             text
               "The note can't be read. Obsidian may still be opening the vault. "
             button [class "text", type' "button", onClick again] do
@@ -4857,6 +4871,7 @@ suswa.web.page.PageState.fail trouble = cases
       PageState
         p@{ connection: connection,
           account: None,
+          found: None,
           loaded: false,
           open: None,
           problem: None,
@@ -5017,6 +5032,7 @@ suswa.web.page.PageState.new outbox shots =
       dragging: false,
       errand: None,
       following: true,
+      found: None,
       invite: None,
       loaded: false,
       note: "",
@@ -5178,13 +5194,13 @@ suswa.web.page.passageView :
   Text
   -> Place
   -> Text
-  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.passageView turn place words =
   do
     use page current
     (first, _) = useState do isNewest turn current()
     (opened, setOpened) = useState do isNewest turn current()
-    toggled : Boolean ->{Update, Held, Host, Parser} ()
+    toggled : Boolean ->{Update, Host, Parser, Held} ()
     toggled on = if on then setOpened (_ -> true) else ()
     details
       [ class "passage"
@@ -5199,9 +5215,9 @@ suswa.web.page.passageView turn place words =
 A link to a note, which opens beside the chat.
 }}
 suswa.web.page.placeView :
-  Place -> Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Place -> Text -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.placeView place words = do
-  go : '{Update, Held, Host, Parser} ()
+  go : '{Update, Host, Parser, Held} ()
   go = do page.read place
   button [class "cited", type' "button", onClick go] do Render.text words
 
@@ -5209,7 +5225,7 @@ suswa.web.page.placeView place words = do
 Why there is no answer, with a button to try again.
 }}
 suswa.web.page.problemView :
-  Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Text -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.problemView why = do
   el.div [class "problem"] do
     use Render text
@@ -5217,7 +5233,7 @@ suswa.web.page.problemView why = do
     details [] do
       el.summary [] do text "What went wrong"
       el.p [] do text why
-    again : '{Update, Held, Host, Parser} ()
+    again : '{Update, Host, Parser, Held} ()
     again = do page.change cases PageState p -> PageState p@{retrying: true}
     button [type' "button", onClick again] do text "Try again"
 
@@ -5227,13 +5243,13 @@ The box with what the model was given for a turn.
 suswa.web.page.promptView :
   Text
   -> Optional Text
-  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.promptView images turn =
   do
     use Render text
     use attr id
     use el div
-    closed : '{Update, Held, Host, Parser} ()
+    closed : '{Update, Host, Parser, Held} ()
     closed = do page.change cases PageState p -> PageState p@{prompt: None}
     dialog
       [ id "context"
@@ -5252,25 +5268,27 @@ suswa.web.page.promptView images turn =
 {{
 Open a note beside the chat.
 }}
-suswa.web.page.read : Place ->{Update, Held, Host, Parser} ()
+suswa.web.page.read : Place ->{Update, Host, Parser, Held} ()
 suswa.web.page.read place =
   page.change (turnTo place)
   Host.act FocusNote
 
 {{
-The notes that are open, beside the chat. The one opened last is shown.
+The notes that are open, beside the chat. The one opened last is shown, with
+the way to it in Obsidian once it is known which one it is.
 }}
 suswa.web.page.readerView :
-  [Place] -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
-suswa.web.page.readerView reading =
+  PageState -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
+suswa.web.page.readerView page =
   do
-    match reading with
+    use attr id
+    use el div
+    (PageState p) = page
+    match p@reading with
       [] -> ()
       place +: before ->
         (Place.Place at) = place
-        use attr id
-        use el div
-        back : '{Update, Held, Host, Parser} ()
+        back : '{Update, Host, Parser, Held} ()
         back =
           do
             page.change cases
@@ -5294,6 +5312,20 @@ suswa.web.page.readerView reading =
             when (Boolean.not (List.isEmpty before)) do
               control "Back to the note before" "M10 3L5 8l5 5" back
             h2 [id "reader-title"] do Render.text (note.name at@note)
+            match p@found with
+              Some (asked, found)| asked === place  ->
+                a
+                  [ attribute "href" (note.address found)
+                , attribute "title" "Open in Obsidian"
+                , attribute "aria-label" "Open in Obsidian"
+                ]
+                  do
+                  icon
+                    16
+                    "M9.3 1.5L4.6 5.4 5 9 2.6 12 6.6 14.5 11 14.3 13.4 10.2 12 5zM9.3 1.5L8.6 7.2 5 9M8.6 7.2L11 14.3M8.6 7.2L13.4 10.2"
+                    [("stroke-width", "1.1")]
+                    ()
+              _ -> ()
             control "Close the note" "M4 4l8 8M12 4l-8 8" stopReading
           div [id "reader-body"] do
             region (List.size before, place) (noteView false place)
@@ -5323,13 +5355,13 @@ suswa.web.page.reasoningView :
   Text
   -> Boolean
   -> Text
-  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.reasoningView turn live text =
   do
     use Text ++
     use el div
     name = "reasoning-" ++ turn
-    opened : Boolean ->{Update, Held, Host, Parser} ()
+    opened : Boolean ->{Update, Host, Parser, Held} ()
     opened on =
       if on then
         page.change cases PageState p -> PageState p@{following: false}
@@ -5360,7 +5392,7 @@ suswa.web.page.replyView :
   [Text]
   -> Text
   -> Text
-  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.replyView vaults turn text =
   do
     el.div [class "reply"] do
@@ -5376,7 +5408,7 @@ suswa.web.page.replyView vaults turn text =
 Start again a turn that was given up.
 }}
 suswa.web.page.retry :
-  '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+  '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.retry = do
   use page change
   set on = change cases PageState p -> PageState p@{retrying: on}
@@ -5390,7 +5422,7 @@ suswa.web.page.retry = do
 Send what there is to send, ask for news, and wait.
 }}
 suswa.web.page.round :
-  '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+  '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.round = do
   match page.flush() with
     None         -> page.fetch false
@@ -5414,7 +5446,7 @@ suswa.web.page.scrollTarget at full answer =
 The start of a section of a note, and a link to the rest.
 }}
 suswa.web.page.sectionView :
-  Place -> NoteView -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Place -> NoteView -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.sectionView place found =
   do
     (Place.Place at) = place
@@ -5439,7 +5471,7 @@ suswa.web.page.sectionView place found =
 {{
 Send the message being written.
 }}
-suswa.web.page.send : '{Update, Held, Host, Parser} ()
+suswa.web.page.send : '{Update, Host, Parser, Held} ()
 suswa.web.page.send = do
   use Host act
   use List size
@@ -5459,16 +5491,16 @@ suswa.web.page.send = do
 A picture of the message being written.
 }}
 suswa.web.page.shotView :
-  Text -> Shot -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Text -> Shot -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.shotView images shot =
   do
     use Text ++
-    remove : '{Update, Held, Host, Parser} ()
+    remove : '{Update, Host, Parser, Held} ()
     remove = do
       page.change (PageState.drop shot "")
       Host.act FocusMessage
     arrive :
-      Nat -> '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+      Nat -> '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
     arrive file = do upload file
     isLoading = match shot with
       Loading _ -> true
@@ -5514,7 +5546,7 @@ suswa.web.page.start base element =
 {{
 Close the notes, and go back to the message being written.
 }}
-suswa.web.page.stopReading : '{Update, Held, Host, Parser} ()
+suswa.web.page.stopReading : '{Update, Host, Parser, Held} ()
 suswa.web.page.stopReading = do
   page.change cases PageState p -> PageState p@{reading: []}
   if hasKeyboard then Host.act FocusMessage else ()
@@ -5690,13 +5722,17 @@ test> suswa.web.page.tests.opensNotes =
     press "life:travel/Kenya.md"
     List.foreach
       (shows true)
-      [ "life:travel/Kenya.md Open in Obsidian"
-      , "Propertiestag: x"
+      [ "life:travel/Kenya.mdPropertiestag: x"
       , "<h1>Flight</h1><p>soon</p><h1>Visa</h1>"
       ]
     (Stand s) = seen()
     ensureEqual (takeEnd 1 s@asked) ["note  life:travel/Kenya.md"]
     ensureEqual (takeEnd 2 s@acts) [FocusNote, ShowHeading]
+    leads _ =
+      List.flatMap
+        (valuesForAttribute (Unqualified "href"))
+        (Stream.toList (findAll (hasTagName "a")))
+    ensureEqual leads() ["obsidian://open?vault=life&file=travel%2fKenya.md"]
     press "the cheese"
     (Stand s) = seen()
     ensureEqual (takeEnd 1 s@asked) ["note life:travel/Kenya.md Cheese"]
@@ -5747,7 +5783,7 @@ pictures.
 suswa.web.page.tests.play :
   [Letter]
   -> Stand
-  -> '{Exception, Each, Random, TestUI {Held, Stage, Host, Parser}} ()
+  -> '{Exception, Each, Random, TestUI {Stage, Host, Parser, Held}} ()
   -> [Result]
 suswa.web.page.tests.play letters stand body =
   playFrom (PageState.new letters []) stand body
@@ -5758,19 +5794,19 @@ The same for a page that starts in this state.
 suswa.web.page.tests.playFrom :
   PageState
   -> Stand
-  -> '{Exception, Each, Random, TestUI {Held, Stage, Host, Parser}} ()
+  -> '{Exception, Each, Random, TestUI {Stage, Host, Parser, Held}} ()
   -> [Result]
 suswa.web.page.tests.playFrom first stand body =
-  provider : Provider (Scope s) {Held, Stage, Host, Parser}
+  provider : Provider (Scope s) {Stage, Host, Parser, Held}
   provider = holding first <&> stage stand
   app.verify provider do
-    ui : '{Held, Stage, Host, Parser, Render {Held, Stage, Host, Parser}} ()
+    ui : '{Stage, Host, Parser, Held, Render {Stage, Host, Parser, Held}} ()
     ui = coerceAbilities (page.view "/v/x/")
     TestUI.render ui
     body()
 
 suswa.web.page.tests.press :
-  Text ->{Exception, TestUI {Held, Stage, Host, Parser}} ()
+  Text ->{Exception, TestUI {Stage, Host, Parser, Held}} ()
 suswa.web.page.tests.press label =
   isIt n =
     hasTagName "button" n
@@ -5820,7 +5856,7 @@ test> suswa.web.page.tests.retries =
 {{
 The page's rest ends, and it asks the service again.
 }}
-suswa.web.page.tests.ring : '{TestUI {Held, Stage, Host, Parser}} ()
+suswa.web.page.tests.ring : '{TestUI {Stage, Host, Parser, Held}} ()
 suswa.web.page.tests.ring = do evaluate do Stage.ring
 
 test> suswa.web.page.tests.scrolls = test.verify do
@@ -5833,7 +5869,7 @@ test> suswa.web.page.tests.scrolls = test.verify do
 {{
 What the {type Stand} has now.
 }}
-suswa.web.page.tests.seen : '{TestUI {Held, Stage, Host, Parser}} Stand
+suswa.web.page.tests.seen : '{TestUI {Stage, Host, Parser, Held}} Stand
 suswa.web.page.tests.seen = do evaluate do Stage.seen
 
 test> suswa.web.page.tests.sends = 
@@ -5866,11 +5902,11 @@ test> suswa.web.page.tests.sends =
     ensureEqual (List.size (Stream.toList (findAll (hasClass "mine")))) 1
 
 suswa.web.page.tests.set :
-  (Stand -> Stand) ->{TestUI {Held, Stage, Host, Parser}} ()
+  (Stand -> Stand) ->{TestUI {Stage, Host, Parser, Held}} ()
 suswa.web.page.tests.set f = evaluate do Stage.set f
 
 suswa.web.page.tests.shows :
-  Boolean -> Text ->{Exception, TestUI {Held, Stage, Host, Parser}} ()
+  Boolean -> Text ->{Exception, TestUI {Stage, Host, Parser, Held}} ()
 suswa.web.page.tests.shows yes t =
   all = innerText dom
   test.ensureEqual (Text.contains t all, t, all) (yes, t, all)
@@ -6166,7 +6202,7 @@ test> suswa.web.page.tests.staysWithReader =
 Something happens to the page.
 }}
 suswa.web.page.tests.tell :
-  page.Event ->{TestUI {Held, Stage, Host, Parser}} ()
+  page.Event ->{TestUI {Stage, Host, Parser, Held}} ()
 suswa.web.page.tests.tell e = evaluate do Stage.tell e
 
 test> suswa.web.page.tests.troubles = 
@@ -6208,7 +6244,7 @@ suswa.web.page.turnView :
   -> Optional Nat
   -> Boolean
   -> ClosedTurn
-  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.turnView images vaults before live turn =
   do
     use Boolean not
@@ -6218,7 +6254,7 @@ suswa.web.page.turnView images vaults before live turn =
     start = match t@messages with
       m +: _ -> date m * 1000
       _      -> t@closedAt
-    show : '{Update, Held, Host, Parser} ()
+    show : '{Update, Host, Parser, Held} ()
     show = do
       page.change cases PageState p -> PageState p@{prompt: Some t@name}
       Host.act ShowPrompt
@@ -6255,7 +6291,7 @@ suswa.web.page.turnView images vaults before live turn =
 Store a picked file, and send the message if that waited for it.
 }}
 suswa.web.page.upload :
-  Nat ->{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+  Nat ->{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.upload file =
   use Suspend await
   use Text ++
@@ -6281,16 +6317,16 @@ The page. `base` is where the service answers this version of it, `/` or
 `/v/<version>/`.
 }}
 suswa.web.page.view :
-  Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Text -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.view base =
   do
     use Text ++
     images = base ++ "images/"
     page = useSingleton (a -> Held.access a)
     (PageState p) = page
-    begin : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+    begin : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
     begin = do page.begin()
-    listen : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+    listen : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
     listen = do handleEvent (Suspend.await Host.nextEvent)
     useEffect begin
     useEffect do forever page.round
@@ -6307,26 +6343,22 @@ suswa.web.page.view base =
     when (isLocked page) do doorView page ()
     chatView images page ()
     composeView images page ()
-    readerView p@reading ()
+    readerView page ()
     promptView images p@prompt ()
 
 {{
-All of a note, with the way to it in Obsidian.
+All of a note.
 }}
 suswa.web.page.wholeView :
-  Text -> NoteView -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Text -> NoteView -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.wholeView heading found =
   do
-    use Render text
+    use List ++
     (NoteView n) = found
     shown = useMemo do
-      use List ++
       (front, body) = note.parts n@text
       properties front ++ markHeading heading (note.clean n@id body)
-    p [class "quiet"] do
-      use Text ++
-      text (n@id ++ " ")
-      a [attribute "href" (note.address n@id)] do text "Open in Obsidian"
+    p [class "quiet"] do Render.text n@id
     el.div
       [class "reply"] (html.view (_ to words -> placeView to words ()) shown)
 
@@ -6354,11 +6386,11 @@ suswa.web.page.workText since now = cases
 For how long the open turn has been worked on, second by second.
 }}
 suswa.web.page.workView :
-  Nat -> OpenView -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  Nat -> OpenView -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.workView since open = do
   el.div [class "work", attribute "aria-live" "off"] do
     (now, setNow) = useState do Host.now
-    tick : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+    tick : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
     tick = do
       Suspend.await (Host.sleep 1000)
       n = Host.now
@@ -6675,6 +6707,9 @@ suswa.web.tests.replies.known =
     )
   , ( "- a\n- b\n  - c\n  - d\n- e"
     , "<ul><li>a</li><li>b<ul><li>c</li><li>d</li></ul></li><li>e</li></ul>"
+    )
+  , ( "- [ ] a\n\n- [x] b"
+    , "<ul><li data-task=\"open\"><p>a</p></li><li data-task=\"done\"><p>b</p></li></ul>"
     )
   , ("3. a\n4. b", "<ol start=\"3\"><li>a</li><li>b</li></ol>")
   , ( "> a\n> - b\n\nc"

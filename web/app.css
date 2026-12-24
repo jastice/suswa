@@ -142,6 +142,19 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .reply :is(ul, ol) { padding-left: 1.5em; }
 .reply li { margin: 3px 0; }
 .reply li > :is(ul, ol) { margin: 3px 0; }
+.reply li > p { margin: 0 0 6px; }
+/* A task: its box stands where the bullet would be. */
+.reply li[data-task] { position: relative; list-style: none; }
+.reply li[data-task]::before {
+  content: ""; position: absolute; left: -1.4em; top: .27em; width: 1em; height: 1em;
+  border: 1.5px solid var(--soft); border-radius: 4px;
+}
+.reply li[data-task="open"]::before { content: "" / "To do:"; }
+.reply li[data-task="done"]::before { content: "" / "Done:"; border-color: var(--accent); background: var(--accent); }
+.reply li[data-task="done"]::after {
+  content: ""; position: absolute; left: -1.05em; top: .39em; width: .28em; height: .56em;
+  border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
 .reply dt { font-weight: 600; } .reply dd { margin: 0 0 6px 1.2em; }
 .reply a { color: var(--accent); text-underline-offset: 2px; }
 .cited {
@@ -224,15 +237,14 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 #reader:focus { outline: none; }
 #reader-head { display: flex; align-items: center; gap: 8px; padding: 8px 16px 7px; border-bottom: 1px solid var(--line); }
 #reader-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#reader-head button {
+#reader-head :is(button, a) {
   flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
   background: none; color: var(--soft); cursor: pointer;
 }
-#reader-head button:is(:hover, :focus-visible) { background: var(--code); color: var(--ink); }
+#reader-head :is(button, a):is(:hover, :focus-visible) { background: var(--code); color: var(--ink); }
 #reader-body { flex: 1; min-height: 0; padding: 12px 16px calc(28px + env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
 #reader .quiet { margin: 0 0 14px; }
-#reader .quiet a { color: var(--accent); }
-@media (pointer: coarse) { #reader-head button { width: 44px; height: 44px; } }
+@media (pointer: coarse) { #reader-head :is(button, a) { width: 44px; height: 44px; } }
 @media (min-width: 960px) {
   body:has(> #reader) {
     --pane: min(42vw, 640px); --col: min(720px, 100vw - var(--pane) - 32px);
