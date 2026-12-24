@@ -80,7 +80,7 @@ unique[suswa.web.Invitation] type suswa.web.Invitation
   = Invitation {account: Text, challenge: Text, known: [Bytes], name: Text}
 
 unique[suswa.web.markdown.Bracket] type suswa.web.markdown.Bracket
-  = Bracket {before: [Piece], image: Boolean, linked: Boolean}
+  = Bracket {before: [markdown.Piece], image: Boolean, linked: Boolean}
 
 unique[suswa.web.markdown.Piece] type suswa.web.markdown.Piece
   = Markup Text
@@ -2043,7 +2043,14 @@ suswa.web.markdown.inline text =
     "<a href=\"" Text.++ escape to Text.++ "\">" Text.++ body Text.++ "</a>"
   done pieces html = if html === "" then pieces else pieces :+ Markup html
   go :
-    Char -> [Bracket] -> Boolean -> Set Text -> [Piece] -> Text -> Text -> Text
+    Char
+    -> [Bracket]
+    -> Boolean
+    -> Set Text
+    -> [markdown.Piece]
+    -> Text
+    -> Text
+    -> Text
   go before open linked missing pieces html rest =
     use Boolean not
     use Char toText
@@ -2517,7 +2524,7 @@ suswa.web.markdown.names t = Set.fromList (Text.split ?\s t)
 Pair the runs of `*`, `_` and `~` and write everything as HTML. A closing run
 takes the nearest open run of its character, and what is left over stays text.
 }}
-suswa.web.markdown.pair : [Piece] -> Text
+suswa.web.markdown.pair : [markdown.Piece] -> Text
 suswa.web.markdown.pair pieces =
   use List +:
   use Map getOrElse insert

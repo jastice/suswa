@@ -95,6 +95,9 @@ over memory.
 - Declare new unique types and abilities with the full name as ID, e.g.
   `unique[suswa.mem.Note] type suswa.mem.Note`. `update` keeps the ID a type
   already has, so it has to be right the first time.
+  Add a new type in an `update` of its own, before the code that uses it: in one
+  `update` with changes to existing code it gets a random ID, and only
+  `//:src_rebuild_test` notices.
 - Validate with `bazel test //...` (Unison tests + export freshness).
 - Git merges of the codebase go through UCM (`tools/git/merge-codebase.sh`);
   run `tools/git/install.sh` once per clone.
