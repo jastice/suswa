@@ -601,7 +601,7 @@ suswa.local.api.sameOrigin s req =
 {{
 The headers of every answer: no guessing of content types, no use by pages of
 other sites, no address passed on to a site a link leads to, and no copy in the
-browser's cache.
+browser's cache. The page's own files are an exception ({swap.keepable}).
 }}
 suswa.local.api.secured : HttpResponse -> HttpResponse
 suswa.local.api.secured r =
@@ -2939,7 +2939,7 @@ suswa.local.e2e.scripted rand view =
           input = Json.object [("text", Json.text ("answer " ++ n))]
           answer conn req [e2e.toolUse ("t" ++ n) name input] "tool_use"
         else
-          ids = marks (blocksText messages)
+          ids = e2e.marks (blocksText messages)
           said = "a summary of " ++ Text.join " " ids
           answer conn req [textBlock said] "end_turn")
 
@@ -3638,7 +3638,7 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
   use Service kill start until
   use Text join
   use e2e.Step Said
-  use testing capture
+  use testing capture header
   check = testing.check
   str = json.str
   at = json.at
@@ -3654,7 +3654,7 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
         let
           use Text ++
           n = e2e.next asked
-          key = getOrElse "" (testing.header "x-api-key" (Req.headers req))
+          key = getOrElse "" (header "x-api-key" (Req.headers req))
           write keys (read keys :+ key)
           [ Said ("answer " ++ Nat.toText n ++ " ")
           , Hold do awaitFlag "the model to go on" go
@@ -3751,6 +3751,15 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
     check
       (text ("/v/" ++ old ++ "/app.js") === script)
       "the old page's script changed"
+    mayKeep v =
+      Optional.exists
+        (contains "immutable")
+        (header
+          "cache-control" (Resp.headers (get ("/v/" ++ v ++ "/app.js") [])))
+    check (mayKeep old && mayKeep new) "the browser may not keep the scripts"
+    check
+      (not (mayKeep "0123456789ab"))
+      "the browser may keep a script under a version that it isn't from"
     foreach
       (v ->
         check
@@ -6156,6 +6165,24 @@ suswa.local.swap.idOf p page =
   Text.take 12 (Bytes.toHex (hashBytes Sha2_256 both))
 
 {{
+Let the browser keep a file of the page that was asked for by the version it is
+from: what `/v/<id>/app.js` names never changes. The browser then also keeps
+what it compiled of it. It may not keep the answer for a version that is gone,
+which is from another one (`id`), nor anything else.
+}}
+suswa.local.swap.keepable : Text -> HttpRequest -> HttpResponse -> HttpResponse
+suswa.local.swap.keepable id req response =
+  isFile path =
+    path !== [""] && List.any (cases (p, _, _) -> p === path) pageFiles
+  match segments (URI.path (HttpRequest.uri req)) with
+    "v" +: (named +: path)| named === id && isFile path
+      && Status.code (HttpResponse.status response) === 200  ->
+      HttpResponse.headers.modify
+        (setValues "Cache-Control" ["private, max-age=31536000, immutable"])
+        response
+    _ -> response
+
+{{
 A request for `/health` from the same sender: a version answers it with 200 if
 the sender may use the service.
 }}
@@ -6286,7 +6313,7 @@ suswa.local.swap.serve port dir page first =
           if Status.code (HttpResponse.status a) === 200 then None else Some a
       match gate with
         Some a -> a
-        None   -> r@answer req2
+        None   -> swap.keepable id2 req (r@answer req2)
     match catchAll run with
       Right a -> a
       Left e  ->
@@ -6343,6 +6370,30 @@ suswa.local.swap.tests.io.file = do
     labeled "other bytes" do ensure (refused (toUtf8 "hello"))
     labeled "cut short" do ensure (refused (Bytes.take 1000 bytes))
     labeled "another contract" do ensure (refused (encodeWith ([], []) p page))
+
+test> suswa.local.swap.tests.keepable = 
+  test.verify do
+    use test ensureEqual
+    kept version path status =
+      use Text ++
+      req = HttpRequest.get (URI.parse ("http://127.0.0.1:8790" ++ path))
+      response = secured status
+      getValues
+        "Cache-Control"
+        (HttpResponse.headers (swap.keepable version req response))
+    page = HttpResponse.ok Body.empty
+    never = ["no-store"]
+    ensureEqual
+      (kept "aa" "/v/aa/app.wasm" page)
+      ["private, max-age=31536000, immutable"]
+    labeled "a version that is gone" do
+      ensureEqual (kept "bb" "/v/aa/app.wasm" page) never
+    labeled "refused" do
+      ensureEqual
+        (kept "aa" "/v/aa/app.js" (api.error 403 "not allowed")) never
+    List.foreach
+      (path -> labeled path do ensureEqual (kept "aa" path page) never)
+      ["/", "/app.js", "/v/aa/", "/v/aa/chats/1", "/v/aa/images/x.png"]
 
 test> suswa.local.swap.tests.routes = 
   test.verify do

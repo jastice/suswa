@@ -1344,18 +1344,19 @@ The alignments that the line under a table's head gives, if it is one.
 }}
 suswa.web.markdown.block.alignments : Text -> Optional [Text]
 suswa.web.markdown.block.alignments line =
-  use Pattern optional
-  dashes =
-    Pattern.join
-      [optional (literal ":"), some (literal "-"), optional (literal ":")]
   alignment c =
     if endsWith ":" c then if startsWith ":" c then "center" else "right"
     else ""
   if Text.contains "-" line then
     cs = cells line
-    if List.all (isFullMatch dashes) cs then Some (List.map alignment cs)
-    else None
+    if List.all (isMatch dashes) cs then Some (List.map alignment cs) else None
   else None
+
+suswa.web.markdown.block.alignments.dashes : Pattern Text
+suswa.web.markdown.block.alignments.dashes =
+  use Pattern optional
+  Pattern.join
+    [optional (literal ":"), some (literal "-"), optional (literal ":"), eof]
 
 {{
 The cells of a table's row. A `|` in code or after a backslash doesn't end one.
@@ -1365,9 +1366,8 @@ suswa.web.markdown.block.cells line =
   use Boolean not
   use List :+
   use Text ++ drop
-  plain = Pattern.capture (some (notCharIn [?\\, ?|, ?`]))
   go row cell code rest =
-    match Pattern.run plain rest with
+    match Pattern.run cells.plain rest with
       Some ([t], more) -> go row (cell ++ t) code more
       _ ->
         match Text.uncons rest with
@@ -1381,6 +1381,10 @@ suswa.web.markdown.block.cells line =
           Some (c, more) -> go row (cell ++ Char.toText c) code more
   t = trim line
   List.map trim (go [] "" false (if startsWith "|" t then drop 1 t else t))
+
+suswa.web.markdown.block.cells.plain : Pattern Text
+suswa.web.markdown.block.cells.plain =
+  Pattern.capture (some (notCharIn [?\\, ?|, ?`]))
 
 {{
 Whether a line closes a code block that `marks` opened.
@@ -1401,54 +1405,55 @@ fence, and the language after them.
 }}
 suswa.web.markdown.block.fence : Text -> Optional (Nat, Text, Text)
 suswa.web.markdown.block.fence line =
-  use Pattern capture run
-  p =
-    Pattern.join
-      [ capture
-          (Pattern.or (atLeast 3 (literal "`")) (atLeast 3 (literal "~")))
-      , many space
-      , capture (many (notCharIn [?`]))
-      , eof
-      ]
-  language =
-    capture
-      (Pattern.replicate
-        1
-        30
-        (charIn
-          (toCharList
-            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+#.-")))
-  match block.start line with
-    None   -> None
-    Some t ->
-      match run p t with
-        Some ([marks, info], _) ->
-          name = match run language info with
-            Some ([l], _) -> l
-            _             -> ""
-          Some (indentOf line, marks, name)
-        _                       -> None
+  match Optional.flatMap (Pattern.run opening) (block.start line) with
+    Some ([marks, info], _) ->
+      name = match Pattern.run language info with
+        Some ([l], _) -> l
+        _             -> ""
+      Some (indentOf line, marks, name)
+    _                       -> None
+
+suswa.web.markdown.block.fence.language : Pattern Text
+suswa.web.markdown.block.fence.language =
+  Pattern.capture
+    (Pattern.replicate
+      1
+      30
+      (charIn
+        (toCharList
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+#.-")))
+
+suswa.web.markdown.block.fence.opening : Pattern Text
+suswa.web.markdown.block.fence.opening =
+  use Pattern capture
+  Pattern.join
+    [ capture (Pattern.or (atLeast 3 (literal "`")) (atLeast 3 (literal "~")))
+    , many space
+    , capture (many (notCharIn [?`]))
+    , eof
+    ]
 
 {{
 The level and text of a heading line.
 }}
 suswa.web.markdown.block.heading : Text -> Optional (Nat, Text)
 suswa.web.markdown.block.heading line =
-  match block.start line with
-    None -> None
-    Some t ->
-      use Nat < >
-      use Text isEmpty size
-      level = size (Text.takeWhile (c -> c === ?#) t)
-      rest = Text.drop level t
-      begins =
-        isEmpty rest || isFullMatch (Pattern.join [space, many anyChar]) rest
-      if level === 0 || level > 6 || Boolean.not begins then None
-      else
-        title = trim rest
-        bare = Text.dropEndWhile (c -> c === ?#) title
-        closed = size bare < size title && (isEmpty bare || endsWith " " bare)
-        Some (level, if closed then trimEnd bare else title)
+  match Optional.flatMap (Pattern.run heading.marks) (block.start line) with
+    Some ([marks], rest) ->
+      use Nat <
+      use Text size
+      title = trim rest
+      bare = Text.dropEndWhile (c -> c === ?#) title
+      closed = size bare < size title && (bare === "" || endsWith " " bare)
+      Some (size marks, if closed then trimEnd bare else title)
+    _                    -> None
+
+suswa.web.markdown.block.heading.marks : Pattern Text
+suswa.web.markdown.block.heading.marks =
+  Pattern.join
+    [ Pattern.capture (Pattern.replicate 1 6 (literal "#"))
+    , Pattern.or eof (lookahead space)
+    ]
 
 {{
 The element, or `!--`, with which a line starts a block of HTML.
@@ -1483,7 +1488,6 @@ suswa.web.markdown.block.htmlEnd :
   Nat -> Text -> [Text] -> (Nat, [Text], [Text])
 suswa.web.markdown.block.htmlEnd left name lines =
   use Int +
-  use Pattern join
   use Text contains
   blank = List.span (l -> Boolean.not (markdown.isBlank l)) (List.drop 1 lines)
   toBlank left =
@@ -1506,33 +1510,35 @@ suswa.web.markdown.block.htmlEnd left name lines =
       || name === "summary" then toBlank left
     else
       use Text ++
-      ends = Pattern.or space (charIn [?>, ?/])
-      open = join [literal ("<" ++ name), lookahead ends]
-      close = join [literal ("</" ++ name), lookahead ends]
-      count p line =
-        Nat.toInt (List.size (captureAll (Pattern.capture p) line))
+      isTag start t =
+        startsWith start t && isMatch afterName (Text.drop (Text.size start) t)
+      count start tags = Nat.toInt (List.size (List.filter (isTag start) tags))
       search
         (depth line ->
           (if contains "<" line then
-            lower = Text.toLowercase line
-            depth + count open lower + Int.negate (count close lower)
+            tags = List.drop 1 (Text.split ?< (Text.toLowercase line))
+            depth + count name tags + Int.negate (count ("/" ++ name) tags)
           else depth))
+
+suswa.web.markdown.block.htmlEnd.afterName : Pattern Text
+suswa.web.markdown.block.htmlEnd.afterName = Pattern.or space (charIn [?>, ?/])
 
 {{
 Whether a line is a rule: at least three of `-`, `*` or `_`, and nothing else.
 }}
 suswa.web.markdown.block.isRule : Text -> Boolean
-suswa.web.markdown.block.isRule line =
-  match block.start line with
-    None -> false
-    Some t ->
-      use Nat >=
-      use Text filter
-      marks = filter (c -> Boolean.not (isWhitespace c)) t
-      match Text.head marks with
-        Some c| c === ?- || c === ?* || c === ?_  ->
-          Text.size marks >= 3 && Text.isEmpty (filter (x -> x !== c) marks)
-        _ -> false
+suswa.web.markdown.block.isRule line = isMatch isRule.pattern line
+
+suswa.web.markdown.block.isRule.pattern : Pattern Text
+suswa.web.markdown.block.isRule.pattern =
+  use Pattern join or
+  marks c = atLeast 3 (join [literal c, many space])
+  join
+    [ start.indent
+    , many space
+    , or (marks "-") (or (marks "*") (marks "_"))
+    , eof
+    ]
 
 {{
 The marker of a list item, the spaces after it and the item's first line, all
@@ -1540,22 +1546,21 @@ after the spaces before the marker.
 }}
 suswa.web.markdown.block.item : Text -> Optional (Text, Text, Text)
 suswa.web.markdown.block.item line =
+  match Optional.flatMap (Pattern.run item.pattern) (block.start line) with
+    Some ([mark, space], rest) -> Some (mark, space, rest)
+    _                          -> None
+
+suswa.web.markdown.block.item.pattern : Pattern Text
+suswa.web.markdown.block.item.pattern =
   use Pattern capture join or
   marker =
     or
       (charIn [?-, ?*, ?+])
       (join [Pattern.replicate 1 9 patterns.digit, charIn [?., ?)]])
-  p =
-    join
-      [ capture marker
-      , or (capture (some patterns.space)) (join [capture Pattern.empty, eof])
-      ]
-  match block.start line with
-    None   -> None
-    Some t ->
-      match Pattern.run p t with
-        Some ([mark, space], rest) -> Some (mark, space, rest)
-        _                          -> None
+  join
+    [ capture marker
+    , or (capture (some space)) (join [capture Pattern.empty, eof])
+    ]
 
 {{
 What a list is made of, by the marker of an item: `-`, `*` and `+` make
@@ -1576,32 +1581,35 @@ block: with four, it is code.
 }}
 suswa.web.markdown.block.start : Text -> Optional Text
 suswa.web.markdown.block.start line =
-  use Nat <
-  n = indentOf line
-  if n < 4 then Some (Text.drop n line) else None
+  Optional.map Tuple.at2 (Pattern.run start.indent line)
+
+suswa.web.markdown.block.start.indent : Pattern Text
+suswa.web.markdown.block.start.indent =
+  Pattern.join
+    [Pattern.replicate 0 3 (literal " "), negativeLookahead (literal " ")]
 
 {{
 Whether a line starts a block, and so ends a paragraph.
 }}
 suswa.web.markdown.block.starts : Text -> Boolean
 suswa.web.markdown.block.starts line =
-  use Boolean not
-  use Text isEmpty
-  list =
+  list _ =
     match item line with
       Some (mark, space, rest) ->
-        not (isEmpty space) && not (isEmpty rest)
+        space !== "" && rest !== ""
           && (Text.size mark === 1 || mark === "1." || mark === "1)")
       None -> false
-  match Optional.flatMap Text.head (block.start line) with
-    None -> false
-    Some c ->
-      if List.contains c (toCharList "`~#>-*_+1<") then
-        c === ?> || isSome (fence line) || isSome (block.heading line)
-          || isRule line
-          || list
-          || isSome (block.html line)
-      else false
+  isMatch starts.first line
+    && (Optional.exists (startsWith ">") (block.start line)
+      || isSome (fence line)
+      || isSome (block.heading line)
+      || isRule line
+      || list()
+      || isSome (block.html line))
+
+suswa.web.markdown.block.starts.first : Pattern Text
+suswa.web.markdown.block.starts.first =
+  Pattern.join [start.indent, charIn (toCharList "`~#>-*_+1<")]
 
 {{
 The elements that start a block of HTML at the start of a line.
@@ -1617,11 +1625,17 @@ level.
 }}
 suswa.web.markdown.block.underline : Text -> Optional Nat
 suswa.web.markdown.block.underline line =
-  match Optional.map trimEnd (block.start line) with
-    Some t| Boolean.not (Text.isEmpty t)  ->
-      if isFullMatch (some (literal "=")) t then Some 1
-      else if isFullMatch (some (literal "-")) t then Some 2 else None
-    _ -> None
+  match Optional.flatMap (Pattern.run underline.pattern) (block.start line) with
+    Some ([marks], _) -> Some (if startsWith "=" marks then 1 else 2)
+    _                 -> None
+
+suswa.web.markdown.block.underline.pattern : Pattern Text
+suswa.web.markdown.block.underline.pattern =
+  Pattern.join
+    [ Pattern.capture (Pattern.or (some (literal "=")) (some (literal "-")))
+    , many space
+    , eof
+    ]
 
 {{
 Lines of Markdown as HTML, `depth` levels into quotes and lists. A block of
@@ -2085,17 +2099,19 @@ The text up to the next run of exactly `n` backticks, and what follows it.
 }}
 suswa.web.markdown.inline.codeEnd : Nat -> Text -> Optional (Text, Text)
 suswa.web.markdown.inline.codeEnd n text =
-  use Pattern capture
   use Text ++
-  ticks = capture (some (literal "`"))
-  other = capture (many (notCharIn [?`]))
   go acc rest =
-    match Pattern.run (Pattern.join [other, ticks]) rest with
+    match Pattern.run codeEnd.next rest with
       Some ([before, run], after) ->
         if Text.size run === n then Some (acc ++ before, after)
         else go (acc ++ before ++ run) after
       _ -> None
   go "" text
+
+suswa.web.markdown.inline.codeEnd.next : Pattern Text
+suswa.web.markdown.inline.codeEnd.next =
+  use Pattern capture
+  Pattern.join [capture (many (notCharIn [?`])), capture (some (literal "`"))]
 
 suswa.web.markdown.inline.patterns.address : Pattern Text
 suswa.web.markdown.inline.patterns.address =
@@ -2325,7 +2341,10 @@ suswa.web.markdown.inline.until end text =
     (Text.indexOf end text)
 
 suswa.web.markdown.isBlank : Text -> Boolean
-suswa.web.markdown.isBlank line = isFullMatch (many space) line
+suswa.web.markdown.isBlank line = isMatch isBlank.pattern line
+
+suswa.web.markdown.isBlank.pattern : Pattern Text
+suswa.web.markdown.isBlank.pattern = Pattern.join [many space, eof]
 
 {{
 Whether a character is ASCII punctuation, as emphasis counts it: not `_`, which
@@ -2443,8 +2462,9 @@ suswa.web.markdown.toHtml : Text -> Text
 suswa.web.markdown.toHtml text =
   use Text ++
   untab line =
-    (indent, rest) = break (c -> c !== ?\s && c !== ?\t) line
-    if Text.contains "\t" indent then replaceAll "\t" "    " indent ++ rest
+    if Text.contains "\t" line then
+      (indent, rest) = break (c -> c !== ?\s && c !== ?\t) line
+      replaceAll "\t" "    " indent ++ rest
     else line
   text
     |> replaceAll "\r\n" "\n"
@@ -2902,7 +2922,8 @@ suswa.web.page.browser.parse : Text ->{JS} [Html]
 suswa.web.page.browser.parse html =
   use JSValue new!
   use Text ++
-  items list = asList! (global "Array" :: "from" :$ [list])
+  from = global "Array" :: "from"
+  items list = asList! (from :$ [list])
   link href =
     match JS.catchRuntimeErrors do new! [string href] (global "URL") with
       Left _  -> None
