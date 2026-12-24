@@ -11,6 +11,7 @@ description: How suswa works.
 This is how suswa runs.
 
 - [Local service](/CONTRACT-4L.md) - The chat service on one machine: configuration, storage, models and its web page.
+- [Program benchmark](/PROGRAMS-BENCHMARK.md) - How well models write Unison programs for the run tool.
 
 ## The hosted harness
 
