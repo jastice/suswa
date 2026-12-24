@@ -108,6 +108,7 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .part + .part { border-top: 1px solid var(--line); }
 .part:last-child { margin-bottom: 12px; }
 .part.pics { justify-content: flex-start; }
+.part > img { display: block; max-width: 100%; max-height: 160px; margin: 4px 0; border-radius: 8px; }
 /* A bigger target for fingers, in the same place. */
 @media (pointer: coarse) { .reasoning summary { position: relative; } .reasoning summary::after { content: ""; position: absolute; inset: -10px; }
   .given { position: relative; } .given::after { content: ""; position: absolute; inset: -10px; }

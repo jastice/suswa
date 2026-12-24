@@ -438,7 +438,9 @@ one memory for everything.
   all while the page is hidden.
 - A second small icon there opens what the model was given for that answer, in
   sections: system prompt, tools, memory (its lines), messages
-  whose line isn't written yet, this message, tool calls and pictures. Answers from before this was kept say so.
+  whose line isn't written yet, this message and tool calls. Each picture is
+  where the model saw it; answers from before that was kept list them at the
+  end. Answers from before anything was kept say so.
 - While the model writes, the page shows its text as it comes. A small icon
   above each answer, also for past turns, shows the reasoning as plain text. It
   sits beside the question, so it takes no line of its own. The

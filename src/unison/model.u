@@ -1638,6 +1638,10 @@ suswa.model.openai.decodeResponse j = toEither do openai.internal.decodeThrow j
 {{
 The JSON body of a `POST /v1/chat/completions` call. The system prompt is the
 first message. Cache marks are dropped: such servers cache prefixes themselves.
+
+A chat template may put today's date before the system prompt, as Muse
+Glimmer's does. An empty `current_date` leaves it out: the request says only
+what the caller put into it.
 }}
 suswa.model.openai.encodeRequest : openai.Config -> model.Request -> Json
 suswa.model.openai.encodeRequest cfg req =
@@ -1662,6 +1666,7 @@ suswa.model.openai.encodeRequest cfg req =
   object
     ([ ("model", text (Config.model server))
     , ("max_tokens", Json.nat (Request.maxTokens req))
+    , ("chat_template_kwargs", object [("current_date", text "")])
     ]
       ++ effortField
       ++ Config.sampling cfg
@@ -1802,9 +1807,8 @@ suswa.model.openai.internal.encodeMessage : model.Message -> [Json]
 suswa.model.openai.internal.encodeMessage m =
   use Json array object text
   use List ++ filterMap
-  use Text join
   blocks = Message.content m
-  body = join "\n" (filterMap textOf blocks)
+  body = joined (filterMap textOf blocks)
   match Message.role m with
     model.Role.User ->
       pictured = List.any isImage blocks
@@ -1819,7 +1823,7 @@ suswa.model.openai.internal.encodeMessage m =
       thoughts = filterMap reasoningOf blocks
       reasoning =
         if isEmpty thoughts then []
-        else [("reasoning_content", text (join "\n" thoughts))]
+        else [("reasoning_content", text (Text.join "\n" thoughts))]
       callField = if isEmpty calls then [] else [("tool_calls", array calls)]
       [ object
           ([("role", text "assistant"), ("content", text body)]
@@ -1842,6 +1846,19 @@ suswa.model.openai.internal.isImage : Block -> Boolean
 suswa.model.openai.internal.isImage = cases
   ImageBlock _ _ -> true
   _              -> false
+
+{{
+Texts of one message as one: each starts on a line of its own. A newline is
+added only where a text doesn't end with one, so the memory's lines, which all
+do, reach the model as they were written.
+}}
+suswa.model.openai.internal.joined : [Text] -> Text
+suswa.model.openai.internal.joined texts =
+  use Text ++
+  step acc t =
+    if Text.isEmpty acc || endsWith "\n" acc then acc ++ t
+    else acc ++ "\n" ++ t
+  List.foldLeft step "" texts
 
 suswa.model.openai.internal.mkRequest :
   openai.Config -> Bytes ->{Exception} HttpRequest
@@ -1979,7 +1996,7 @@ suswa.model.openai.internal.parts blocks =
   use Text ++
   step : ([Json], Boolean) -> Block -> ([Json], Boolean)
   step acc b =
-    (out, afterText) = acc
+    (out, open) = acc
     match b with
       ImageBlock kind data ->
         url = "data:" ++ kind ++ ";base64," ++ data
@@ -1993,9 +2010,9 @@ suswa.model.openai.internal.parts blocks =
         match textOf b with
           None   -> acc
           Some t ->
-            said = if afterText then "\n" ++ t else t
+            said = if open then "\n" ++ t else t
             part = object [("type", text "text"), ("text", text said)]
-            (out :+ part, true)
+            (out :+ part, Boolean.not (endsWith "\n" t))
   Tuple.at1 (List.foldLeft step ([], false) blocks)
 
 suswa.model.openai.internal.reader : Reader openai.internal.Partial
@@ -2168,7 +2185,7 @@ test> suswa.model.openai.tests.encodes =
     expected =
       join
         ""
-        [ "{\"model\":\"m\",\"max_tokens\":100,\"reasoning_effort\":\"low\",\"temperature\":1.0,"
+        [ "{\"model\":\"m\",\"max_tokens\":100,\"chat_template_kwargs\":{\"current_date\":\"\"},\"reasoning_effort\":\"low\",\"temperature\":1.0,"
         , "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"zoom\",\"description\":\"Zoom\",\"parameters\":{\"type\":\"object\"}}}],"
         , "\"messages\":[{\"role\":\"system\",\"content\":\"SYS\"},"
         , "{\"role\":\"user\",\"content\":\"hi\\nthere\"},"
@@ -2200,6 +2217,10 @@ suswa.model.openai.tests.io.refused =
         Left f  ->
           ensure (startsWith "model server: request failed" (message f))
           ensure (Boolean.not (Text.contains "KEY-1" (message f)))
+
+test> suswa.model.openai.tests.joinsLines = 
+  test.verify do
+    test.ensureEqual (joined ["a\n", "b\n", "c", "d"]) "a\nb\nc\nd"
 
 suswa.model.openai.tests.pictures.doc = {{
 Pictures in both APIs, in place between the texts.
