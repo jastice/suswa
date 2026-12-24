@@ -141,6 +141,7 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_KEENABLE_MONTHLY`, `SUSWA_EXA_MONTHLY` | 100000, 1000 | the most requests in a month with the key. Raise it to allow requests that cost money |
 | `SUSWA_KEENABLE_URL`, `SUSWA_EXA_URL` | the engine's own | another address for an engine. It gets the key too |
 | `SUSWA_BROWSER` | none; Chrome in the env files | the program of the Chrome that the agent may read pages with (see [Browser](#browser)). `none`, unset or not there: no browser |
+| `SUSWA_FILES` | `no`; `yes` in the env files | whether the agent may search and read the files on this Mac (see [Files](#files-on-this-mac)). macOS only |
 | `SUSWA_CODEBASE` | none | the codebase that the agent's programs are compiled against, a `unison.sqlite3`. `run.sh` and `swap.sh` set it to this build's. Without it, or if it's empty, there is no `run` tool |
 | `UNISON_UCM` | set by the launcher | the UCM that Bazel pins and ships with the build. It compiles the programs. Nothing on the machine's `PATH` is used |
 
@@ -281,7 +282,7 @@ operation that a program calls, so it can combine several in one call. A new
 capability is an ability for programs, not another tool.
 
 Without a codebase, or on another system than macOS, there is no `run`. Then
-the model gets `note`, `search`, `read`, `web_search`, `web_read` and `browser_read` as tools instead. They and the
+the model gets `note`, `search`, `read`, `web_search`, `web_read`, `browser_read`, `files_search` and `files_read` as tools instead. They and the
 programs' operations are the same code.
 
 The loop has `zoom` and `note` of its own (`LoopConfig.noteTool` turns `note`
@@ -416,13 +417,64 @@ network, and for files and folders on this machine (`file:///Users/...`). A page
 - **Sites that want a person** often recognise it. Their page comes back as it is, and the
   model is told to say so.
 - **What can be reached:** the web, the local network and every file that the service may
-  read, but not the service itself. Only the agent can open a file: a page can't send it to one. The service trusts every program on this Mac
+  read except keys and passwords ([Files](#files-on-this-mac)), but not the service itself. Only the agent can open a file: a page can't send it to one. The service trusts every program on this Mac
   ([Signing in](#signing-in)), so a page could otherwise have the agent open the chats.
   Chrome is told that `127.0.0.1` and `localhost` don't exist at the service's port. That holds for
   redirects, frames and scripts too, and under other names the service refuses the
   request or asks for a passkey.
 - **What isn't prevented:** a page that misleads the model can have it open a file or
   another local address and put what it read there into an address on the web.
+
+## Files on this Mac
+
+`suswa.files.Files` lets programs search and read the files on this Mac, if `SUSWA_FILES`
+is `yes`. Without `run`, the tools `files_search` and `files_read` do the same.
+
+| Operation | Result |
+|---|---|
+| `Files.search : Optional Text -> Text -> Nat -> Either Text [File]` | the best files for some words, in a folder or the whole home folder |
+| `Files.read : Text -> Either Text Text` | a file as text, at most 400,000 characters, or what is in a folder, the newest first |
+| `Files.find : Text -> [File]`, `Files.text : Text -> Text` | the same (8 files), but a failure ends the program |
+
+A `File` has its `path`, the day it was `changed`, its `size` and an `excerpt` of about 300
+characters around the words. A path may start with `~`, or be a `file:` address.
+
+- **Only what comes with macOS** is used, so there is nothing to install and no index of
+  ours. Spotlight finds the files. A search takes 1 to 3 seconds.
+- **Which files.** Each word must be in the name, or start a word of the text. If no file has
+  all of them, those with all but one count. Spotlight knows the text of PDFs, Office
+  documents and source code.
+- **Ranking.** Spotlight doesn't rank. So words in the name count most, then words in the
+  folders' names, then whether it's a document, then how new it is. What is in
+  `node_modules`, `build` and the like comes last. A common word is in hundreds of
+  thousands of files, so documents are asked for first and all files only if that gives
+  fewer than 30.
+- **Reading.** Text of any kind is read as it is, HTML too. PDFs go through PDFKit, with
+  `[page 2]` before each page, since Spotlight's importer misses the text of many. Excel
+  workbooks (`.xlsx`) are read from their XML, a line for each row with ` | ` between the
+  cells (`suswa.files.xlsx`), because Spotlight's importer leaves out all numbers. Other
+  Office, iWork and RTF documents go through these importers (`mdimport -t`), so the numbers
+  in `.xls`, `.numbers` and `.ods` files are missing, and the text says so. Pictures and
+  scanned PDFs have no text here.
+- **What search leaves out:** hidden files and folders, which aren't in Spotlight's index,
+  what the person excluded from it, and what apps keep in `~/Library` (not iCloud Drive and
+  other cloud storage), unless the search is in a folder in there.
+- **Keys and passwords** are never read (`suswa.files.secret`): `.ssh`, `.gnupg`, `.aws`,
+  keychains, `.env` files, private keys, browsers' cookies and logins and so on, also
+  through a symbolic link. The same holds for `file:` addresses in the browser. It goes by
+  names, so a password in an ordinary file isn't protected.
+- **What isn't prevented:** as with the browser, text that misleads the model can have it
+  read another file and put that into an address on the web. It is only told not to.
+- **macOS asks** the person, once for each of Documents, Desktop, Downloads and iCloud Drive,
+  whether `unison` may read it: that is the program that launchd's job runs. The question
+  comes up on the Mac's screen with the first search or read that needs the folder. The
+  answer can be changed in System Settings, Privacy & Security, Files & Folders. Another
+  UCM version is another program for macOS, so it asks again. A service started in a
+  terminal has the terminal's permissions.
+- **Until the person answers,** a call waits at most 30 seconds, once in a turn. Spotlight
+  leaves out what is in a folder that may not be read, without saying so. So a search has
+  such folders at the end of its results, with "not searched" as the excerpt, and the
+  model is told what that means.
 
 ## Code
 
@@ -437,11 +489,11 @@ have any type: a text is shown as it is, a list of texts with a line for each,
 anything else as Unison writes it (`suswa.code.show`).
 
 **What a program may do** is the type that its `main` must fit,
-`'{Exception, Output, Memory, Knowledge, Web, Browser, Codebase} a`. The service answers these
+`'{Exception, Output, Memory, Knowledge, Web, Browser, Files, Codebase} a`. The service answers these
 abilities, and it alone decides which there are. `Knowledge` is the one of the
 section above, with the same limits, and `Knowledge.find` and
-`Knowledge.document` put its operations together. `Web` and `Browser` have
-sections of their own ([Web](#web), [Browser](#browser)). The others are:
+`Knowledge.document` put its operations together. `Web`, `Browser` and `Files` have
+sections of their own ([Web](#web), [Browser](#browser), [Files](#files-on-this-mac)). The others are:
 
 | Operation | Result |
 |---|---|
@@ -709,6 +761,11 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
   because it needs Chrome.
 - `bazel test //:local_browser_test`: the same Chrome through the service, for a program in
   `run` and as a tool, with a scripted model. macOS only and manual.
+- `bazel test //:files_test`: awkward files read with macOS's programs: encodings, PDFs,
+  documents, folders, pipes, and secrets behind links. macOS only.
+- `bazel test //:local_files_test`: files found with the real Spotlight through the service,
+  for a program in `run` and as tools, with a scripted model. macOS only and manual: it makes
+  a folder in the home folder and waits for the index.
 - `bazel test //:local_code_test`: programs in `run`, with the real UCM: the
   example of the instructions, lookups, errors, and attempts to get out of the
   types, the compiler's sandbox and the check at loading. macOS only.

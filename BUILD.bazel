@@ -288,6 +288,41 @@ unison_program_test(
     target_compatible_with = ["@platforms//os:macos"],
 )
 
+# Files read with the programs that come with macOS (suswa.files).
+unison_program_test(
+    name = "files_test",
+    codebase = "//codebase:suswa",
+    local = True,
+    main = "suswa.files.tests.reads",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+# Files found with Spotlight, through the service, with the real UCM and a
+# scripted model. Manual, since it waits for Spotlight's index and makes a folder
+# in the home folder for it.
+unison_program_test(
+    name = "local_files_test",
+    size = "medium",
+    args = [
+        "files",
+        "$(rootpath :local_service)",
+        "$(rootpath //codebase:snapshot)",
+    ],
+    codebase = "//codebase:suswa",
+    data = [
+        ":local_service",
+        "//codebase:snapshot",
+    ],
+    local = True,
+    main = "suswa.local.e2e.main",
+    tags = [
+        "external",
+        "manual",
+        "no-sandbox",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
 # The page in headless Chrome. The tests are Unison compiled for the browser, too.
 # Manual, since they need Chrome on the machine.
 #   web_replies_test  what replies look like, attacks and hostile sizes included

@@ -190,7 +190,8 @@ Answer {type Browser} with the Chrome at the path `program`. It's started for
 the first page and stopped at the end, so nothing of a page, no cookie and no
 login, is left for the next turn. One that hangs is stopped at once, and the
 next page gets a new one. A turn has 60 pages. `own` is the service's port,
-which can't be opened ({suswa.browser.Chrome.arguments}).
+which can't be opened ({suswa.browser.Chrome.arguments}). Nor can files with
+keys and passwords ({suswa.files.secret}).
 }}
 suswa.browser.run :
   Optional Text -> Nat -> '{g, IO, Exception, Browser} a ->{g, IO, Exception} a
@@ -216,7 +217,8 @@ suswa.browser.run program own thunk =
     if Boolean.not (web (Text.toLowercase address)) then
       Left ("not the address of a web page or a file: " ++ u)
     else
-      match catchAll do Chrome.read address get() with
+      match catchAll do
+        if secretAt address then Left secretText else Chrome.read address get() with
         Right r -> r
         Left e  ->
           _ = catchAll do stop()
@@ -364,7 +366,9 @@ suswa.browser.Tab.read url tab =
         Tab.settle tab
         scroll 8 tab
         shown = inPage Taken.script tab
-        Taken.toText (runParsed Taken.decoder shown)
+        taken = runParsed Taken.decoder shown
+        (Taken s) = taken
+        if secretAt s@url then Left secretText else Taken.toText taken
       why -> Left ("the page can't be opened: " ++ why)
 
 {{
@@ -658,13 +662,18 @@ suswa.browser.tests.main =
         testing.withDir
           (dir ->
             let
+              use Browser read
               put name t = writeFileUtf8 (FilePath (dir ++ "/" ++ name)) t
               put
                 "a plan.html"
                 "<title>Plan</title><p>By ferry <a href=notes.txt>Notes</a>"
               put "notes.txt" "Bring a coat."
+              put ".env" "TOKEN=hidden"
+              put
+                "hop.html"
+                "<p>Off</p><script>location.replace('.env')</script>"
               file name parts =
-                match Browser.read ("file://" ++ dir ++ name) with
+                match read ("file://" ++ dir ++ name) with
                   Left why -> raiseGeneric (name ++ ": " ++ why) ()
                   Right t ->
                     foreach
@@ -677,7 +686,13 @@ suswa.browser.tests.main =
                 "/a%20plan.html"
                 ["# Plan", "By ferry", "- Notes: file://", "notes.txt"]
               file "/notes.txt" ["Bring a coat."]
-              file "/" ["a plan.html", "/notes.txt"])
+              file "/" ["a plan.html", "/notes.txt"]
+              refused
+                "a secret" "left out" (read ("file://" ++ dir ++ "/%2Eenv"))
+              refused
+                "a secret, by a script"
+                "left out"
+                (read ("file://" ++ dir ++ "/hop.html")))
         refused
           "a file that isn't there"
           "can't be opened"
