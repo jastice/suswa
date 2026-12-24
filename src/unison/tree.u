@@ -1078,7 +1078,7 @@ suswa.tree.Merge.pick low total ms =
     c = line m
     if size <= low then acc
     else
-      ( size + byteSize (ChildRendering.text c) - before m
+      ( size + byteSize (ChildRendering.text c) - Merge.before m
       , Map.insert (ChildRendering.node c) c out
       )
   Tuple.at2
@@ -2986,7 +2986,7 @@ suswa.tree.ViewTree.build snap full entries0 spine =
       Summarised b | h > 0 ->
         match freshSummary (stale snap) id b with
           Some s -> Shown (summaryRendering id h b s) []
-          None   -> opened snap id h
+          None   -> ViewTree.opened snap id h
       _            -> current()
   go :
     ([ViewTree], [ViewEntry])

@@ -272,7 +272,8 @@ longest result, and the tool's effect.
 - **`Reads`** changes nothing. `search` and `read` do that. `note` counts as
   such too, because it only writes to the agent's own memory.
 - **`Acts`** changes something, so a call isn't repeated when its turn is started
-  again. The service has no such tool yet (`run` can't change anything), only `append` in the test service.
+  again. The service has no such tool yet (a program in `run` can change nothing but
+  the agent's memory), only `append` in the test service.
 
 What is recorded, in `relay/chats/<chat>/actions/<turn ID>/<number>.json`:
 `{tool, input, startedAt, endedAt, result}`. The file is on disk before the tool
@@ -325,23 +326,51 @@ tools; documents are named `vault:folder/Note.md`:
 
 ## Code
 
-`run` is the agent's default way to do work: it takes the source of a Unison
-program, compiles it, runs its `main` and returns the text (`suswa.code`). The
-system prompt has a short guide to the language, the abilities and an example
+`run` is the agent's default way to do work: it takes a few lines of Unison,
+compiles them, runs them and returns the result (`suswa.code`). The system prompt
+has a short guide to the language, the abilities and examples
 (`suswa.code.instructions`), and a turn gets 24 model calls instead of 12.
 
-What a program may do is the type that `main` must fit,
-`'{Knowledge, Codebase, Exception} Text`. The service answers these abilities,
-and it alone decides which there are. `Knowledge` is the one of the section
-above, with the same limits. `Codebase` looks things up in the code that the
-program is compiled against:
+**The source** is local definitions and at the end an expression
+(`suswa.code.internal.asProgram`). A source with a `main` works too. The result can
+have any type: a text is shown as it is, a list of texts with a line for each,
+anything else as Unison writes it (`suswa.code.show`).
+
+**What a program may do** is the type that its `main` must fit,
+`'{Exception, Output, Memory, Knowledge, Codebase} a`. The service answers these
+abilities, and it alone decides which there are. `Knowledge` is the one of the
+section above, with the same limits, and `Knowledge.find` and
+`Knowledge.document` put its operations together. The others are:
 
 | Operation | Result |
 |---|---|
-| `find : Text -> [Text]` | definitions by name, or by type if the query starts with `:`, at most 60 |
-| `view : Text -> Text` | the source of definitions |
-| `docs : Text -> Text` | the documentation of one |
-| `typecheck : Text -> Either Text Text` | the signatures in a source, or what is wrong with it |
+| `Output.say : a -> ()` | shows a value besides the result, also if the program fails later |
+| `Output.whole : Text -> ()` | shows a text that isn't cut where a long result is |
+| `Output.earlier : Nat -> Optional Text` | the whole result of the turn's first program, second, and so on |
+| `Memory.zoom : Text -> Either Text Text` | a line of the memory opened, as by the `zoom` tool |
+| `Memory.lines : Text -> Either Text [(Text, Text)]` | the ID and text of each line under a line |
+| `Memory.messages : Text -> [Text]` | all messages under a line, made from the two above |
+| `Memory.note : Text -> ()` | a fact kept, as by the `note` tool |
+| `Codebase.find : Text -> [Text]` | definitions in the code that the program is compiled against, by name, or by type if the query starts with `:`, at most 60 |
+| `Codebase.view : Text -> Text` | the source of definitions |
+| `Codebase.docs : Text -> Text` | the documentation of one |
+| `Codebase.typecheck : Text -> Either Text Text` | the signatures in a source, or what is wrong with it |
+
+**A new ability** needs its handler where the turn answers it (as in
+`suswa.code.Memory.run`), a line for each operation in
+`suswa.code.internal.perform`, its place in the types of a program, in
+`suswa.code.internal.contract` and in `suswa.code.internal.abilities`, which the
+model reads. It is not a new tool.
+
+**Mistakes from other languages.** A small model writes some Haskell or Python into
+its Unison. If a source doesn't compile, it is tried again with what is known of
+that rewritten (`suswa.code.repair.rewrite`): lambdas with a backslash, an
+operator in front of its arguments, `==`, characters in single quotes and so on.
+Then it is tried without the operators in `use` lines, because after `use Text ++`
+lists can't be joined with `++`. A rewritten program still has to typecheck, and
+its result starts with what was changed. A try takes about a second. `suswa.code.names`
+has a few functions under the names that models expect, such as `List.concat`.
+`bazel test //:local_programs_test` measures how well a real model does.
 
 Three steps, each with its own protection:
 
@@ -365,6 +394,9 @@ Three steps, each with its own protection:
 
 - **A program that doesn't compile** gives the model the compiler's errors and the
   signatures of the names on the lines they are about.
+- **A long result** is cut at 20,000 characters, not counting what
+  `Output.whole` shows, up to 200,000. The whole one is kept for the turn's later
+  programs, in the service's memory only.
 - **Not limited: memory.** A program that fills it takes the service down. The
   turn then counts as started, so after three times it is given up.
 - **Loaded code stays** until the service restarts, a few KB for each program.
@@ -544,6 +576,10 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
   answers with `Call.answer`, as the real one does. Manual, because it needs Chrome.
 - `bazel test //:web_replies_test`: replies in headless Chrome, with attacks and hostile
   sizes. Manual, because it needs Chrome.
+- `bazel test //:local_programs_test --test_output=all`: ten questions to the real
+  model that need a program, over made-up notes. It prints how many programs ran at
+  the first try, with those that didn't. `:local_programs_nano_test` does the same
+  with `local/nano.env`.
 - `bazel test //:local_model_test --test_output=all`: real turns
   on the model in `local/model.env`, which it starts. Manual, because CI has no
   such model.

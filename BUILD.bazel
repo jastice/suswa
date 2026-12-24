@@ -191,6 +191,7 @@ unison_program_test(
     unison_program_test(
         name = name,
         size = "medium",
+        timeout = "long",
         args = [
             what,
             "$(rootpath :stand_in)",
@@ -438,6 +439,43 @@ unison_program_test(
     for name, model in [
         ("local_model_test", "model"),
         ("local_nano_test", "nano"),
+    ]
+]
+
+# How well the same models write programs for `run`. Manual, for the same reason:
+#   bazel test //:local_programs_test --test_output=all
+#   bazel test //:local_programs_nano_test --test_output=all
+[
+    unison_program_test(
+        name = name,
+        timeout = "eternal",
+        args = [
+            "programs",
+            "$(rootpath :stand_in)",
+            "$(rootpath :local_service)",
+            "$(rootpath //codebase:snapshot)",
+            "$(rootpath local/%s.env)" % model,
+        ] + _MODELS[model]["server"],
+        codebase = "//codebase:suswa",
+        data = [
+            "local/%s.env" % model,
+            ":local_service",
+            ":stand_in",
+            "//codebase:snapshot",
+        ] + _MODELS[model]["data"],
+        local = True,
+        main = "suswa.local.e2e.main",
+        tags = [
+            "exclusive",
+            "external",
+            "manual",
+            "no-sandbox",
+        ],
+        target_compatible_with = _MACOS_ARM64,
+    )
+    for name, model in [
+        ("local_programs_test", "model"),
+        ("local_programs_nano_test", "nano"),
     ]
 ]
 
