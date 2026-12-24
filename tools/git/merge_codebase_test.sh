@@ -2,21 +2,21 @@
 # Tests merge-codebase.sh with the pinned UCM: a clean cross-project merge, a
 # new project, a library that one side replaced, and a name conflict that must
 # leave "ours" untouched.
+#
+# It uses a small codebase of its own. The repository's is large enough that the
+# merges below take minutes with it, and it grows.
 set -euo pipefail
 
 RUNFILES="${RUNFILES_DIR:-$0.runfiles}"
 UCM="$(cd "${RUNFILES}/_main/rules_unison" && pwd)/ucm"
 DRIVER="${RUNFILES}/_main/tools/git/merge-codebase.sh"
-BASE_DB="${RUNFILES}/_main/codebase/.unison/v2/unison.sqlite3"
 export UCM
 
 T="$(mktemp -d "${TEST_TMPDIR:-/tmp}/merge-test.XXXXXX")"
 mkdir -p "${T}/home"
 
-codebase() {  # codebase NAME: fresh copy of the repo codebase
-  mkdir -p "${T}/$1/.unison/v2"
-  cp "${BASE_DB}" "${T}/$1/.unison/v2/unison.sqlite3"
-  chmod u+w "${T}/$1/.unison/v2/unison.sqlite3"
+codebase() {  # codebase NAME: fresh copy of the base codebase
+  cp -R "${T}/base" "${T}/$1"
 }
 ucm() {  # ucm NAME [ARGS...] < commands
   local name="$1"
@@ -30,6 +30,13 @@ add() {  # add NAME PROJECT SOURCE [EXTRA_COMMANDS]
 }
 db() { printf '%s/%s/.unison/v2/unison.sqlite3' "${T}" "$1"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# The base: the project that the tests change, and one that stays as it is.
+printf 'project.create-empty suswa\nswitch suswa/main\nbuiltins.mergeio lib.builtins\nproject.create-empty other\nquit\n' \
+  | (cd "${T}" && HOME="${T}/home" "${UCM}" --codebase-create "${T}/base" --no-file-watch) > "${T}/base.log" 2>&1
+add base suswa 'merge.base : Nat\nmerge.base = 0\n'
+grep -q 'merge.base = 0' <<< "$(printf 'view merge.base\nquit\n' | ucm base -p suswa/main)" \
+  || fail "no base codebase: $(cat "${T}/base.log")"
 
 # Clean merge of one project, plus a project that only exists in theirs.
 codebase ours
