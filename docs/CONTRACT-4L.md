@@ -262,8 +262,17 @@ this turn's messages in full. The design and the prompts are those of
 
 ## Tools
 
-The loop has `zoom` and `note` of its own. All other tools come through the
-ability `suswa.tools.Tools`, answered by `suswa.tools.run` from a list of
+The model gets two tools: `zoom`, which opens a line of its memory, and `run`,
+which runs a Unison program (see [Code](#code)). Everything else it can do is an
+operation that a program calls, so it can combine several in one call. A new
+capability is an ability for programs, not another tool.
+
+Without a codebase, or on another system than macOS, there is no `run`. Then
+the model gets `note`, `search` and `read` as tools instead. They and the
+programs' operations are the same code.
+
+The loop has `zoom` and `note` of its own (`LoopConfig.noteTool` turns `note`
+off). All other tools come through the ability `suswa.tools.Tools`, answered by `suswa.tools.run` from a list of
 `suswa.tools.Tool`: what the model is told, a function from JSON to text, the
 longest result, and the tool's effect.
 
@@ -292,8 +301,8 @@ tool doesn't run and the attempt ends.
 ## Knowledge
 
 `suswa.knowledge.Knowledge` has two operations, `search` and `read`. The handler
-is `suswa.knowledge.Obsidian.run`. With `SUSWA_VAULTS` set, the model gets two
-tools; documents are named `vault:folder/Note.md`:
+is `suswa.knowledge.Obsidian.run`. With `SUSWA_VAULTS` set, programs are told of
+it, or without `run` the model gets two tools; documents are named `vault:folder/Note.md`:
 
 | Tool | Arguments | Result |
 |---|---|---|
@@ -567,8 +576,8 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
   answers with `Call.answer`, as the real one does. Manual, because it needs Chrome.
 - `bazel test //:web_replies_test`: replies in headless Chrome, with attacks and hostile
   sizes. Manual, because it needs Chrome.
-- `bazel test //:local_programs_test --test_output=all`: ten questions to the real
-  model that need a program, over made-up notes. It prints how many programs ran at
+- `bazel test //:local_programs_test --test_output=all`: twelve questions to the real
+  model that need a program, over made-up notes, one of them to keep a note. It prints how many programs ran at
   the first try, with those that didn't. `:local_programs_nano_test` does the same
   with `local/nano.env`.
 - `bazel test //:local_model_test --test_output=all`: real turns

@@ -2,6 +2,7 @@ unique[suswa.harness.loop.LoopConfig] type suswa.harness.loop.LoopConfig
   = { instructions : Text,
       maxRounds : Nat,
       maxTokens : Nat,
+      noteTool : Boolean,
       replyTool : Boolean }
 
 unique[suswa.harness.loop.TurnOutcome] type suswa.harness.loop.TurnOutcome
@@ -30,6 +31,10 @@ unique[suswa.harness.Settings] type suswa.harness.Settings
 suswa.harness.loop.LoopConfig.doc = {{
 Limits and instructions of a run. `instructions` is the system prompt,
 `maxRounds` the most model calls in a turn, `maxTokens` the output cap of each.
+
+With `noteTool` the model gets the `note` tool. Without it, it has to keep
+notes some other way, such as in a program.
+
 With `replyTool` the model answers by calling the `reply` tool. Without it that
 tool isn't offered, and the answer is the text of the response that calls no
 tool. Model servers can stream such an answer, where they hold a tool call back
@@ -660,7 +665,7 @@ The defaults: {defaultInstructions}, 12 rounds, 8192 output tokens per call
 }}
 suswa.harness.loop.LoopConfig.default : LoopConfig
 suswa.harness.loop.LoopConfig.default =
-  LoopConfig defaultInstructions 12 8192 true
+  LoopConfig defaultInstructions 12 8192 true true
 
 {{
 The part of the next turn's first request that is known before it: the
@@ -1766,6 +1771,10 @@ suswa.harness.loop.tests.useId = cases
   ToolUse i _ _ -> Some i
   _             -> None
 
+test> suswa.harness.loop.tests.withoutNoteTool = test.verify do
+  lc = noteTool.set false (replyTool.set false LoopConfig.default)
+  test.ensureEqual (List.map ToolSpec.name (toolSpecs lc [])) ["zoom"]
+
 suswa.harness.loop.tests.zoomScript :
   Nat -> model.Request ->{Exception} Response
 suswa.harness.loop.tests.zoomScript n req =
@@ -1795,13 +1804,14 @@ test> suswa.harness.loop.tests.zoomThenReply =
       (Some (Some "Under the mat."))
 
 {{
-The tools of the loop: zoom, note, the `others` the caller offers and, if the
-loop is set to use it, reply.
+The tools of the loop: zoom, the `others` the caller offers and, if the loop is
+set to use them, note and reply.
 }}
 suswa.harness.loop.toolSpecs : LoopConfig -> [ToolSpec] -> [ToolSpec]
 suswa.harness.loop.toolSpecs lc others =
   use List ++
-  [toolSpecs.zoom, toolSpecs.note]
+  [toolSpecs.zoom]
+    ++ (if noteTool lc then [toolSpecs.note] else [])
     ++ others
     ++ (if replyTool lc then [toolSpecs.reply] else [])
 
