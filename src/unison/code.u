@@ -203,14 +203,15 @@ suswa.code.execute :
   code.Limits
   -> [Text]
   -> '{Exception, Memory, Codebase, Output, Knowledge} ()
-  ->{IO, Exception, Memory, Codebase, Knowledge} ([Piece], Optional Failure)
+  ->{IO, Exception, Memory, Codebase, Knowledge} ( [internal.Piece],
+    Optional Failure)
 suswa.code.execute limits results program =
   use Nat >=
   use internal Event
   (Limits most) = limits
   events : MVar Event
   events = MVar.newEmpty()
-  said : Ref {IO} [Piece]
+  said : Ref {IO} [internal.Piece]
   said = IO.ref []
   thread = concurrent.fork do internal.perform events said results program
   stop : Failure ->{IO, Exception} Optional Failure
@@ -615,7 +616,8 @@ suswa.code.internal.hints ucm source why =
 {{
 Adds a piece to what a program said. Raises if that is too much.
 }}
-suswa.code.internal.keep : Ref {IO} [Piece] -> Piece ->{IO, Exception} ()
+suswa.code.internal.keep :
+  Ref {IO} [internal.Piece] -> internal.Piece ->{IO, Exception} ()
 suswa.code.internal.keep said piece =
   use List :+
   use Nat >
@@ -775,7 +777,7 @@ its end. What it says goes into `said`.
 }}
 suswa.code.internal.perform :
   MVar internal.Event
-  -> Ref {IO} [Piece]
+  -> Ref {IO} [internal.Piece]
   -> [Text]
   -> '{Exception, Memory, Codebase, Output, Knowledge} ()
   ->{IO} ()
@@ -854,7 +856,7 @@ Keeps what a program says, at most 2,000,000 characters of it, and gives it the
 results of the turn's earlier programs. This needs nothing of the turn.
 }}
 suswa.code.internal.perform.output :
-  Ref {IO} [Piece]
+  Ref {IO} [internal.Piece]
   -> [Text]
   -> abilities.Request {Output} a
   ->{IO, Exception} a
@@ -971,13 +973,13 @@ counting the {{ docLink (docEmbedTermLink do Piece.whole) }} pieces, of which
 it gets 200,000. If something is missing, it says so, and that the program's
 result can be had with its `number`.
 }}
-suswa.code.internal.shown : Nat -> Nat -> [Piece] -> Text
+suswa.code.internal.shown : Nat -> Nat -> [internal.Piece] -> Text
 suswa.code.internal.shown most number pieces =
   use List :+ map
   use Nat - > sum toText
   use Piece text whole
   use Text ++ size
-  go : Nat -> Nat -> [Text] -> [Piece] -> [Text]
+  go : Nat -> Nat -> [Text] -> [internal.Piece] -> [Text]
   go left leftWhole acc = cases
     [] -> acc
     p +: rest ->
@@ -1441,9 +1443,6 @@ suswa.code.repair.internal.inLambda done =
     _                     -> false
   go done
 
-suswa.code.repair.internal.isName : Char -> Boolean
-suswa.code.repair.internal.isName c = isAlphaNum c || c === ?_
-
 {{
 Whether a word is an operator with its namespace, such as `List.++`.
 }}
@@ -1763,11 +1762,11 @@ suswa.code.repair.internal.word : [Char] -> [Char]
 suswa.code.repair.internal.word cs =
   use Boolean not
   use List ++ +: takeWhile
-  part = takeWhile (c -> isName c || c === ?\') cs
+  part = takeWhile (c -> isWord c || c === ?\') cs
   match List.drop (List.size part) cs with
     ?. +: (c +: rest) ->
       more = c +: rest
-      if isName c then part ++ [?.] ++ suswa.code.repair.internal.word more
+      if isWord c then part ++ [?.] ++ suswa.code.repair.internal.word more
       else
         if isSign c && not (c === ?.) then
           part ++ [?.] ++ takeWhile isSign more
@@ -1984,7 +1983,7 @@ suswa.code.repair.tokens source =
       ?\' +: (?\\ +: (c +: (?\' +: _))) -> take Quoted [?\', ?\\, c, ?\']
       ?\\ +: _ -> take Sign [?\\]
       c +: _
-        | isName c   -> take Token.Ident (internal.word cs)
+        | isWord c   -> take Token.Ident (internal.word cs)
         | isSign c   -> take Sign (takeWhile isSign cs)
         | otherwise  -> take Sign [c]
   go [] (toCharList source)
@@ -2160,7 +2159,7 @@ test> suswa.code.tests.memory =
     use testing chat
     cfg = treeConfig.modify (budget.set 4096) smallConfig
     (relay, mem) = longChat cfg Set.empty 50
-    views = List.reverse (List.map Close.view (closes relay))
+    views = List.reverse (List.map Close.view (FakeRelay.closes relay))
     node = match List.head (List.flatMap lineIds views) with
       Some n -> n
       None   -> raiseFailure "no line in any view" ()
@@ -2271,7 +2270,8 @@ suswa.code.tool ucm results cfg chat t =
   use Text ++ take
   use pack.internal fail
   most = 20000
-  finish : [Text] -> [Piece] -> Optional Failure ->{IO, Exception} Text
+  finish :
+    [Text] -> [internal.Piece] -> Optional Failure ->{IO, Exception} Text
   finish changes said failed =
     use List :+ map
     use Text join

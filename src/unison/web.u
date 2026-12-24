@@ -1,3 +1,17 @@
+unique[suswa.web.Call] type suswa.web.Call a where
+  Keep : ImageKind -> Bytes -> Call Text
+  Prompt : Text -> Call Given
+  Read : Optional Text -> Call ChatView
+  Retry : Call ()
+  Send : Outgoing -> Call ()
+
+unique[suswa.web.ChatView] type suswa.web.ChatView
+  = ChatView
+      { open: Optional OpenView,
+        problem: Optional Text,
+        turns: [ClosedTurn],
+        waiting: [InMessage]}
+
 unique[suswa.web.Given] type suswa.web.Given
   = { at : Nat,
       model : Text,
@@ -15,11 +29,6 @@ unique[suswa.web.given.Entry] type suswa.web.given.Entry
   | Earlier Text
   | Now Text
 
-unique[suswa.web.given.Host] ability suswa.web.given.Host where
-  fetch : Text -> Suspended (Either Trouble Given) ->{Host} ()
-  time : Nat ->{Host} Text
-  number : Nat ->{Host} Text
-
 unique[suswa.web.given.Part] type suswa.web.given.Part
   = Words Text
   | Picture Text
@@ -35,10 +44,201 @@ unique[suswa.web.given.Step] type suswa.web.given.Step
 unique[suswa.web.given.Tool] type suswa.web.given.Tool
   = { name : Text, description : Text, schema : Text }
 
-unique[suswa.web.given.Trouble] type suswa.web.given.Trouble
-  = Unrecorded
-  | OtherVersion
+unique[suswa.web.Html] type suswa.web.Html
+  = Element
+      { attributes: [(Text, Text)],
+        inside: [Html],
+        link: Optional html.Link,
+        math: Boolean,
+        name: Text}
+  | Plain Text
+
+unique[suswa.web.html.Link] type suswa.web.html.Link
+  = Link {address: Text, host: Text, scheme: Text}
+
+unique[suswa.web.html.Parser] ability suswa.web.html.Parser where
+  parse : Text ->{Parser} [Html]
+
+unique[suswa.web.html.Safe] type suswa.web.html.Safe
+  = Said Text
+  | Tag {attributes: [(Text, Text)], inside: [Safe], math: Boolean, name: Text}
+
+unique[suswa.web.HttpCall] type suswa.web.HttpCall
+  = HttpCall {path: [Text], sent: Optional (Text, Bytes)}
+
+unique[suswa.web.ImageKind] type suswa.web.ImageKind
+  = Png
+  | Jpeg
+
+unique[suswa.web.markdown.Bracket] type suswa.web.markdown.Bracket
+  = Bracket {before: [markdown.Piece], image: Boolean, linked: Boolean}
+
+unique[suswa.web.markdown.Piece] type suswa.web.markdown.Piece
+  = Markup Text
+  | Run {closes: Boolean, mark: Char, opens: Boolean, size: Nat}
+
+unique[suswa.web.OpenView] type suswa.web.OpenView
+  = OpenView
+      { attempts: Nat,
+        elapsed: Nat,
+        reasoning: Text,
+        size: Nat,
+        text: Text,
+        turn: Text}
+
+unique[suswa.web.Outgoing] type suswa.web.Outgoing
+  = Outgoing {key: Text, text: Text}
+
+unique[suswa.web.page.Act] type suswa.web.page.Act
+  = FocusMessage
+  | Reload
+  | ScrollToAnswer
+  | ScrollToEnd
+  | ShowPrompt
+  | Reveal Text
+
+unique[suswa.web.page.browser.Around] type suswa.web.page.browser.Around
+  = Around
+      { events: Mailbox page.Event,
+        files: Ref JS (Map Nat JSValue),
+        wakes: Mailbox ()}
+
+unique[suswa.web.page.browser.Mailbox] type suswa.web.page.browser.Mailbox a
+  = Mailbox {queue: Ref JS [a], waiting: Ref JS (Optional (a ->{JS} ()))}
+
+unique[suswa.web.page.Connection] type suswa.web.page.Connection
+  = NotAllowed Text
+  | Online
+  | Offline
+  | Outdated
+
+unique[suswa.web.page.Delivery] type suswa.web.page.Delivery
+  = Rejected Text
+  | Undelivered
+  | Delivered
+
+unique[suswa.web.page.Event] type suswa.web.page.Event
+  = Added [Picked]
+  | Dragging Boolean
+  | Scrolled Boolean
+  | SendPressed
+
+unique[suswa.web.page.Format] type suswa.web.page.Format
+  = Count
+  | Day
+  | LongDay
+  | LongDayAndYear
+  | Moment
+  | TimeOfDay
+  | Year
+
+unique[suswa.web.page.Held] ability suswa.web.page.Held where
+  access : Accessor PageState b ->{Held} b
+
+unique[suswa.web.page.Host] ability suswa.web.page.Host where
+  act : Act ->{Host} ()
+  ask : Call a -> Suspended (Either Trouble a) ->{Host} ()
+  draft : {Host} Text
+  newKey : {Host} Text
+  hasKeyboard : {Host} Boolean
+  keep : Text -> Text ->{Host} ()
+  kept : Text ->{Host} Text
+  nextEvent : Suspended page.Event ->{Host} ()
+  now : {Host} Nat
+  redraw : Nat -> Suspended (Either Text (ImageKind, Bytes)) ->{Host} ()
+  rest : Nat -> Suspended () ->{Host} ()
+  sleep : Nat -> Suspended () ->{Host} ()
+  setDraft : Text ->{Host} ()
+  wake : {Host} ()
+  written : page.Format -> Nat ->{Host} Text
+
+unique[suswa.web.page.Letter] type suswa.web.page.Letter
+  = Letter {delivery: Delivery, message: Outgoing}
+
+unique[suswa.web.page.PageState] type suswa.web.page.PageState
+  = PageState
+      { connection: page.Connection,
+        dragging: Boolean,
+        following: Boolean,
+        loaded: Boolean,
+        note: Text,
+        open: Optional OpenView,
+        outbox: [Letter],
+        problem: Optional Text,
+        prompt: Optional Text,
+        retrying: Boolean,
+        sendWhenStored: Boolean,
+        shots: [Shot],
+        since: Nat,
+        turns: [ClosedTurn],
+        waiting: [InMessage]}
+
+unique[suswa.web.page.Picked] type suswa.web.page.Picked
+  = Picked {file: Nat, kind: Text}
+
+unique[suswa.web.page.Shot] type suswa.web.page.Shot
+  = Loading Nat
+  | Stored Text
+
+unique[suswa.web.page.tests.Stage] ability suswa.web.page.tests.Stage where
+  ring : {Stage} ()
+  seen : {Stage} Stand
+  set : (Stand -> Stand) ->{Stage} ()
+  tell : page.Event ->{Stage} ()
+
+unique[suswa.web.page.tests.Stand] type suswa.web.page.tests.Stand
+  = Stand
+      { acts: [Act],
+        asked: [Text],
+        chat: Either Trouble ChatView,
+        draft: Text,
+        given: Either Trouble Given,
+        kept: [(Text, Text)],
+        listening: Optional (Suspended page.Event),
+        now: Nat,
+        pause: Nat,
+        redrawn: Either Text (ImageKind, Bytes),
+        resting: Optional (Suspended ()),
+        sent: Either Trouble (),
+        stored: Either Trouble Text}
+
+unique[suswa.web.Refusal] type suswa.web.Refusal
+  = Refusal {status: Nat, why: Text}
+
+unique[suswa.web.Trouble] type suswa.web.Trouble
+  = Forbidden Text
+  | Refused Text
   | Unreachable
+  | OtherVersion
+  | Missing
+
+suswa.web.Call.doc = {{
+What the page asks of the service, with the type of the answer:
+
+* `Read`: the chat, with the last 50 turns, or with those after a turn.
+* `Prompt`: what the model was given in a turn.
+* `Send`: add a message. The answer comes once it is on disk.
+* `Retry`: start a turn again that was given up.
+* `Keep`: store an image. The answer is its name.
+
+Both sides are Unison and share this type, so an answer has the type that the
+call asks for, and nothing in between has to be described or checked twice.
+
+**Answers** are serialized Unison values ({Call.encode}). The hash of this type
+goes with each one. It covers the types of all answers, so a page and a service
+of different versions notice it.
+
+**Calls** are paths and JSON ({Call.request}), not values. A Unison value can
+hold code, and loading one doesn't check its type. The page can trust the
+service it comes from, but the service can't trust everyone who can send it a
+request.
+}}
+
+suswa.web.ChatView.doc = {{
+A chat as the page shows it: the last closed turns, oldest first, the messages
+that wait for an answer, the turn that is being worked on, and why the last
+attempt was given up.
+}}
 
 suswa.web.Given.doc = {{
 What the model was given for a turn, sorted for the page:
@@ -51,21 +251,12 @@ What the model was given for a turn, sorted for the page:
 * `steps`: what followed.
 * `images`: the names of the pictures the model saw.
 
-The service makes it ({given.ofPrompt}) and the page shows it ({given.view}).
-Both are Unison and share this type, so nothing in between has to be described
-or checked twice ({given.encode},
-{{ docLink (docEmbedTermLink do given.decode) }}).
+The service makes it ({given.ofPrompt}) as the answer to {type Call}'s
+`Prompt`, and the page shows it ({given.view}).
 }}
 
 suswa.web.given.Entry.doc = {{
 Where a block of a turn's first message belongs.
-}}
-
-suswa.web.given.Host.doc = {{
-What the panel needs from around it: the prompt at an address, a time (Unix
-milliseconds) as the reader writes it, and a number likewise. {{
-docLink (docEmbedTermLink do browser) }} answers with the browser, and the
-tests with fixed values.
 }}
 
 suswa.web.given.Step.doc = {{
@@ -80,44 +271,386 @@ A tool the model could call: its name, what it was told about it, and the JSON
 Schema of its input as text.
 }}
 
-suswa.web.given.Trouble.doc = {{
-Why the panel has nothing to show: the turn's prompt wasn't kept, the page is
-of another version than the service, or the service didn't answer.
+suswa.web.Html.doc = {{
+HTML as a browser reads it. Nothing in it is to be trusted: {{
+docLink (docEmbedTermLink do html.clean) }} makes {type Safe} of it. `math` is
+for elements of MathML, and `link` is where an `a` leads.
+}}
+
+suswa.web.html.Link.doc = {{
+Where a link leads, as the browser understands its `href`: the whole address,
+its scheme (`https`), and the host, or for `mailto` the mail address. An
+address that is relative has none of this, since it led somewhere inside the
+source.
+}}
+
+suswa.web.html.Parser.doc = {{
+Reads HTML without running or loading anything in it. In the page it is the
+browser's own parser (`page.browser.parse`), since nothing else reads broken
+HTML as the browser does.
+}}
+
+suswa.web.html.Safe.doc = {{
+What may be shown: text, and elements that {{
+docLink (docEmbedTermLink do html.clean) }} built from its lists of names and
+attributes. Nothing else makes these.
+}}
+
+suswa.web.HttpCall.doc = {{
+A {type Call} as HTTP carries it: a `GET` of the path, or a `POST` if there is
+something to send, with its content type. The parts of the path need no
+escaping.
+}}
+
+suswa.web.ImageKind.doc = {{
+The kinds of image that the service stores.
+}}
+
+suswa.web.markdown.Bracket.doc = {{
+A `[` whose `]` hasn't come yet: whether it is an image's, whether there is a
+link in what came before it, and that part itself.
+}}
+
+suswa.web.markdown.Piece.doc = {{
+A part of a line that is being read: finished HTML, or a run of `*`, `_` or `~`
+that may open or close emphasis.
+}}
+
+suswa.web.OpenView.doc = {{
+The turn that is being worked on: its ID, how many of the waiting messages are
+in it, for how many milliseconds it has been open, how often it was started,
+and what the model has written in it so far.
+}}
+
+suswa.web.Outgoing.doc = {{
+A message on its way to the service. `key` is made up by who sends it: a
+message with a key that was sent before is not added again, so it can be sent
+once more after an answer that didn't come.
+}}
+
+suswa.web.page.Act.doc = {{
+What the page does to the browser rather than to what it shows. `Reveal` brings
+an element into view, by its ID. {{ docLink (docEmbedTermLink do scrollTarget)
+}} says how far the scrolling ones go.
+}}
+
+suswa.web.page.browser.Around.doc = {{
+What the browser tells the page: events, calls to look at the service again,
+and the files that were picked, by their numbers.
+}}
+
+suswa.web.page.browser.Mailbox.doc = {{
+What waits to be taken, and who waits for it. At most one waits at a time.
+}}
+
+suswa.web.page.Connection.doc = {{
+How the last call to the service went: fine, without an answer, with one in
+another version's types, or refused for this device.
+}}
+
+suswa.web.page.Delivery.doc = {{
+Whether the service has a message: it isn't sure yet, it said that it is on
+disk, or it won't take it.
+}}
+
+suswa.web.page.Event.doc = {{
+What happens to the page as a whole: files are dropped or pasted, a file is
+held over it, it was scrolled (whether it is at the end now), or the key that
+sends a message was pressed.
+}}
+
+suswa.web.page.Format.doc = {{
+How a number or a time (Unix milliseconds) is written for the reader. `Day` and
+`Year` are for comparing.
+}}
+
+suswa.web.page.Held.doc = {{
+Holds the {type PageState}. What is running for a while, such as a call to the
+service, sees the page as it is and not as it was when it began.
+}}
+
+suswa.web.page.Host.doc = {{
+What the page needs from around it. `page.browser` answers with the browser and
+the service, and the tests with a stand-in ({type page.tests.Stage}).
+
+* `act`: do something to the browser, once the page shows its last change.
+* `ask`: call the service.
+* `draft`, `setDraft`: the text being written.
+* `hasKeyboard`: whether Return should send, which it shouldn't on a touch
+  keyboard.
+* `keep`, `kept`: a text under a name, that outlives the page. `kept` is empty
+  if there is none.
+* `newKey`: a text that nothing else has.
+* `nextEvent`: the next {type page.Event}. None is lost in between.
+* `now`: Unix milliseconds.
+* `redraw`: a picked file as an image for the model, or why it can't be one.
+* `rest`, `wake`: wait for some milliseconds, or until `wake`. While the page
+  can't be seen, only `wake` ends it. The browser calls it when the page is
+  seen again or the network is back.
+* `sleep`: wait for some milliseconds.
+* `written`: a number as the reader writes it.
+}}
+
+suswa.web.page.Letter.doc = {{
+A message of the outbox. It stays there until an answer of the service has it.
+}}
+
+suswa.web.page.PageState.doc = {{
+All that the page knows:
+
+* `turns`, `waiting`, `open`, `problem`: the chat as the service last gave it
+  ({type ChatView}). `turns` are all closed turns since the page was opened.
+* `since`: when that was, in Unix milliseconds, for the time a turn has taken.
+* `loaded`: whether the service has answered yet.
+* `connection`: how the last call to it went.
+* `outbox`: messages that aren't in its answers yet.
+* `retrying`: whether it was just asked to try a turn again.
+* `shots`: the pictures of the message being written, and `sendWhenStored`
+  whether to send it as soon as the service has them all.
+* `note`: what went wrong with a picture.
+* `dragging`: whether a file is held over the page.
+* `following`: whether to follow what comes in. The reader's scrolling decides:
+  away from the end stops it, back to the end starts it again.
+* `prompt`: the turn whose prompt is open.
+
+The text being written isn't in here: the browser has it, and the page asks for
+it when it is sent.
+}}
+
+suswa.web.page.Picked.doc = {{
+A file that was dropped or pasted: a number for it and its media type.
+}}
+
+suswa.web.page.Shot.doc = {{
+A picture of the message being written: stored by the service under a name, or
+a file on its way there.
+}}
+
+suswa.web.page.tests.Stage.doc = {{
+How a test plays the browser and the service: read and change the {type Stand},
+let something happen, and end the page's rest, so that it asks the service
+again.
+}}
+
+suswa.web.page.tests.Stand.doc = {{
+What {type Host} answers in the tests: the service's answers to each kind of
+call, and what a picked file becomes. The rest is what the page did: its calls,
+what it did to the browser, what it kept, and for how long it rests.
+}}
+
+suswa.web.Refusal.doc = {{
+Why the service doesn't do what it was asked: an HTTP status and a sentence.
+}}
+
+suswa.web.Trouble.doc = {{
+Why a call has no answer:
+
+* `Unreachable`: the service didn't answer, or it failed. Asking again may
+  help.
+* `OtherVersion`: it answered in another version's types.
+* `Missing`: there is no such thing.
+* `Forbidden`: this device may not use the service.
+* `Refused`: it won't take this, also not a second time.
 }}
 
 {{
-Build the page's Unison part into a directory: `panel.wasm` and `panel.js`,
-which loads it. `esbuild` is the program that makes the script smaller.
-
-The module has one function, `given({element, images, address})`. It shows {{
-docLink (docEmbedTermLink do given.view) }} in the element and returns a
-function that ends it.
+Build the page into a directory: `app.wasm`, and `app.js`, which loads and
+starts it. `optimizers` make them smaller.
 }}
 suswa.web.build : [Optimizer] -> Text ->{IO, Exception} ()
 suswa.web.build optimizers dir =
-  use Text ++
   out = 
-    warp.silent (BuildConfig optimizers ValueSerialization false false) do
-      exposeFunction
-        "given"
-        (a ->
-          let
-            root = create (a :: "element") browser
-            Root.render
-              root
-              (given.view (asText! (a :: "images")) (asText! (a :: "address")))
-            function_ do destroy root)
-  writeFile (FilePath (dir ++ "/panel.js")) (loaderBytes out)
-  writeFile (FilePath (dir ++ "/panel.wasm")) (moduleBytes out)
+    suswa_warp_1_4_2__1.warp.silent
+      (BuildConfig optimizers ValueSerialization false false)
+      do
+      exposeFunction_
+        "main" (a -> page.start (asText! (a :: "base")) (a :: "element"))
+  writeFile
+    (FilePath (dir Text.++ "/app.js"))
+    (loaderBytes out Bytes.++ Text.toUtf8 ("\n" Text.++ starter))
+  writeFile (FilePath (dir Text.++ "/app.wasm")) (moduleBytes out)
 
 {{
-Build the page's Unison part ({suswa.web.build}) into the directory given as
-the argument.
+What starts the page: it loads the compiled page that is next to it, and says
+so if the browser can't run it. This is the only JavaScript that isn't Warp's.
+}}
+suswa.web.build.starter : Text
+suswa.web.build.starter =
+  """
+  loadUnisonModule(fetch(new URL("app.wasm", import.meta.url))).then(
+    ({ exports }) => exports.main({ element: document.body, base: new URL(".", import.meta.url).pathname }),
+    (why) => { console.error(why); document.body.textContent = "The page can't be loaded. It needs a current version of Chrome, Firefox or Safari."; },
+  );
+  """
+
+{{
+Build the page ({suswa.web.build}) into the directory given as the argument.
 }}
 suswa.web.buildMain : '{IO, Exception} ()
 suswa.web.buildMain = do match IO.getArgs() with
   [dir] -> web.build [] dir
   _     -> raiseGeneric "usage: <directory>" ()
+
+{{
+Answer a request with `run`, which gets the number of the chat (0 for a call
+that is about none) and the call.
+}}
+suswa.web.Call.answer :
+  (∀ a. Nat -> Call a ->{g} Either Refusal a)
+  -> HttpCall
+  ->{g} Either Refusal Bytes
+suswa.web.Call.answer run = cases
+  HttpCall r ->
+    use Call Read
+    use Nat <= >
+    no status why = Left (Refusal {status: status, why: why})
+    missing = no 404 "not found"
+    done : Either Refusal b ->{g} Either Refusal Bytes
+    done = Either.mapRight Call.encode
+    chat c go = match (if Text.size c <= 15 then Nat.fromText c else None) with
+      Some n -> go n
+      None   -> missing
+    json kind body go =
+      if kind !== "application/json" then no 415 "send application/json"
+      else
+        if Bytes.size body > 1000000 then no 413 "message too long" else go()
+    send body n =
+      parsed = match fromUtf8.impl body with
+        Left _  -> None
+        Right t -> Either.toOptional (remote.codec.run Outgoing.decoder t)
+      match parsed with
+        None -> no 400 "no text or no key"
+        Some (Outgoing m) ->
+          if trim m@text === "" then no 400 "no text"
+          else
+            if m@key === "" || Text.size m@key > 100 then
+              no 400 "a key has 1 to 100 characters"
+            else done (run n (Send (Outgoing m)))
+    keep kind body =
+      match fromMediaType kind with
+        None -> no 415 "send image/png or image/jpeg"
+        Some kind ->
+          if Bytes.size body > maxBytes then no 413 "image too large"
+          else done (run 0 (Call.Keep kind body))
+    match r@sent with
+      None ->
+        match r@path with
+          ["chats", c] -> chat c (n -> done (run n (Read None)))
+          ["chats", c, "after", t] ->
+            chat c (n -> done (run n (Read (Some t))))
+          ["chats", c, "prompts", t] -> chat c (n -> done (run n (Prompt t)))
+          _ -> missing
+      Some (kind, body) ->
+        match r@path with
+          ["chats", c, "messages"] ->
+            chat c (n -> json kind body do send body n)
+          ["chats", c, "retry"] ->
+            chat c (n -> json kind body do done (run n Retry))
+          ["images"] -> keep kind body
+          _ -> missing
+
+{{
+Read the answer to a call that {Call.encode} wrote, with `load` to make a value
+of it: {Value.load} in a program, and {loadValue} in the page. `None` if the
+service has another {type Call} than this.
+}}
+suswa.web.Call.decode :
+  (Value ->{g} Either [Link.Term] (Link.Type, Any))
+  -> Call a
+  -> Bytes
+  ->{g, Exception} Optional a
+suswa.web.Call.decode load call bytes =
+  match load (Value.deserialize bytes) with
+    Right (t, a) | t === typeLink Call -> Some (unsafeExtract a)
+    _            -> None
+
+{{
+An answer as bytes: the type {type Call} and the value, as Unison serializes
+them. {Call.decode} reads it. The format is version 4, UCM's default.
+}}
+suswa.web.Call.encode : a -> Bytes
+suswa.web.Call.encode a =
+  Value.serialize 4 (Value.value (typeLink Call, Any a))
+
+suswa.web.Call.path : Nat -> Call a -> [Text]
+suswa.web.Call.path chat call =
+  use Call Read
+  n = Nat.toText chat
+  match call with
+    Read None     -> ["chats", n]
+    Read (Some t) -> ["chats", n, "after", t]
+    Prompt t      -> ["chats", n, "prompts", t]
+    Send _        -> ["chats", n, "messages"]
+    Retry         -> ["chats", n, "retry"]
+    Call.Keep _ _ -> ["images"]
+
+{{
+A call about chat `chat` as a request. `Call.answer` reads it.
+}}
+suswa.web.Call.request : Nat -> Call a -> HttpCall
+suswa.web.Call.request chat call =
+  HttpCall {path: Call.path chat call, sent: sent call}
+
+{{
+What is sent with a call, and its content type. `None` if the call only reads.
+}}
+suswa.web.Call.sent : Call a -> Optional (Text, Bytes)
+suswa.web.Call.sent call =
+  json j = Some ("application/json", Text.toUtf8 (Json.toText j))
+  match call with
+    Send m               -> json (Outgoing.json m)
+    Retry                -> json (Json.object [])
+    Call.Keep kind bytes -> Some (mediaType kind, bytes)
+    _                    -> None
+
+test> suswa.web.Call.tests.requests = 
+  test.verify do
+    use Call Keep Read
+    use Text ++ repeat
+    use test ensureEqual
+    run : Nat -> Call a -> Either Refusal a
+    run n = cases
+      Read None ->
+        Right
+          (ChatView
+            {open: None, problem: Some (Nat.toText n), turns: [], waiting: []})
+      Read (Some t) ->
+        Right (ChatView {open: None, problem: Some t, turns: [], waiting: []})
+      Prompt _ -> Left (Refusal {status: 404, why: "not found"})
+      Send _ -> Right()
+      Retry -> Right()
+      Keep _ b -> Right (Bytes.toHex b)
+    ask request = Call.answer run request
+    refused status r = match ask (HttpCall r) with
+      Left (Refusal f) -> ensureEqual f@status status
+      Right _          -> ensureEqual 200 status
+    answers call expected =
+      ensureEqual (ask (Call.request 7 call)) (Right (Call.encode expected))
+    chat p = ChatView {open: None, problem: Some p, turns: [], waiting: []}
+    answers (Read None) (chat "7")
+    answers (Read (Some "t1")) (chat "t1")
+    answers (Send (Outgoing {key: "k", text: "Grüße 🙂\n\"x\""})) ()
+    answers Retry ()
+    answers (Keep Png 0xs00ff) "00ff"
+    ensureEqual
+      (ask (Call.request 7 (Prompt "t1")))
+      (Left (Refusal {status: 404, why: "not found"}))
+    json = "application/json"
+    post path kind body = {path: path, sent: Some (kind, Text.toUtf8 body)}
+    messages = post ["chats", "7", "messages"]
+    refused 415 (messages "text/plain" "{\"key\":\"k\",\"text\":\"x\"}")
+    refused 400 (messages json "{\"text\":\"x\"}")
+    refused 400 (messages json "{\"key\":\"\",\"text\":\"x\"}")
+    refused
+      400
+      (messages json ("{\"text\":\"x\",\"key\":\"" ++ repeat 101 "k" ++ "\"}"))
+    refused 400 (messages json "{\"key\":\"k\",\"text\":\" \\n\"}")
+    refused 400 (messages json "{")
+    refused 413 (messages json (repeat 1000001 " "))
+    refused 415 (post ["images"] "image/svg+xml" "<svg/>")
+    refused 404 (post ["chats", "7"] json "{}")
+    refused 404 {path: ["chats", "../x"], sent: None}
+    refused 404 {path: ["chats", "1234567890123456"], sent: None}
 
 {{
 What a page has once it has loaded, as headless Chrome writes it down.
@@ -153,87 +686,6 @@ suswa.web.chrome options url =
           (code === 0)
           ("Chrome failed:\n" ++ testing.tail 4000 (profile ++ "/err"))
         page)
-
-{{
-{type Host} in a browser. Requests are `fetch`es, and times and numbers are
-written in the browser's language.
-}}
-suswa.web.given.browser : Provider JS Host
-suswa.web.given.browser =
-  use Float fromNat
-  use Trouble Unreachable
-  get : Text ->{Exception, JS, Async} Either Trouble Given
-  get address =
-    use JSValue await
-    r = await (global "fetch" :$ [string address])
-    match asNat! (r :: "status") with
-      200 ->
-        bytes = asBytes! (await (r :: "arrayBuffer" :$ []))
-        match decodeWith loadValue bytes with
-          Some g -> Right g
-          None   -> Left OtherVersion
-      404 -> Left Unrecorded
-      _   -> Left Unreachable
-  time : Nat ->{JS} Text
-  time ms =
-    d = JSValue.new! [JSValue.number (fromNat ms)] (global "Date")
-    options =
-      JSValue.object
-        [("dateStyle", string "medium"), ("timeStyle", string "short")]
-    asText! (d :: "toLocaleString" :$ [undefined(), options])
-  handler : abilities.Request Host () ->{JS, Schedule JS {g, Host}} ()
-  handler = cases
-    { Host.fetch address waiting -> resume } ->
-      schedule = getJSScheduler()
-      answer r = schedule do Schedule.resume waiting r
-      ignore <| (promise do
-        match Async.catchAll do get address with
-          Right r -> answer r
-          Left e  ->
-            global "console" :: "error" :$> [string (Failure.message e)]
-            answer (Left Unreachable)
-        undefined())
-      handle resume() with handler
-    { Host.time ms -> resume } -> handle resume (time ms) with handler
-    { Host.number n -> resume } ->
-      t = asText! (JSValue.number (fromNat n) :: "toLocaleString" :$ [])
-      handle resume t with handler
-    { a } -> a
-  Provider.define handler
-
-{{
-{{ docLink (docEmbedTermLink do decodeWith) }} for a program, such as a test.
-}}
-suswa.web.given.decode : Bytes ->{IO, Exception} Optional Given
-suswa.web.given.decode bytes = decodeWith Value.load bytes
-
-{{
-Read what {{ docLink (docEmbedTermLink do given.encode) }} wrote, with `load`
-to make a value of it: {{ docLink (docEmbedTermLink do given.decode) }} in a
-program, and {loadValue} in the page.
-
-A value doesn't say whether it has the type that is asked for, so its type
-comes with it. A type's link is the hash of its definition, with all the types
-in it. If it is another one than here, the page and the service are of
-different versions, and this is `None`.
-}}
-suswa.web.given.decodeWith :
-  (Value ->{g} Either [Link.Term] (Link.Type, Any))
-  -> Bytes
-  ->{g, Exception} Optional Given
-suswa.web.given.decodeWith load bytes =
-  match load (Value.deserialize bytes) with
-    Right (t, a) | t === typeLink Given -> Some (unsafeExtract a)
-    _            -> None
-
-{{
-What the service sends the page: the type of the value and the value, as Unison
-serializes them. {{ docLink (docEmbedTermLink do decodeWith) }} reads it. The
-format is version 4, UCM's default.
-}}
-suswa.web.given.encode : Given -> Bytes
-suswa.web.given.encode g =
-  Value.serialize 4 (Value.value (typeLink Given, Any g))
 
 {{
 Sort the blocks of a turn's first message, whose first says how to read the
@@ -407,24 +859,6 @@ suswa.web.given.sort t =
     else if begins roles then Earlier t else Now t
 
 {{
-{type Host} for tests: every address has `answer`.
-}}
-suswa.web.given.tests.host : Either Trouble Given -> Provider s Host
-suswa.web.given.tests.host answer =
-  use Nat toText
-  use Text ++
-  handler : abilities.Request Host () ->{s, Schedule s {g, Host}} ()
-  handler = cases
-    { Host.fetch _ waiting -> resume } ->
-      Schedule.resume waiting answer
-      handle resume() with handler
-    { Host.time ms -> resume } ->
-      handle resume ("at " ++ toText ms) with handler
-    { Host.number n -> resume } -> handle resume (toText n) with handler
-    { a } -> a
-  Provider.define handler
-
-{{
 A prompt as {codec.promptJson} keeps it, for the tests here.
 }}
 suswa.web.given.tests.kept : Json
@@ -464,11 +898,11 @@ suswa.web.given.tests.kept =
 test> suswa.web.given.tests.ofPrompt = 
   test.verify do
     test.ensureEqual
-      (tryRunParsed (given.ofPrompt ["Grüße 🙂"]) kept)
+      (tryRunParsed (given.ofPrompt ["Grüße 🙂"]) tests.kept)
       (Right given.tests.shown)
 
 {{
-{{ docLink (docEmbedTermLink do kept) }} as the panel gets it.
+{{ docLink (docEmbedTermLink do tests.kept) }} as the panel gets it.
 }}
 suswa.web.given.tests.shown : Given
 suswa.web.given.tests.shown =
@@ -530,43 +964,12 @@ test> suswa.web.given.tests.sort =
         , Now "Footer"
         ]
 
-test> suswa.web.given.tests.trouble = 
-  app.verify (tests.host (Left OtherVersion)) do
-    TestUI.render (given.view "images/" "p")
-    ensure (Text.contains "Reload the page" (innerText dom))
-
 test> suswa.web.given.tests.unplaced = 
   test.verify do
     test.ensureEqual
       (nameImages
         ["a", "b"] [[given.Step.Said "x", Pictured ""], [given.Step.Said "y"]])
       (["b"], [[given.Step.Said "x", Pictured "a"], [given.Step.Said "y"]])
-
-test> suswa.web.given.tests.view = 
-  app.verify (tests.host (Right given.tests.shown)) do
-    use Boolean not
-    use Text contains
-    use test ensureEqual
-    TestUI.render (given.view "images/" "p")
-    shown = innerText dom
-    has t = ensureEqual (contains t shown, t) (true, t)
-    List.foreach
-      has
-      [ "m, at 5"
-      , "System prompt3 characterssys"
-      , "zoom\nlook\n{}"
-      , "Grüße 🙂"
-      , "Reasoning: hm"
-      , "zoom {\"id\":\"ä\"}"
-      , "Error: no"
-      ]
-    ensure (not (contains "Previous messages" shown))
-    ensure (not (contains "Pictures" shown))
-    ensureEqual
-      (List.flatMap
-        (valuesForAttribute (Unqualified "src"))
-        (Stream.toList (findAll (hasTagName "img"))))
-      ["images/y.png", "images/x.png"]
 
 {{
 Without the whitespace at the end.
@@ -582,43 +985,52 @@ suswa.web.given.trimParts parts =
     _ -> parts
 
 {{
-The panel "What the model was given". `images` is where the pictures are, and
-`address` where the prompt is.
+The panel "What the model was given" for a turn. `images` is where the pictures
+are.
 }}
-suswa.web.given.view : Text -> Text -> '{Host, Render Host} ()
-suswa.web.given.view images address =
+suswa.web.given.view :
+  Text -> Text -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.given.view images turn =
   do
-    use Host number
+    use Host written
     use List foreach map
     use Render text
     use Text ++
     use el div
     (answer, update) = useState do None
-    useEffect do
-      got = Suspend.await (Host.fetch address)
+    load : '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+    load = do
+      got = Suspend.await (Host.ask (Prompt turn))
       update (_ -> Some got)
-    quiet : Text ->{Host, Render Host} ()
+    useEffect load
+    number = written Count
+    quiet : Text ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
     quiet t = p [class "quiet"] do text t
-    section : Text -> Text -> '{Host, Render Host} () ->{Host, Render Host} ()
+    section :
+      Text
+      -> Text
+      -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+      ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
     section name note body = details [] do
       el.summary [] do
         text name
         el.span [class "quiet"] do text note
       body()
-    picture : Text ->{Host, Render Host} ()
+    picture : Text ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
     picture name =
       img
         [ attribute "src" (images ++ name)
         , attribute "alt" "Picture the model was given"
         ]
-    shown : Part ->{Host, Render Host} ()
+    shown : Part ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
     shown = cases
       Words t      -> text t
       Picture name -> picture name
-    part : [Part] ->{Host, Render Host} ()
+    part : [Part] ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
     part parts = div [class "part"] do foreach shown parts
-    written : Text -> [[Part]] ->{Host, Render Host} ()
-    written name blocks =
+    written' :
+      Text -> [[Part]] ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
+    written' name blocks =
       if List.isEmpty blocks then ()
       else
         size = Nat.sum (map (b -> Text.size (partsText b)) blocks)
@@ -639,20 +1051,21 @@ suswa.web.given.view images address =
       Other t           -> Words t
     match answer with
       None -> quiet "Loading"
-      Some (Left Unrecorded) -> quiet "This wasn't recorded for this answer."
+      Some (Left Trouble.Missing) ->
+        quiet "This wasn't recorded for this answer."
       Some (Left OtherVersion) ->
         quiet
           "The service has a newer version than this page. Reload the page."
-      Some (Left Trouble.Unreachable) ->
+      Some (Left _) ->
         quiet "The service can't be reached. Close this and try again."
       Some (Right g) ->
-        quiet (Given.model g ++ ", " ++ Host.time (Given.at g))
-        written "System prompt" [[Words (Given.system g)]]
-        written "Tools" (map (t -> [Words (tool t)]) (Given.tools g))
-        written "Memory" (Given.memory g)
-        written "Previous messages" (Given.earlier g)
-        written "This message" (Given.asked g)
-        written "Tool calls and results" (map (s -> [step s]) (Given.steps g))
+        quiet (Given.model g ++ ", " ++ written Moment (Given.at g))
+        written' "System prompt" [[Words (Given.system g)]]
+        written' "Tools" (map (t -> [Words (tool t)]) (Given.tools g))
+        written' "Memory" (Given.memory g)
+        written' "Previous messages" (Given.earlier g)
+        written' "This message" (Given.asked g)
+        written' "Tool calls and results" (map (s -> [step s]) (Given.steps g))
         match Given.images g with
           [] -> ()
           names ->
@@ -660,89 +1073,4136 @@ suswa.web.given.view images address =
               div [class "part pics"] do foreach picture names
 
 {{
-The panel ({given.view}) as it ships, in headless Chrome: `web/panel_test.html`
-under the service's own content policy. It has to read what the service writes
-({given.encode}), refuse a value of another type, show text as text, and keep
-emoji whole.
-
-Chrome writes a page down once everything in it has loaded. So the test page
-has a picture, `/held`, that is held back until the page asks for `/ready`.
+Whether an attribute of an element is copied: only these, only on these
+elements, and only if they say something of this form.
 }}
-suswa.web.panelTest : '{IO, Exception} ()
-suswa.web.panelTest =
-  do
-    use Req path
-    use Text ++
-    hostile = "<img src=x onerror=alert(1)> 👩\8205👩\8205👧 😀"
-    shown = Given.memory.set [[Words hostile]] given.tests.shown
-    other = Value.serialize 4 (Value.value (typeLink Trouble, Any 1))
-    file kind name = (200, kind, readFile (FilePath ("web/" ++ name)))
-    pairs =
-      [ ("/panel_test.html", file "text/html; charset=utf-8" "panel_test.html")
-      , ( "/panel_test.js"
-        , file "text/javascript; charset=utf-8" "panel_test.js"
-        )
-      , ("/panel.js", file "text/javascript; charset=utf-8" "panel.js")
-      , ("/panel.wasm", file "application/wasm" "panel.wasm")
-      , ("/given/given", (200, "application/octet-stream", given.encode shown))
-      , ("/old/given", (200, "application/octet-stream", other))
-      ]
-    files = Map.fromList pairs
-    ready = IO.ref false
-    port =
-      testing.serve
-        (req sock ->
-          let
-            match path req with
-              "/ready" -> Ref.write ready true
-              "/held" ->
-                testing.until 20 "the page to be ready" (do "") do
-                  Ref.read ready
-              _ -> ()
-            (status, kind, body) =
-              Map.getOrElse (404, "text/plain", Bytes.empty) (path req) files
-            testing.respond
-              sock
-              status
-              [ ("content-type", kind)
-              , ("content-security-policy", contentPolicy)
-              ]
-              body)
-    page =
-      chrome [] ("http://127.0.0.1:" ++ Nat.toText port ++ "/panel_test.html")
-    wanted =
-      [ "&lt;img src=x onerror=alert(1)&gt; 👩\8205👩\8205👧 😀"
-      , "Grüße 🙂"
-      , "zoom {\"id\":\"ä\"}"
-      , "src=\"images/x.png\""
-      , "The service has a newer version than this page"
-      , "This wasn't recorded for this answer."
-      ]
-    List.foreach
-      (t ->
-        testing.check
-          (Text.contains t page)
-          ("the page doesn't have " ++ t ++ ":\n" ++ page))
-      wanted
+suswa.web.html.allows : Text -> Text -> Text -> Boolean
+suswa.web.html.allows element name value =
+  use Boolean not
+  use List contains
+  use Nat <=
+  use Text filter isEmpty size
+  on elements = contains element elements
+  only ok = isEmpty (filter (c -> not (ok c)) value)
+  digits t = t !== "" && isEmpty (filter (c -> not (isDigit c)) t)
+  count = digits value && size value <= 3 && Text.head value !== Some ?0
+  number =
+    t = if startsWith "-" value then Text.drop 1 value else value
+    digits t && size t <= 9
+  match name with
+    "colspan" -> on ["td", "th"] && count
+    "rowspan" -> on ["td", "th"] && count
+    "span" -> on ["col", "colgroup"] && count
+    "scope" ->
+      on ["th"] && contains value ["row", "col", "rowgroup", "colgroup"]
+    "align" -> on ["td", "th"] && contains value ["left", "right", "center"]
+    "start" -> on ["ol"] && number
+    "value" -> on ["li"] && number
+    "open" -> on ["details"]
+    "title" -> on ["abbr", "dfn"]
+    "datetime" -> on ["time"]
+    "display" -> on ["math"] && contains value ["block", "inline"]
+    "data-lang" ->
+      on ["code"] && size value <= 30
+        && only (c -> isWord c || contains c [?+, ?#, ?., ?-])
+    "dir" -> contains value ["ltr", "rtl", "auto"]
+    "lang" -> size value <= 35 && only (c -> isAlphaNum c || c === ?-)
+    _ -> false
 
 {{
-The page's Markdown and HTML rendering, attacks included: runs
-`web/render_test.html` in headless Chrome ({web.chrome}).
+A reply as it is shown: Markdown, with HTML from the knowledge bases in it.
+
+Two steps. {toHtml} turns the Markdown into HTML and leaves the HTML it finds
+as it is. The browser reads that without running or loading anything in it
+({type html.Parser}), and {{ docLink (docEmbedTermLink do html.copy) }} builds
+what is shown from it.
 }}
-suswa.web.renderTest : '{IO, Exception} ()
-suswa.web.renderTest =
+suswa.web.html.clean : Text ->{Parser} [Safe]
+suswa.web.html.clean text = html.copy true false (Parser.parse (toHtml text))
+
+{{
+Copy what may be shown from HTML that isn't trusted. Only the elements and
+attributes on the lists get through ({markdown.kept}, {math},
+{{ docLink (docEmbedTermLink do allows) }}). Images become their alternative
+text, relative links become text, and a link says which host it leads to unless
+its text does.
+
+`excerpts` is for the blocks of HTML that {markdown.blocks} put aside: each is
+read on its own and put in a box. One can't have others in it.
+}}
+suswa.web.html.copy : Boolean -> Boolean -> [Html] ->{Parser} [Safe]
+suswa.web.html.copy excerpts inTable nodes =
+  use Boolean not
+  use List :+
+  use Optional map
+  use Safe Said Tag
+  use html textOf
+  use suswa.web.html copy
+  tag name attributes inside =
+    Tag {attributes: attributes, inside: inside, math: false, name: name}
+  span kind t = tag "span" [("class", kind)] [Said t]
+  attribute name element =
+    map Tuple.at2 (List.find (a -> Tuple.at1 a === name) element)
+  kept name = List.filter cases (attr, v) -> allows name attr v
+  step out = cases
+    Html.Plain t -> out :+ Said t
+    Html.Element e ->
+      name = Text.toLowercase e@name
+      excerpt =
+        if excerpts && name === "div" then
+          attribute "data-excerpt" e@attributes
+        else None
+      through _ = out List.++ copy excerpts inTable e@inside
+      if Set.contains name dropped then out
+      else
+        if name === "img" then
+          match map trim (attribute "alt" e@attributes) with
+            Some alt| alt !== ""  ->
+              out
+                :+ span "image" ("[Image: " Text.++ alt Text.++ "]")
+                :+ Said " "
+            _ -> out
+        else
+          match excerpt with
+            Some raw ->
+              inside = copy false false (Parser.parse raw)
+              if trim (textOf inside) === "" then out
+              else out :+ tag "div" [("class", "excerpt")] inside
+            None ->
+              known =
+                Set.contains name (if e@math then math else markdown.kept)
+              if not known then through()
+              else
+                if name === "a" then
+                  match e@link with
+                    Some (Link.Link l)| List.contains
+                      l@scheme ["http", "https", "mailto"]  ->
+                      inside = copy excerpts inTable e@inside
+                      place =
+                        if Text.contains l@host (textOf inside) then []
+                        else [span "host" (" (" Text.++ l@host Text.++ ")")]
+                      out
+                        :+ tag
+                          "a"
+                          (kept name e@attributes
+                            List.++ [ ("href", l@address)
+                            , ("target", "_blank")
+                            , ("rel", "noopener noreferrer nofollow")
+                            ])
+                          (inside List.++ place)
+                    _ -> through()
+                else
+                  copied =
+                    Tag
+                      { attributes: kept name e@attributes,
+                        inside: copy
+                          excerpts (inTable || name === "table") e@inside,
+                        math: e@math,
+                        name: name}
+                  if name === "table" && not inTable then
+                    out
+                      :+ tag
+                        "div" [("class", "wide"), ("tabindex", "0")] [copied]
+                  else out :+ copied
+  List.foldLeft step [] nodes
+
+test> suswa.web.html.tests.clean = 
+  test.verify do
+    use Html Element Plain
+    use List ++
+    use Safe Said Tag
+    use html copy
+    use test ensureEqual
+    run : '{g, Parser} a ->{g} a
+    run body =
+      handle body()
+      with cases
+        { Parser.parse t -> resume } -> run do resume [Plain t]
+        { a }                        -> a
+    el name attributes inside =
+      Element
+        { attributes: attributes,
+          inside: inside,
+          link: None,
+          math: false,
+          name: name}
+    leads scheme address host inside =
+      Element
+        { attributes: [("href", address), ("onclick", "x")],
+          inside: inside,
+          link: Some (Link.Link {address: address, host: host, scheme: scheme}),
+          math: false,
+          name: "a"}
+    tag name attributes inside =
+      Tag {attributes: attributes, inside: inside, math: false, name: name}
+    is html safe = ensureEqual (run do copy true false html) safe
+    is
+      [el "P" [("style", "x"), ("dir", "ltr"), ("onclick", "x")] [Plain "a"]]
+      [tag "p" [("dir", "ltr")] [Said "a"]]
+    is
+      [ el "script" [] [Plain "a"]
+      , el "font" [] [Plain "b"]
+      , el "blink" [] [Plain "c"]
+      ]
+      [Said "b", Said "c"]
+    is
+      [ el "img" [("src", "x"), ("alt", " a cat ")] []
+      , el "img" [("src", "x")] []
+      ]
+      [tag "span" [("class", "image")] [Said "[Image: a cat]"], Said " "]
+    rel = [("target", "_blank"), ("rel", "noopener noreferrer nofollow")]
+    is
+      [ leads
+          "https" "https://evil.example/" "evil.example" [Plain "bank.example"]
+      ]
+      [ tag
+          "a"
+          ([("href", "https://evil.example/")] ++ rel)
+          [ Said "bank.example"
+          , tag "span" [("class", "host")] [Said " (evil.example)"]
+          ]
+      ]
+    is
+      [leads "mailto" "mailto:a@b.example" "a@b.example" [Plain "a@b.example"]]
+      [tag "a" ([("href", "mailto:a@b.example")] ++ rel) [Said "a@b.example"]]
+    is
+      [ leads "javascript" "javascript:x" "" [Plain "x"]
+      , el "a" [("href", "/wiki")] [Plain "y"]
+      ]
+      [Said "x", Said "y"]
+    is
+      [ el
+          "table"
+          []
+          [ el
+              "td"
+              [("colspan", "2"), ("rowspan", "0"), ("align", "x")]
+              [el "table" [] []]
+          ]
+      ]
+      [ tag
+          "div"
+          [("class", "wide"), ("tabindex", "0")]
+          [tag "table" [] [tag "td" [("colspan", "2")] [tag "table" [] []]]]
+      ]
+    is
+      [el "div" [("data-excerpt", "raw")] [Plain "inside"]]
+      [tag "div" [("class", "excerpt")] [Said "raw"]]
+    is [el "div" [("data-excerpt", " ")] []] []
+    ensureEqual
+      (run do
+        copy false false [el "div" [("data-excerpt", "raw")] [Plain "in"]])
+      [tag "div" [] [Said "in"]]
+    is
+      [ Element
+          { attributes: [("href", "x")],
+            inside: [Plain "a"],
+            link: None,
+            math: true,
+            name: "mi"}
+      ]
+      [Tag {attributes: [], inside: [Said "a"], math: true, name: "mi"}]
+    is [el "mi" [] [Plain "a"]] [Said "a"]
+
+{{
+The text in HTML.
+}}
+suswa.web.html.textOf : [Safe] -> Text
+suswa.web.html.textOf nodes =
+  use Text ++
+  step acc = cases
+    Safe.Said t -> acc ++ t
+    Safe.Tag e  -> acc ++ suswa.web.html.textOf e@inside
+  List.foldLeft step "" nodes
+
+{{
+Show what {{ docLink (docEmbedTermLink do html.clean) }} made.
+}}
+suswa.web.html.view : [Safe] -> '{Render g} ()
+suswa.web.html.view nodes =
+  do
+    one = cases
+      Safe.Said t -> Render.text t
+      Safe.Tag e ->
+        attrs = List.map (cases (k, v) -> attribute k v) e@attributes
+        space = if e@math then MathML else HTML
+        Render.fragment space None do
+          Render.element e@name attrs (suswa.web.html.view e@inside)
+    List.foreach one nodes
+
+suswa.web.ImageKind.fromMediaType : Text -> Optional ImageKind
+suswa.web.ImageKind.fromMediaType = cases
+  "image/png"  -> Some Png
+  "image/jpeg" -> Some Jpeg
+  _            -> None
+
+suswa.web.ImageKind.mediaType : ImageKind -> Text
+suswa.web.ImageKind.mediaType = cases
+  Png  -> "image/png"
+  Jpeg -> "image/jpeg"
+
+{{
+The alignments that the line under a table's head gives, if it is one.
+}}
+suswa.web.markdown.block.alignments : Text -> Optional [Text]
+suswa.web.markdown.block.alignments line =
+  use Pattern optional
+  dashes =
+    Pattern.join
+      [optional (literal ":"), some (literal "-"), optional (literal ":")]
+  alignment c =
+    if endsWith ":" c then if startsWith ":" c then "center" else "right"
+    else ""
+  if Text.contains "-" line then
+    cs = cells line
+    if List.all (isFullMatch dashes) cs then Some (List.map alignment cs)
+    else None
+  else None
+
+{{
+The cells of a table's row. A `|` in code or after a backslash doesn't end one.
+}}
+suswa.web.markdown.block.cells : Text -> [Text]
+suswa.web.markdown.block.cells line =
+  use Boolean not
+  use List :+
+  use Text ++ drop
+  plain = Pattern.capture (some (notCharIn [?\\, ?|, ?`]))
+  go row cell code rest =
+    match Pattern.run plain rest with
+      Some ([t], more) -> go row (cell ++ t) code more
+      _ ->
+        match Text.uncons rest with
+          None -> row :+ cell
+          Some (?\\, more)| startsWith "|" more  ->
+            go row (cell ++ "|") code (drop 1 more)
+          Some (?|, more)| not code  ->
+            if more === "" then row :+ cell else go (row :+ cell) "" code more
+          Some (?`, more) ->
+            go row (cell ++ "`") (not code && Text.contains "`" more) more
+          Some (c, more) -> go row (cell ++ Char.toText c) code more
+  t = trim line
+  List.map trim (go [] "" false (if startsWith "|" t then drop 1 t else t))
+
+{{
+Whether a line closes a code block that `marks` opened.
+}}
+suswa.web.markdown.block.closes : Text -> Text -> Boolean
+suswa.web.markdown.block.closes marks line =
+  match (block.start line, Text.head marks) with
+    (Some t, Some c) ->
+      use Nat >=
+      use Text size
+      run = Text.takeWhile (x -> x === c) t
+      size run >= size marks && markdown.isBlank (Text.drop (size run) t)
+    _                -> false
+
+{{
+The opening line of a code block: how far it is indented, the characters of its
+fence, and the language after them.
+}}
+suswa.web.markdown.block.fence : Text -> Optional (Nat, Text, Text)
+suswa.web.markdown.block.fence line =
+  use Pattern capture run
+  p =
+    Pattern.join
+      [ capture
+          (Pattern.or (atLeast 3 (literal "`")) (atLeast 3 (literal "~")))
+      , many space
+      , capture (many (notCharIn [?`]))
+      , eof
+      ]
+  language =
+    capture
+      (Pattern.replicate
+        1
+        30
+        (charIn
+          (toCharList
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+#.-")))
+  match block.start line with
+    None   -> None
+    Some t ->
+      match run p t with
+        Some ([marks, info], _) ->
+          name = match run language info with
+            Some ([l], _) -> l
+            _             -> ""
+          Some (indentOf line, marks, name)
+        _                       -> None
+
+{{
+The level and text of a heading line.
+}}
+suswa.web.markdown.block.heading : Text -> Optional (Nat, Text)
+suswa.web.markdown.block.heading line =
+  match block.start line with
+    None -> None
+    Some t ->
+      use Nat < >
+      use Text isEmpty size
+      level = size (Text.takeWhile (c -> c === ?#) t)
+      rest = Text.drop level t
+      begins =
+        isEmpty rest || isFullMatch (Pattern.join [space, many anyChar]) rest
+      if level === 0 || level > 6 || Boolean.not begins then None
+      else
+        title = trim rest
+        bare = Text.dropEndWhile (c -> c === ?#) title
+        closed = size bare < size title && (isEmpty bare || endsWith " " bare)
+        Some (level, if closed then trimEnd bare else title)
+
+{{
+The element, or `!--`, with which a line starts a block of HTML.
+}}
+suswa.web.markdown.block.html : Text -> Optional Text
+suswa.web.markdown.block.html line =
+  match block.start line with
+    Some t| startsWith "<" t  ->
+      if startsWith "<!--" t then Some "!--"
+      else
+        use Text drop
+        name = tagName t
+        after =
+          drop
+            (Text.size name) (if startsWith "</" t then drop 2 t else drop 1 t)
+        ends = match Text.head after with
+          None   -> true
+          Some c -> isWhitespace c || c === ?> || c === ?/
+        lower = Text.toLowercase name
+        if ends && Set.contains lower block.tags then Some lower else None
+    _ -> None
+
+{{
+Cut lines after the HTML element that starts in the first of them: where its
+tag closes, blank lines included, or, if it never does, at the next blank line.
+
+It looks at no more than `left` lines for the end, and also returns how many
+are left after a search that failed. So many elements that never close don't
+make it read the rest of the reply each time.
+}}
+suswa.web.markdown.block.htmlEnd :
+  Nat -> Text -> [Text] -> (Nat, [Text], [Text])
+suswa.web.markdown.block.htmlEnd left name lines =
+  use Int +
+  use Pattern join
+  use Text contains
+  blank = List.span (l -> Boolean.not (markdown.isBlank l)) (List.drop 1 lines)
+  toBlank left =
+    (left, List.take 1 lines List.++ Tuple.at1 blank, Tuple.at2 blank)
+  search depthAfter =
+    use Int <=
+    use List :+
+    use Nat -
+    go left depth seen = cases
+      line +: rest| left !== 0  ->
+        depth' = depthAfter depth line
+        if depth' <= +0 then (left, seen :+ line, rest)
+        else go (left - 1) depth' (seen :+ line) rest
+      _ -> toBlank left
+    go left +0 [] lines
+  if name === "!--" then
+    search (_ line -> (if contains "-->" line then +0 else +1))
+  else
+    if name === "hr" || name === "details"
+      || name === "summary" then toBlank left
+    else
+      use Text ++
+      ends = Pattern.or space (charIn [?>, ?/])
+      open = join [literal ("<" ++ name), lookahead ends]
+      close = join [literal ("</" ++ name), lookahead ends]
+      count p line =
+        Nat.toInt (List.size (captureAll (Pattern.capture p) line))
+      search
+        (depth line ->
+          (if contains "<" line then
+            lower = Text.toLowercase line
+            depth + count open lower + Int.negate (count close lower)
+          else depth))
+
+{{
+Whether a line is a rule: at least three of `-`, `*` or `_`, and nothing else.
+}}
+suswa.web.markdown.block.isRule : Text -> Boolean
+suswa.web.markdown.block.isRule line =
+  match block.start line with
+    None -> false
+    Some t ->
+      use Nat >=
+      use Text filter
+      marks = filter (c -> Boolean.not (isWhitespace c)) t
+      match Text.head marks with
+        Some c| c === ?- || c === ?* || c === ?_  ->
+          Text.size marks >= 3 && Text.isEmpty (filter (x -> x !== c) marks)
+        _ -> false
+
+{{
+The marker of a list item, the spaces after it and the item's first line, all
+after the spaces before the marker.
+}}
+suswa.web.markdown.block.item : Text -> Optional (Text, Text, Text)
+suswa.web.markdown.block.item line =
+  use Pattern capture join or
+  marker =
+    or
+      (charIn [?-, ?*, ?+])
+      (join [Pattern.replicate 1 9 patterns.digit, charIn [?., ?)]])
+  p =
+    join
+      [ capture marker
+      , or (capture (some patterns.space)) (join [capture Pattern.empty, eof])
+      ]
+  match block.start line with
+    None   -> None
+    Some t ->
+      match Pattern.run p t with
+        Some ([mark, space], rest) -> Some (mark, space, rest)
+        _                          -> None
+
+{{
+What a list is made of, by the marker of an item: `-`, `*` and `+` make
+different lists, and so do `1.` and `1)`.
+}}
+suswa.web.markdown.block.kindOf : Text -> Text
+suswa.web.markdown.block.kindOf mark =
+  use Text ++
+  end = Text.takeEnd 1 mark
+  if Text.isEmpty (Text.filter isDigit mark) then end else "1" ++ end
+
+suswa.web.markdown.block.spaces : Pattern Text
+suswa.web.markdown.block.spaces = Pattern.capture (many (literal " "))
+
+{{
+A line without its first spaces, if they are few enough for it to start a
+block: with four, it is code.
+}}
+suswa.web.markdown.block.start : Text -> Optional Text
+suswa.web.markdown.block.start line =
+  use Nat <
+  n = indentOf line
+  if n < 4 then Some (Text.drop n line) else None
+
+{{
+Whether a line starts a block, and so ends a paragraph.
+}}
+suswa.web.markdown.block.starts : Text -> Boolean
+suswa.web.markdown.block.starts line =
+  use Boolean not
+  use Text isEmpty
+  list =
+    match item line with
+      Some (mark, space, rest) ->
+        not (isEmpty space) && not (isEmpty rest)
+          && (Text.size mark === 1 || mark === "1." || mark === "1)")
+      None -> false
+  match Optional.flatMap Text.head (block.start line) with
+    None -> false
+    Some c ->
+      if List.contains c (toCharList "`~#>-*_+1<") then
+        c === ?> || isSome (fence line) || isSome (block.heading line)
+          || isRule line
+          || list
+          || isSome (block.html line)
+      else false
+
+{{
+The elements that start a block of HTML at the start of a line.
+}}
+suswa.web.markdown.block.tags : Set Text
+suswa.web.markdown.block.tags =
+  markdown.names
+    "p h1 h2 h3 h4 h5 h6 pre blockquote ul ol li dl dt dd table caption thead tbody tfoot tr th td figure figcaption div section article aside header footer main math hr center nav form address style script html body head picture svg iframe details summary"
+
+{{
+Whether a line underlines the paragraph above it and so makes it a heading: its
+level.
+}}
+suswa.web.markdown.block.underline : Text -> Optional Nat
+suswa.web.markdown.block.underline line =
+  match Optional.map trimEnd (block.start line) with
+    Some t| Boolean.not (Text.isEmpty t)  ->
+      if isFullMatch (some (literal "=")) t then Some 1
+      else if isFullMatch (some (literal "-")) t then Some 2 else None
+    _ -> None
+
+{{
+Lines of Markdown as HTML, `depth` levels into quotes and lists. A block of
+HTML from a source becomes `<div data-excerpt="...">` with the block, escaped,
+as the attribute's value. So a stray closing tag in it can't change what is
+around it, and what is shown is set apart from the agent's own words.
+}}
+suswa.web.markdown.blocks : Nat -> [Text] -> Text
+suswa.web.markdown.blocks depth lines =
+  use Boolean not
+  use List +: :+ head map span
+  use Nat * + < > min toText
+  use Optional fold getOrElse
+  use Text isEmpty
+  use block start starts
+  use markdown escape isBlank joined
+  use suswa.web.markdown blocks
+  tagged tag body =
+    "<"
+      Text.++ tag
+      Text.++ ">"
+      Text.++ body
+      Text.++ "</"
+      Text.++ tag
+      Text.++ ">"
+  paragraph ls = tagged "p" (inline (trimEnd (joined "\n" (map trimStart ls))))
+  dedent n line = Text.drop (min n (indentOf line)) line
+  skipBlank = List.dropWhile isBlank
+  heading level t = tagged ("h" Text.++ toText level) (inline t)
+  itemLines base width body = cases
+    [] -> (body, [])
+    line +: rest ->
+      pad = indentOf line
+      if isBlank line then
+        match skipBlank rest with
+          next +: _| not (indentOf next < base + 2)  ->
+            itemLines base width (body :+ "") rest
+          _ -> (body, line +: rest)
+      else
+        if not (pad < base + 2) then
+          itemLines base width (body :+ Text.drop (min pad width) line) rest
+        else
+          open = fold (do false) (l -> not (isBlank l)) (List.last body)
+          if open && isNone (block.item line) && not (starts line) then
+            itemLines base width (body :+ line) rest
+          else (body, line +: rest)
+  items kind loose done ls =
+    match ls with
+      line +: rest ->
+        match block.item line with
+          Some (mark, space, first)| kindOf mark === kind
+            && not (isRule line)  ->
+            base = indentOf line
+            wide = Text.size space
+            width =
+              base
+                + Text.size mark
+                + (if wide > 4 || wide === 0 then 1 else wide)
+            (body, after) = itemLines base width [Text.drop width line] rest
+            use List size
+            next = skipBlank after
+            gap = size next < size after
+            again = match next with
+              l +: _ ->
+                match block.item l with
+                  Some (m, _, _) -> kindOf m === kind
+                  None           -> false
+              _      -> false
+            items kind (loose || gap && again) (done :+ body) next
+          _ -> (loose, done, ls)
+      _ -> (loose, done, ls)
+  item loose body =
+    (mark, body') =
+      match body with
+        first +: rest ->
+          match Text.take 4 first with
+            "[ ] " -> ("☐ ", trimStart (Text.drop 4 first) +: rest)
+            "[x] " -> ("☑ ", trimStart (Text.drop 4 first) +: rest)
+            "[X] " -> ("☑ ", trimStart (Text.drop 4 first) +: rest)
+            _      -> ("", body)
+        _             -> ("", body)
+    use Text ++
+    html = blocks (depth + 1) body'
+    tight =
+      if not loose && startsWith "<p>" html then
+        match inline.until "</p>" (Text.drop 3 html) with
+          Some (first, more) -> first ++ more
+          None               -> html
+      else html
+    tagged "li" (mark ++ tight)
+  excerpt left seen rest =
+    use List ++ size
+    use Nat -
+    next = skipBlank rest
+    match head next with
+      Some line ->
+        match block.html line with
+          Some name | name !== "details" && name !== "summary" ->
+            (left', more, after) = htmlEnd left name next
+            gap = List.take (size rest - size next) rest
+            excerpt left' (seen ++ gap ++ more) after
+          _         -> (left, seen, rest)
+      None      -> (left, seen, rest)
+  row aligned cell cs =
+    use Text ++
+    one = cases
+      (a, i) ->
+        attr = if isEmpty a then "" else " align=\"" ++ a ++ "\""
+        "<"
+          ++ cell
+          ++ attr
+          ++ ">"
+          ++ inline (getOrElse "" (List.at i cs))
+          ++ "</"
+          ++ cell
+          ++ ">"
+    tagged "tr" (joined "" (map one (List.indexed aligned)))
+  go left out = cases
+    [] -> out
+    line +: rest ->
+      if isBlank line then go left out rest
+      else
+        match fence line with
+          Some (pad, marks, language) ->
+            (body, after) = span (l -> not (block.closes marks l)) rest
+            use Text ++
+            attr =
+              if isEmpty language then ""
+              else " data-lang=\"" ++ escape language ++ "\""
+            code = escape (joined "\n" (map (dedent pad) body))
+            go
+              left
+              (out ++ "<pre><code" ++ attr ++ ">" ++ code ++ "\n</code></pre>")
+              (List.drop 1 after)
+          None -> notFence left out line rest
+  notFence left out line rest = match block.heading line with
+    Some (level, t) -> go left (out Text.++ heading level t) rest
+    None            ->
+      if isRule line then go left (out Text.++ "<hr>") rest
+      else
+        match start line with
+          Some t | startsWith ">" t -> quote left out (line +: rest)
+          _      -> notQuote left out line rest
+  notHtml left out line rest =
+    use List size
+    use Text ++
+    under =
+      if Text.contains "|" line then Optional.flatMap alignments (head rest)
+      else None
+    match under with
+      Some aligned| size aligned === size (cells line)  ->
+        (body, after) =
+          span (l -> not (isBlank l) && not (starts l)) (List.drop 1 rest)
+        rows = joined "" (map (l -> row aligned "td" (cells l)) body)
+        go
+          left
+          (out
+            ++ "<table><thead>"
+            ++ row aligned "th" (cells line)
+            ++ "</thead><tbody>"
+            ++ rows
+            ++ "</tbody></table>")
+          after
+      _ -> text left out [line] rest
+  notQuote left out line rest =
+    match block.item line with
+      Some (mark, _, _) ->
+        use Text ++
+        kind = kindOf mark
+        (loose, found, after) = items kind false [] (line +: rest)
+        body = joined "" (map (item loose) found)
+        number = getOrElse 1 (Nat.fromText (Text.dropEnd 1 mark))
+        list =
+          if Text.size kind === 1 then tagged "ul" body
+          else
+            attr =
+              if number === 1 then "" else " start=\"" ++ toText number ++ "\""
+            "<ol" ++ attr ++ ">" ++ body ++ "</ol>"
+        go left (out ++ list) after
+      None ->
+        if startsWith "    " line then
+          (body, after) =
+            span (l -> startsWith "    " l || isBlank l) (line +: rest)
+          use Text ++
+          code = trimEnd (joined "\n" (map (Text.drop 4) body))
+          go
+            left
+            (out ++ "<pre><code>" ++ escape code ++ "\n</code></pre>")
+            after
+        else
+          match block.html line with
+            Some name ->
+              (left', raw, after) = htmlEnd left name (line +: rest)
+              if name === "details" || name === "summary" then
+                go left' (out Text.++ joined "\n" raw) after
+              else
+                match excerpt left' raw after with
+                  (left'', all, after) ->
+                    go
+                      left''
+                      (out
+                        Text.++ "<div data-excerpt=\""
+                        Text.++ escape (joined "\n" all)
+                        Text.++ "\"></div>")
+                      after
+            None -> notHtml left out line rest
+  quote left out ls =
+    use Text ++ drop
+    quoted l = fold (do false) (startsWith ">") (start l)
+    (body, after) =
+      span (l -> quoted l || not (isBlank l) && not (starts l)) ls
+    bare l =
+      if quoted l then
+        t = drop 1 (trimStart l)
+        if startsWith " " t then drop 1 t else t
+      else l
+    go
+      left
+      (out ++ tagged "blockquote" (blocks (depth + 1) (map bare body)))
+      after
+  text left out body ls =
+    match ls with
+      line +: rest| not (isBlank line)  ->
+        match underline line with
+          Some level| level === 1 || Text.size (trim line) > 1  ->
+            go left (out Text.++ heading level (trim (joined "\n" body))) rest
+          _ ->
+            if starts line then go left (out Text.++ paragraph body) ls
+            else text left out (body :+ line) rest
+      _ -> go left (out Text.++ paragraph body) ls
+  if depth > 12 then if List.all isBlank lines then "" else paragraph lines
+  else go (100 + 8 * List.size lines) "" lines
+
+{{
+The elements that are dropped with everything in them.
+}}
+suswa.web.markdown.dropped : Set Text
+suswa.web.markdown.dropped =
+  markdown.names
+    "script style template noscript iframe frame frameset noframes object embed applet svg link meta base head title input button select textarea option datalist video audio source track canvas map area dialog annotation annotation-xml"
+
+{{
+The characters that HTML would read as markup, escaped.
+}}
+suswa.web.markdown.escape : Text -> Text
+suswa.web.markdown.escape t =
+  if isMatch escape.plain t then t
+  else
+    t
+      |> replaceAll "&" "&amp;"
+      |> replaceAll "<" "&lt;"
+      |> replaceAll ">" "&gt;"
+      |> replaceAll "\"" "&quot;"
+
+suswa.web.markdown.escape.plain : Pattern Text
+suswa.web.markdown.escape.plain =
+  Pattern.join [many (notCharIn (toCharList "&<>\"")), eof]
+
+{{
+How many spaces a line starts with.
+}}
+suswa.web.markdown.indentOf : Text -> Nat
+suswa.web.markdown.indentOf line = match Pattern.run block.spaces line with
+  Some ([s], _) -> Text.size s
+  _             -> 0
+
+{{
+A paragraph's text, or a heading's or cell's, as HTML: emphasis, code, links,
+addresses and line breaks. HTML tags in it are passed on as they are, so the
+result isn't safe to show before {{
+docLink (docEmbedTermLink do markdown.escape) }} and the cleaning step have
+been over it.
+
+It reads the text once from the start. What a character may be is looked up at
+that character only, and a search that found no end is not repeated, so the
+time it takes grows with the length and not with its square.
+}}
+suswa.web.markdown.inline : Text -> Text
+suswa.web.markdown.inline text =
+  use List :+
+  use markdown escape
+  code t = "<code>" Text.++ escape t Text.++ "</code>"
+  link to body =
+    "<a href=\"" Text.++ escape to Text.++ "\">" Text.++ body Text.++ "</a>"
+  done pieces html = if html === "" then pieces else pieces :+ Markup html
+  go :
+    Char
+    -> [Bracket]
+    -> Boolean
+    -> Set Text
+    -> [markdown.Piece]
+    -> Text
+    -> Text
+    -> Text
+  go before open linked missing pieces html rest =
+    use Boolean not
+    use Char toText
+    use List +:
+    use Set contains
+    use Text drop size takeWhile uncons
+    use inline until
+    use markdown pair
+    next c h = go c open linked missing pieces (html Text.++ h)
+    lacks end = go before open linked (Set.insert end missing) pieces html rest
+    match Pattern.run patterns.plain rest with
+      Some ([t], more) ->
+        last = Optional.fold (do ?\s) Tuple.at2 (Text.unsnoc t)
+        next last (escape t) more
+      _ ->
+        match uncons rest with
+          None ->
+            use List ++
+            flat = cases
+              [], ps                  -> ps
+              Bracket b +: others, ps ->
+                mark = if b@image then "![" else "["
+                flat others (b@before ++ (Markup mark +: ps))
+            pair (flat open (done pieces html))
+          Some (c, more) ->
+            match c with
+              ?` ->
+                use Text ++
+                ticks = "`" ++ takeWhile (x -> x === ?`) more
+                n = size ticks
+                after = drop n rest
+                if contains ticks missing then next ?` ticks after
+                else
+                  match codeEnd n after with
+                    None -> lacks ticks
+                    Some (body, more) ->
+                      line = replaceAll "\n" " " body
+                      bare =
+                        if
+                          startsWith " " line && endsWith " " line
+                            && not (Text.isEmpty (trim line)) then
+                          Text.dropEnd 1 (drop 1 line)
+                        else line
+                      next ?` (code bare) more
+              ?$| startsWith "$" more  ->
+                if contains "$$" missing then next ?$ "$$" (drop 1 more)
+                else
+                  match until "$$" (drop 1 more) with
+                    None              -> lacks "$$"
+                    Some (body, more) -> next ?$ (code (trim body)) more
+              ?\\ ->
+                match uncons more with
+                  Some (d, after)| d === ?( || d === ?[  ->
+                    end = if d === ?( then "\\)" else "\\]"
+                    if contains end missing then next d (toText d) after
+                    else
+                      match until end after with
+                        None              -> lacks end
+                        Some (body, more) -> next d (code (trim body)) more
+                  Some (?\n, after) -> next ?\n "<br>" after
+                  Some (d, after)| isPunct d  ->
+                    next d (escape (toText d)) after
+                  _ -> next c "\\" more
+              ?\n ->
+                use Text ++
+                kept = Text.dropEndWhile (x -> x === ?\s) html
+                go c open linked missing pieces (kept ++ "<br>") more
+              ?!| startsWith "[" more  ->
+                after = drop 1 more
+                b =
+                  Bracket
+                    {before: done pieces html, image: true, linked: linked}
+                go ?[ (b +: open) false missing [] "" after
+              ?[ ->
+                b =
+                  Bracket
+                    {before: done pieces html, image: false, linked: linked}
+                go c (b +: open) false missing [] "" more
+              ?] ->
+                match open with
+                  [] -> next c "]" more
+                  Bracket b +: others ->
+                    inner = done pieces html
+                    literal _ =
+                      use List ++
+                      mark = if b@image then "![" else "["
+                      all = b@before ++ (Markup mark +: inner)
+                      go c others (linked || b@linked) missing all "]" more
+                    match Pattern.run target more with
+                      Some ([to], after) ->
+                        if b@image then
+                          use Text ++
+                          img =
+                            "<img alt=\"" ++ plainText (pair inner) ++ "\">"
+                          go
+                            ?)
+                            others
+                            (linked
+                              || b@linked)
+                            missing
+                            b@before
+                            img
+                            after
+                        else
+                          if linked then literal()
+                          else
+                            a = link (inline.unescape to) (pair inner)
+                            go ?) others true missing b@before a after
+                      _ -> literal()
+              ?< ->
+                match Pattern.run automatic rest with
+                  Some ([to], after) -> next ?> (link to (escape to)) after
+                  _ ->
+                    if startsWith "<!--" rest then
+                      if contains "-->" missing then next c "&lt;" more
+                      else
+                        match until "-->" rest with
+                          None            -> lacks "-->"
+                          Some (_, after) -> next ?> "" after
+                    else
+                      match Pattern.run patterns.tag rest with
+                        Some ([all], after)| markdown.known (tagName all)  ->
+                          next ?> all after
+                        _ -> next c "&lt;" more
+              ?& ->
+                match Pattern.run entity rest with
+                  Some ([e], after) -> next ?; e after
+                  _                 -> next c "&amp;" more
+              ?h ->
+                use Text ++
+                found =
+                  if isWord before then None
+                  else Pattern.run patterns.address rest
+                match found with
+                  Some ([u], after) ->
+                    to = trimAddress u
+                    next ?/ (link to (escape to)) (drop (size to) u ++ after)
+                  _                 -> next c "h" more
+              _
+                | c === ?* || c === ?_ || c === ?~  ->
+                  use Text ++
+                  marks = toText c ++ takeWhile (x -> x === c) more
+                  n = size marks
+                  rest' = drop n rest
+                  after = Optional.getOrElse ?\s (Text.head rest')
+                  blank = isWhitespace
+                  left =
+                    not (blank after)
+                      && (not (isPunctuation after) || blank before
+                        || isPunctuation before)
+                  right =
+                    not (blank before)
+                      && (not (isPunctuation before) || blank after
+                        || isPunctuation after)
+                  opens =
+                    if c === ?_ then
+                      left && (not right || isPunctuation before)
+                    else left
+                  closes =
+                    if c === ?_ then right && (not left || isPunctuation after)
+                    else right
+                  if c === ?~
+                    && n !== 2 then next c marks rest'
+                  else
+                    run =
+                      Piece.Run
+                        {closes: closes, mark: c, opens: opens, size: n}
+                    go c open linked missing (done pieces html :+ run) "" rest'
+                | otherwise                         -> next c (toText c) more
+  go ?\s [] false Set.empty [] "" text
+
+{{
+The text up to the next run of exactly `n` backticks, and what follows it.
+}}
+suswa.web.markdown.inline.codeEnd : Nat -> Text -> Optional (Text, Text)
+suswa.web.markdown.inline.codeEnd n text =
+  use Pattern capture
+  use Text ++
+  ticks = capture (some (literal "`"))
+  other = capture (many (notCharIn [?`]))
+  go acc rest =
+    match Pattern.run (Pattern.join [other, ticks]) rest with
+      Some ([before, run], after) ->
+        if Text.size run === n then Some (acc ++ before, after)
+        else go (acc ++ before ++ run) after
+      _ -> None
+  go "" text
+
+suswa.web.markdown.inline.patterns.address : Pattern Text
+suswa.web.markdown.inline.patterns.address =
+  Pattern.capture
+    (Pattern.join
+      [ Pattern.or (literal "https://") (literal "http://")
+      , some (notCharIn (toCharList " \t\n\r<>\"`"))
+      ])
+
+suswa.web.markdown.inline.patterns.automatic : Pattern Text
+suswa.web.markdown.inline.patterns.automatic =
+  use Pattern join or
+  scheme = or (literal "https://") (or (literal "http://") (literal "mailto:"))
+  join
+    [ literal "<"
+    , Pattern.capture
+        (join [scheme, many (notCharIn (toCharList " \t\n\r<>"))])
+    , literal ">"
+    ]
+
+suswa.web.markdown.inline.patterns.entity : Pattern Text
+suswa.web.markdown.inline.patterns.entity =
+  use Pattern join or replicate
+  use patterns digit
+  Pattern.capture
+    (join
+      [ literal "&"
+      , or
+          (join [literal "#", replicate 1 7 digit])
+          (or
+            (join
+              [literal "#", charIn [?x, ?X], replicate 1 6 patterns.hexDigit])
+            (join [asciiLetter, replicate 1 31 (or asciiLetter digit)]))
+      , literal ";"
+      ])
+
+suswa.web.markdown.inline.patterns.plain : Pattern Text
+suswa.web.markdown.inline.patterns.plain =
+  Pattern.capture (some (notCharIn (toCharList "`\\$\n![]<&*_~h")))
+
+suswa.web.markdown.inline.patterns.tag : Pattern Text
+suswa.web.markdown.inline.patterns.tag =
+  use List ++
+  use Pattern join optional or
+  except t = notCharIn (toCharList " \t\n\r" ++ toCharList t)
+  quoted q = join [literal q, many (notCharIn (toCharList q)), literal q]
+  value =
+    join
+      [ many space
+      , literal "="
+      , many space
+      , or (quoted "\"") (or (quoted "'") (some (except "\"'=<>`")))
+      ]
+  attribute = join [some space, some (except "\"'<>/="), optional value]
+  name =
+    join [asciiLetter, many (or asciiLetter (or patterns.digit (literal "-")))]
+  Pattern.capture
+    (join
+      [ literal "<"
+      , optional (literal "/")
+      , name
+      , many attribute
+      , many space
+      , optional (literal "/")
+      , literal ">"
+      ])
+
+{{
+`(target "title")` after a link's text.
+}}
+suswa.web.markdown.inline.patterns.target : Pattern Text
+suswa.web.markdown.inline.patterns.target =
+  use List ++
+  use Pattern capture join or
+  except t = notCharIn (toCharList t)
+  angled = join [literal "<", capture (many (except "<>\n")), literal ">"]
+  spaces = toCharList " \t\n\r"
+  bare =
+    capture
+      (many
+        (or
+          (notCharIn (spaces ++ toCharList "()\\"))
+          (or
+            (join [literal "\\", anyChar])
+            (join
+              [ literal "("
+              , many (notCharIn (spaces ++ toCharList "()"))
+              , literal ")"
+              ]))))
+  quoted q = join [literal q, many (except q), literal q]
+  title = join [some space, or (quoted "\"") (quoted "'")]
+  join
+    [ literal "("
+    , many space
+    , or angled bare
+    , Pattern.optional title
+    , many space
+    , literal ")"
+    ]
+
+{{
+HTML without its tags, as the value of an attribute.
+}}
+suswa.web.markdown.inline.plainText : Text -> Text
+suswa.web.markdown.inline.plainText html =
+  use Pattern run
+  use Text ++
+  tag = Pattern.join [literal "<", many (notCharIn [?>]), literal ">"]
+  words = Pattern.capture (some (notCharIn [?<]))
+  go acc rest = match run words rest with
+    Some ([t], more) -> go (acc ++ t) more
+    _                ->
+      match run tag rest with
+        Some (_, more) -> go acc more
+        None           ->
+          match Text.uncons rest with
+            Some (c, more) -> go (acc ++ Char.toText c) more
+            None           -> acc
+  go "" html
+    |> replaceAll "<" "&lt;"
+    |> replaceAll ">" "&gt;"
+    |> replaceAll "\"" "&quot;"
+
+{{
+The name in a tag, such as `</p >`.
+}}
+suswa.web.markdown.inline.tagName : Text -> Text
+suswa.web.markdown.inline.tagName tag =
+  inside = Text.dropWhile (c -> c === ?< || c === ?/) tag
+  Text.takeWhile (c -> isAlphaNum c || c === ?-) inside
+
+test> suswa.web.markdown.inline.tests.examples = 
+  test.verify do
+    is md html = labeled md do test.ensureEqual (inline md) html
+    is
+      "Hello *there*, **you** and ***all***."
+      "Hello <em>there</em>, <strong>you</strong> and <em><strong>all</strong></em>."
+    is "snake_case_name and 2 * 3 * 4" "snake_case_name and 2 * 3 * 4"
+    is
+      "**a *b* c** ~~d~~ ~e~"
+      "<strong>a <em>b</em> c</strong> <del>d</del> ~e~"
+    is "**open and *half" "**open and *half"
+    is "one  \ntwo" "one<br>two"
+    is
+      "\\*not\\* `a * b` ``x ` y``"
+      "*not* <code>a * b</code> <code>x ` y</code>"
+    is
+      "a < b && c > d &amp; &copy;" "a &lt; b &amp;&amp; c &gt; d &amp; &copy;"
+    is
+      "List<Text> and Map<Text, Nat>"
+      "List&lt;Text&gt; and Map&lt;Text, Nat&gt;"
+    is
+      "\\(x_1 * y_1 * z\\) costs $5 or $6"
+      "<code>x_1 * y_1 * z</code> costs $5 or $6"
+    is
+      "[docs](https://a.example/x_(y)) here"
+      "<a href=\"https://a.example/x_(y)\">docs</a> here"
+    is
+      "see https://a.example/b_c_d."
+      "see <a href=\"https://a.example/b_c_d\">https://a.example/b_c_d</a>."
+    is
+      "(https://a.example/x)"
+      "(<a href=\"https://a.example/x\">https://a.example/x</a>)"
+    is "![a *cat*](https://evil.example/?q=secret)" "<img alt=\"a cat\">"
+    is "![a <b title=\"x>y\">\"&](z)" "<img alt=\"a y&quot;&gt;&quot;&amp;\">"
+    is "*a [b](c) d* [e] ]" "<em>a <a href=\"c\">b</a> d</em> [e] ]"
+    is "*a [b* c]" "<em>a [b</em> c]"
+    is "[a [b](c) d](e)" "[a <a href=\"c\">b</a> d](e)"
+    is "[![a](b)](c)" "<a href=\"c\"><img alt=\"a\"></a>"
+    is "[`]`](a)" "<a href=\"a\"><code>]</code></a>"
+    is
+      "H<sub>2</sub>O <!-- x -->and <kbd>Esc</kbd>"
+      "H<sub>2</sub>O and <kbd>Esc</kbd>"
+    is
+      "`<b>` <https://x.example/?a&b>"
+      "<code>&lt;b&gt;</code> <a href=\"https://x.example/?a&amp;b\">https://x.example/?a&amp;b</a>"
+    is
+      "[a](https://x.example/\"onmouseover=\"x)"
+      "<a href=\"https://x.example/&quot;onmouseover=&quot;x\">a</a>"
+    is "Grüße 🙂 *🙂*" "Grüße 🙂 <em>🙂</em>"
+
+{{
+Cut the end of an address found in running text: punctuation, and closing
+parentheses that it doesn't open.
+}}
+suswa.web.markdown.inline.trimAddress : Text -> Text
+suswa.web.markdown.inline.trimAddress u =
+  use Nat - >
+  use Text dropEndWhile
+  count c = List.size (List.filter (x -> x === c) (toCharList t))
+  t = dropEndWhile (c -> List.contains c (toCharList ".,;:!?'*_~]")) u
+  if endsWith ")" t then
+    use Text size
+    opened = count ?(
+    closed = count ?)
+    if closed > opened then
+      atEnd = size t - size (dropEndWhile (c -> c === ?)) t)
+      Text.dropEnd (Nat.min atEnd (closed - opened)) t
+    else t
+  else t
+
+{{
+A link's target without the backslashes before punctuation.
+}}
+suswa.web.markdown.inline.unescape : Text -> Text
+suswa.web.markdown.inline.unescape t =
+  use Nat +
+  use Text ++
+  go acc rest = match Text.indexOf "\\" rest with
+    None   -> acc ++ rest
+    Some i ->
+      after = Text.drop (i + 1) rest
+      before = acc ++ Text.take i rest
+      match Text.uncons after with
+        Some (c, more) | isPunct c -> go (before ++ Char.toText c) more
+        _              -> go (before ++ "\\") after
+  go "" t
+
+{{
+The text up to `end`, and what follows it.
+}}
+suswa.web.markdown.inline.until : Text -> Text -> Optional (Text, Text)
+suswa.web.markdown.inline.until end text =
+  use Nat +
+  Optional.map
+    (i -> (Text.take i text, Text.drop (i + Text.size end) text))
+    (Text.indexOf end text)
+
+suswa.web.markdown.isBlank : Text -> Boolean
+suswa.web.markdown.isBlank line = isFullMatch (many space) line
+
+{{
+Whether a character is ASCII punctuation, as emphasis counts it: not `_`, which
+is part of words.
+}}
+suswa.web.markdown.isPunctuation : Char -> Boolean
+suswa.web.markdown.isPunctuation c = isPunct c && c !== ?_
+
+suswa.web.markdown.isWord : Char -> Boolean
+suswa.web.markdown.isWord c = isAlphaNum c || c === ?_
+
+{{
+Texts with `sep` between them, like {Text.join}. That one calls itself for each
+text, which is too deep for a browser if there are thousands.
+}}
+suswa.web.markdown.joined : Text -> [Text] -> Text
+suswa.web.markdown.joined sep = cases
+  first +: rest ->
+    List.foldLeft (acc t -> acc Text.++ sep Text.++ t) first rest
+  _ -> ""
+
+{{
+The HTML elements that are copied. Any other is replaced by what is in it, or
+dropped with it ({markdown.dropped}).
+}}
+suswa.web.markdown.kept : Set Text
+suswa.web.markdown.kept =
+  markdown.names
+    "p br hr h1 h2 h3 h4 h5 h6 strong b em i u s del ins mark small sub sup code pre kbd samp var q cite abbr dfn time blockquote ul ol li dl dt dd table caption thead tbody tfoot tr th td colgroup col figure figcaption details summary div span section article aside header footer main ruby rt rp bdi bdo wbr a"
+
+{{
+Whether a name is that of an HTML element. Others, as in `List<Text>`, are
+text.
+}}
+suswa.web.markdown.known : Text -> Boolean
+suswa.web.markdown.known name =
+  use Set contains
+  n = Text.toLowercase name
+  contains n markdown.kept || contains n dropped || contains n unwrapped
+    || contains n math
+
+{{
+The elements of MathML that are copied.
+}}
+suswa.web.markdown.math : Set Text
+suswa.web.markdown.math =
+  markdown.names
+    "math mrow mi mn mo ms mtext mspace msup msub msubsup mfrac msqrt mroot mover munder munderover mtable mtr mtd mstyle mpadded mphantom mmultiscripts mprescripts semantics"
+
+suswa.web.markdown.names : Text -> Set Text
+suswa.web.markdown.names t = Set.fromList (Text.split ?\s t)
+
+{{
+Pair the runs of `*`, `_` and `~` and write everything as HTML. A closing run
+takes the nearest open run of its character, and what is left over stays text.
+}}
+suswa.web.markdown.pair : [markdown.Piece] -> Text
+suswa.web.markdown.pair pieces =
+  use List +:
+  use Map getOrElse insert
+  use Nat + - min
+  use Text ++
+  add d mark counts = insert mark (getOrElse 0 mark counts + d) counts
+  less mark counts = insert mark (getOrElse 1 mark counts - 1) counts
+  marks mark n = Text.repeat n (Char.toText mark)
+  close :
+    Char
+    -> Nat
+    -> [(Char, Nat, Text)]
+    -> Map Char Nat
+    -> Text
+    -> (Nat, [(Char, Nat, Text)], Map Char Nat, Text)
+  close mark n frames counts html =
+    if n === 0
+      || getOrElse 0 mark counts === 0 then (n, frames, counts, html)
+    else
+      match frames with
+        [] -> (n, frames, counts, html)
+        (m, left, before) +: rest ->
+          if m !== mark then
+            close mark n rest (less m counts) (before ++ marks m left ++ html)
+          else
+            k = min 2 (min left n)
+            tag =
+              if mark === ?~ then "del" else if k === 2 then "strong" else "em"
+            inside = "<" ++ tag ++ ">" ++ html ++ "</" ++ tag ++ ">"
+            if left === k then
+              close mark (n - k) rest (less mark counts) (before ++ inside)
+            else
+              close mark (n - k) ((m, left - k, before) +: rest) counts inside
+  go frames counts html = cases
+    [] ->
+      flat text = cases
+        []                        -> text
+        (m, left, before) +: rest -> flat (before ++ marks m left ++ text) rest
+      flat html frames
+    Markup t +: rest -> go frames counts (html ++ t) rest
+    Piece.Run r +: rest ->
+      (n, frames', counts', html') =
+        if r@closes then close r@mark r@size frames counts html
+        else (r@size, frames, counts, html)
+      if n === 0 then go frames' counts' html' rest
+      else
+        if r@opens then
+          go ((r@mark, n, html') +: frames') (add 1 r@mark counts') "" rest
+        else go frames' counts' (html' ++ marks r@mark n) rest
+  go [] Map.empty "" pieces
+
+{{
+A reply's Markdown as HTML. The HTML in it is passed on as it is, so what this
+returns is not safe to show. {{ docLink (docEmbedTermLink do markdown.blocks)
+}} says what becomes of blocks of HTML.
+}}
+suswa.web.markdown.toHtml : Text -> Text
+suswa.web.markdown.toHtml text =
+  use Text ++
+  untab line =
+    (indent, rest) = break (c -> c !== ?\s && c !== ?\t) line
+    if Text.contains "\t" indent then replaceAll "\t" "    " indent ++ rest
+    else line
+  text
+    |> replaceAll "\r\n" "\n"
+    |> replaceAll "\r" "\n"
+    |> replaceAll (Char.toText (fromNat.impl 0)) "�"
+    |> Text.split ?\n
+    |> List.map untab
+    |> markdown.blocks 0
+
+test> suswa.web.markdown.toHtml.tests.examples = 
+  test.verify do
+    is md html = labeled md do test.ensureEqual (toHtml md) html
+    is "one\ntwo\n\nthree" "<p>one<br>two</p><p>three</p>"
+    is
+      "# Top #\n## Sub\ntext\n---\nmore\n\n***"
+      "<h1>Top</h1><h2>Sub</h2><h2>text</h2><p>more</p><hr>"
+    is
+      "```js\nif (a < b) {\n\n  x();\n}\n```\nafter"
+      "<pre><code data-lang=\"js\">if (a &lt; b) {\n\n  x();\n}\n</code></pre><p>after</p>"
+    is
+      "```html\n<b>x</b>\n```"
+      "<pre><code data-lang=\"html\">&lt;b&gt;x&lt;/b&gt;\n</code></pre>"
+    is "```\nnever closed" "<pre><code>never closed\n</code></pre>"
+    is
+      "- a\n- b\n  - c\n  - d\n- e"
+      "<ul><li>a</li><li>b<ul><li>c</li><li>d</li></ul></li><li>e</li></ul>"
+    is "1. a\n  - b\n2. c" "<ol><li>a<ul><li>b</li></ul></li><li>c</li></ol>"
+    is "3. a\n4. b" "<ol start=\"3\"><li>a</li><li>b</li></ol>"
+    is "- a\n\n- b" "<ul><li><p>a</p></li><li><p>b</p></li></ul>"
+    is
+      "Steps:\n1. a\n\n   ```\n   x\n   ```\n2. b"
+      "<p>Steps:</p><ol><li>a<pre><code>x\n</code></pre></li><li>b</li></ol>"
+    is "- [ ] a\n- [x] b\n\nend" "<ul><li>☐ a</li><li>☑ b</li></ul><p>end</p>"
+    is "It was in\n1999. A good year" "<p>It was in<br>1999. A good year</p>"
+    is
+      "> a\n> - b\n\nc"
+      "<blockquote><p>a</p><ul><li>b</li></ul></blockquote><p>c</p>"
+    is
+      "| a | b |\n|---|--:|\n| 1 | `x|y` |\n| 2 \\| 3 |"
+      "<table><thead><tr><th>a</th><th align=\"right\">b</th></tr></thead><tbody><tr><td>1</td><td align=\"right\"><code>x|y</code></td></tr><tr><td>2 | 3</td><td align=\"right\"></td></tr></tbody></table>"
+    is "a | b\nnot a table" "<p>a | b<br>not a table</p>"
+    is "\ta\n\n    b" "<pre><code>a\n\nb\n</code></pre>"
+    is
+      "x\n\n<p>\n\n\"a\"</p>\n\n<ul><li>x</li></ul>\n\nMine."
+      "<p>x</p><div data-excerpt=\"&lt;p&gt;\n\n&quot;a&quot;&lt;/p&gt;\n\n&lt;ul&gt;&lt;li&gt;x&lt;/li&gt;&lt;/ul&gt;\"></div><p>Mine.</p>"
+    is
+      "<p>open</div></div>\n\nafter"
+      "<div data-excerpt=\"&lt;p&gt;open&lt;/div&gt;&lt;/div&gt;\"></div><p>after</p>"
+    is
+      "<details><summary>More</summary>\n\n**md** inside\n\n</details>"
+      "<details><summary>More</summary><p><strong>md</strong> inside</p></details>"
+    is "" ""
+    is
+      "<p>a\n\n<p>b\n\nc"
+      "<div data-excerpt=\"&lt;p&gt;a\n\n&lt;p&gt;b\"></div><p>c</p>"
+    is "- \n- a" "<ul><li></li><li>a</li></ul>"
+    is "* a\n- b" "<ul><li>a</li></ul><ul><li>b</li></ul>"
+    is "- a\nlazy\n\n  more" "<ul><li>a<br>lazy<p>more</p></li></ul>"
+
+test> suswa.web.markdown.toHtml.tests.nested = test.verify do
+  use Text ++
+  html = toHtml (Text.repeat 200 "> " ++ "x")
+  test.ensureEqual (List.size (splitOnText "<blockquote>" html)) 14
+
+{{
+Elements that a reader of HTML knows but that are replaced by what is in them.
+}}
+suswa.web.markdown.unwrapped : Set Text
+suswa.web.markdown.unwrapped =
+  markdown.names
+    "img picture font center big tt strike nav form fieldset legend label html body address hgroup data output meter progress search menu"
+
+suswa.web.Outgoing.decoder : '{Decoder} Outgoing
+suswa.web.Outgoing.decoder = do
+  use Decoder text
+  use object at!
+  k = at! "key" text
+  t = at! "text" text
+  Outgoing {key: k, text: t}
+
+suswa.web.Outgoing.json : Outgoing -> Json
+suswa.web.Outgoing.json = cases
+  Outgoing m ->
+    Json.object [("key", Json.text m@key), ("text", Json.text m@text)]
+
+{{
+Put back the text that was being written the last time.
+}}
+suswa.web.page.begin : '{Host} ()
+suswa.web.page.begin =
+  do
+    setDraft
+      (Either.fold
+        (_ -> "")
+        Function.id
+        (remote.codec.run Decoder.text (Host.kept "suswa.draft")))
+    if hasKeyboard then Host.act FocusMessage else ()
+
+{{
+{type Host} in a browser, with the service that the page came from.
+}}
+suswa.web.page.browser : Text -> Around -> Provider JS Host
+suswa.web.page.browser base = cases
+  Around a ->
+    use Async catchAll
+    use Boolean not
+    use Mailbox give take
+    use Ref read write
+    use Schedule resume
+    use browser element
+    storage = do global "localStorage"
+    quietly : '{JS} x ->{JS} Optional x
+    quietly f = Either.toOptional (JS.catchRuntimeErrors f)
+    later : Nat -> '{JS} () ->{JS} JSValue
+    later ms f =
+      global "setTimeout"
+        :$ [function_ (_ -> f()), JSValue.number (Float.fromNat ms)]
+    promised : '{JS, Async} () ->{JS} ()
+    promised f =
+      ignore
+        (promise do
+          f()
+          undefined())
+    handler : abilities.Request Host () ->{JS, Schedule JS {g, Host}} ()
+    handler = cases
+      { Host.act what -> k } ->
+        browser.act what
+        handle k() with handler
+      { Host.ask call waiting -> k } ->
+        schedule = getJSScheduler()
+        promised do
+          r = match catchAll do browser.ask base call with
+            Right r -> r
+            Left e  ->
+              global "console" :: "error" :$> [string (Failure.message e)]
+              Left Trouble.Unreachable
+          schedule do resume waiting r
+        handle k() with handler
+      { Host.redraw file waiting -> k } ->
+        schedule = getJSScheduler()
+        promised do
+          given = Map.get file (read a@files)
+          write a@files (Map.delete file (read a@files))
+          r = match catchAll do Optional.map browser.redraw given with
+            Right (Some r) -> r
+            _              -> Left "this browser can't read it"
+          schedule do resume waiting r
+        handle k() with handler
+      { Host.rest ms waiting -> k } ->
+        schedule = getJSScheduler()
+        done = JS.ref false
+        wake _ = when (not (read done)) do
+          write done true
+          schedule do resume waiting ()
+        hidden = asBoolean! (global "document" :: "hidden")
+        take wake a@wakes
+        ring : '{JS} ()
+        ring = do when (not (read done)) do give () a@wakes
+        when (not hidden) do ignore (later ms ring)
+        handle k() with handler
+      { Host.wake -> k } ->
+        give () a@wakes
+        handle k() with handler
+      { Host.sleep ms waiting -> k } ->
+        schedule = getJSScheduler()
+        timer = later ms do schedule do resume waiting ()
+        effectFinalizer do global "clearTimeout" :$> [timer]
+        handle k() with handler
+      { Host.nextEvent waiting -> k } ->
+        schedule = getJSScheduler()
+        take (e -> schedule do resume waiting e) a@events
+        handle k() with handler
+      { Host.draft -> k } ->
+        words = asText! (element "text" :: "value")
+        handle k words with handler
+      { setDraft words -> k } ->
+        element "text" :: "value" := string words
+        fit()
+        handle k() with handler
+      { hasKeyboard -> k } ->
+        has = not isTouch()
+        handle k has with handler
+      { Host.kept name -> k } ->
+        t =
+          Optional.flatten
+            (quietly do
+              JSValue.asText (storage() :: "getItem" :$ [string name]))
+        handle k (Optional.getOrElse "" t) with handler
+      { Host.keep name t -> k } ->
+        _ = quietly do storage() :: "setItem" :$> [string name, string t]
+        when (name === "suswa.draft") do fit()
+        handle k() with handler
+      { newKey -> k } ->
+        key = Bytes.toHex (JS.randomBytes 16)
+        handle k key with handler
+      { Host.now -> k } ->
+        ms = asNat! (global "Date" :: "now" :$ [])
+        handle k ms with handler
+      { Host.written format n -> k } ->
+        t = browser.written format n
+        handle k t with handler
+      { x } -> x
+    Provider.define handler
+
+{{
+Do something once the page shows its last change.
+}}
+suswa.web.page.browser.act : Act ->{JS} ()
+suswa.web.page.browser.act what =
+  use JSValue number
+  use browser element
+  top e = asFloat! (e :: "getBoundingClientRect" :$ [] :: "top")
+  scroll toAnswer =
+    use Float + -
+    box = element "scroll"
+    at = asFloat! (box :: "scrollTop")
+    full = asFloat! (box :: "scrollHeight")
+    answer =
+      if toAnswer then
+        replies = box :: "querySelectorAll" :$ [string ".turn > .reply"]
+        match List.last (asList! (global "Array" :: "from" :$ [replies])) with
+          Some last -> Some (at + (top last - top box))
+          None      -> None
+      else None
+    box :: "scrollTop" := number (scrollTarget at full answer)
+  go _ =
+    match what with
+      FocusMessage -> element "text" :: "focus" :$> []
+      Reload -> global "location" :: "reload" :$> []
+      Reveal name ->
+        element name :: "scrollIntoView"
+          :$> [JSValue.object [("block", string "nearest")]]
+      ScrollToAnswer -> scroll true
+      ScrollToEnd -> scroll false
+      ShowPrompt ->
+        box = element "context"
+        when (Boolean.not (asBoolean! (box :: "open"))) do
+          box :: "showModal" :$> []
+  global "setTimeout" :$> [function_ go, number 0.0]
+
+{{
+Send a call to the service. `base` is where it answers this version of the
+page.
+}}
+suswa.web.page.browser.ask :
+  Text -> Call a ->{Exception, JS, Async} Either Trouble a
+suswa.web.page.browser.ask base call =
+  use Float *
+  use JSValue await object
+  (HttpCall r) = Call.request 1 call
+  sent =
+    match r@sent with
+      None -> []
+      Some (kind, body) ->
+        [ ("method", string "POST")
+        , ("headers", object [("Content-Type", string kind)])
+        , ("body", arrayBuffer body)
+        ]
+  seconds = if r@path === ["images"] then 60.0 else 20.0
+  limit =
+    global "AbortSignal" :: "timeout" :$ [JSValue.number (seconds * 1000.0)]
+  options = [("signal", limit), ("redirect", string "error")] List.++ sent
+  answer =
+    await
+      (global "fetch"
+        :$ [string (base Text.++ Text.join "/" r@path), object options])
+  match asNat! (answer :: "status") with
+    200    ->
+      bytes = asBytes! (await (answer :: "arrayBuffer" :$ []))
+      match Call.decode loadValue call bytes with
+        Some a -> Right a
+        None   -> Left OtherVersion
+    status ->
+      why = asText! (await (answer :: "text" :$ []))
+      Left (Trouble.of status (Text.take 500 why))
+
+{{
+An element of the page.
+}}
+suswa.web.page.browser.element : Text ->{JS} JSValue
+suswa.web.page.browser.element id =
+  global "document" :: "getElementById" :$ [string id]
+
+{{
+Fit the message box to its text.
+}}
+suswa.web.page.browser.fit : '{JS} ()
+suswa.web.page.browser.fit = do
+  use Text ++
+  box = browser.element "text"
+  box :: "style" :: "height" := string "auto"
+  height = Float.toText (asFloat! (box :: "scrollHeight"))
+  box :: "style" :: "height" := string (height ++ "px")
+
+{{
+Whether the only pointer is a finger. Then Return on the keyboard makes a new
+line, and the keyboard shouldn't open by itself.
+}}
+suswa.web.page.browser.isTouch : '{JS} Boolean
+suswa.web.page.browser.isTouch =
+  do
+    asBoolean!
+      (global "matchMedia" :$ [string "(pointer: coarse)"] :: "matches")
+
+{{
+Listen to the browser. What the browser would do by itself has to be stopped
+while it asks, so that is decided here and not in the page: it would leave the
+page to open a dropped file, and make a new line for Return.
+}}
+suswa.web.page.browser.listen : '{JS} Around
+suswa.web.page.browser.listen =
+  do
+    use Float - <
+    use JS ref
+    use JSValue asText boolean
+    use Mailbox give new
+    files = ref Map.empty
+    count = ref 0
+    events = new()
+    wakes = new()
+    window = global "window"
+    document = global "document"
+    texts : JSValue ->{JS} [Text]
+    texts list =
+      List.filterMap asText (asList! (global "Array" :: "from" :$ [list]))
+    on : JSValue -> Text -> (JSValue ->{JS} ()) ->{JS} ()
+    on target name act =
+      target
+        :: "addEventListener"
+        :$> [ string name
+        , function_ (args -> act (List.unsafeAt 0 args))
+        , JSValue.object
+            [("capture", boolean true), ("passive", boolean false)]
+        ]
+    tell : page.Event ->{JS} ()
+    tell event = give event events
+    stop : JSValue ->{JS} ()
+    stop event = event :: "preventDefault" :$> []
+    pick : JSValue ->{JS} ()
+    pick data =
+      add file =
+        use Nat +
+        use Ref read write
+        n = read count
+        write count (n + 1)
+        write files (Map.insert n file (read files))
+        Picked {file: n, kind: asText! (file :: "type")}
+      tell
+        (Added
+          (List.map
+            add (asList! (global "Array" :: "from" :$ [data :: "files"]))))
+    hasFiles : JSValue ->{JS} Boolean
+    hasFiles event =
+      data = event :: "dataTransfer"
+      if isNull data then false
+      else List.contains "Files" (texts (data :: "types"))
+    on
+      document
+      "keydown"
+      (event ->
+        let
+          isText = asText (event :: "target" :: "id") === Some "text"
+          composing = asBoolean! (event :: "isComposing")
+          when
+            (isText
+            && browser.sends
+              isTouch()
+              (asText! (event :: "key"))
+              (asBoolean! (event :: "shiftKey"))
+              composing)
+            do
+            stop event
+            tell SendPressed)
+    on
+      document
+      "paste"
+      (event ->
+        let
+          data = event :: "clipboardData"
+          when
+            (Boolean.not (isNull data)
+            && pastesFiles (texts (data :: "types")))
+            do
+            stop event
+            pick data)
+    on
+      window "dragover" (event ->
+        when (hasFiles event) do
+          stop event
+          event :: "dataTransfer" :: "dropEffect" := string "copy"
+          tell (Dragging true))
+    on
+      window
+      "dragleave"
+      (event ->
+        when (isNull (event :: "relatedTarget")) do tell (Dragging false))
+    on
+      window "drop" (event ->
+        (if hasFiles event then
+          stop event
+          pick (event :: "dataTransfer")
+        else tell (Dragging false)))
+    on
+      document "scroll" (event -> let
+        at = event :: "target"
+        n name = asFloat! (at :: name)
+        when (asText (at :: "id") === Some "scroll") do
+          left = n "scrollHeight" - n "scrollTop" - n "clientHeight"
+          tell (Scrolled (left < 80.0)))
+    on
+      document
+      "click"
+      (event ->
+        let
+          at = event :: "target"
+          when (asText (at :: "tagName") === Some "DIALOG") do
+            at :: "close" :$> [])
+    on document "visibilitychange" (_ -> give () wakes)
+    on window "online" (_ -> give () wakes)
+    Around {events: events, files: files, wakes: wakes}
+
+{{
+Give the next one to who waits, or keep it.
+}}
+suswa.web.page.browser.Mailbox.give : a -> Mailbox a ->{JS} ()
+suswa.web.page.browser.Mailbox.give a = cases
+  Mailbox l ->
+    match Ref.read l@waiting with
+      Some take ->
+        Ref.write l@waiting None
+        take a
+      None      -> Ref.write l@queue (Ref.read l@queue List.:+ a)
+
+suswa.web.page.browser.Mailbox.new : '{JS} Mailbox a
+suswa.web.page.browser.Mailbox.new =
+  do Mailbox {queue: JS.ref [], waiting: JS.ref None}
+
+{{
+Take the next one, now or when it comes.
+}}
+suswa.web.page.browser.Mailbox.take : (a ->{JS} ()) -> Mailbox a ->{JS} ()
+suswa.web.page.browser.Mailbox.take taker = cases
+  Mailbox l ->
+    match Ref.read l@queue with
+      a +: rest ->
+        Ref.write l@queue rest
+        taker a
+      _         -> Ref.write l@waiting (Some taker)
+
+{{
+Read HTML with the browser's own parser, into a document of its own, where
+nothing loads or runs.
+}}
+suswa.web.page.browser.parse : Text ->{JS} [Html]
+suswa.web.page.browser.parse html =
+  use JSValue new!
+  use Text ++
+  items list = asList! (global "Array" :: "from" :$ [list])
+  link href =
+    match JS.catchRuntimeErrors do new! [string href] (global "URL") with
+      Left _  -> None
+      Right u ->
+        get name = asText! (u :: name)
+        scheme = Text.dropEnd 1 (get "protocol")
+        host = if scheme === "mailto" then get "pathname" else get "host"
+        Some (Link.Link {address: get "href", host: host, scheme: scheme})
+  one node =
+    match asNat! (node :: "nodeType") with
+      3 -> [Html.Plain (asText! (node :: "data"))]
+      1 ->
+        name = asText! (node :: "localName")
+        pair a = (asText! (a :: "name"), asText! (a :: "value"))
+        attributes = List.map pair (items (node :: "attributes"))
+        href =
+          Optional.map
+            Tuple.at2 (List.find (a -> Tuple.at1 a === "href") attributes)
+        to = if name === "a" then Optional.flatMap link href else None
+        [ Html.Element
+            { attributes: attributes,
+              inside: read node,
+              link: to,
+              math: JSValue.asText (node :: "namespaceURI")
+                === Some "http://www.w3.org/1998/Math/MathML",
+              name: name}
+        ]
+      _ -> []
+  read parent = List.flatMap one (items (parent :: "childNodes"))
+  parser = new! [] (global "DOMParser")
+  page =
+    parser :: "parseFromString"
+      :$ [string ("<!doctype html><body>" ++ html), string "text/html"]
+  read (page :: "body")
+
+{{
+{type Parser} in a browser.
+}}
+suswa.web.page.browser.parser : Provider JS Parser
+suswa.web.page.browser.parser =
+  handler : abilities.Request Parser () ->{JS, Schedule JS {g, Parser}} ()
+  handler = cases
+    { Parser.parse html -> k } ->
+      nodes = browser.parse html
+      handle k nodes with handler
+    { a }                      -> a
+  Provider.define handler
+
+{{
+Whether a paste is of files. Office programs put a picture of copied text next
+to the text: then the text is meant.
+}}
+suswa.web.page.browser.pastesFiles : [Text] -> Boolean
+suswa.web.page.browser.pastesFiles types =
+  use List contains
+  contains "Files" types && Boolean.not (contains "text/plain" types)
+
+{{
+Any image the browser can read, as a PNG or JPEG no larger than the model looks
+at (1540 pixels long). Drawing it anew also drops what a photo says about where
+it was taken.
+}}
+suswa.web.page.browser.redraw :
+  JSValue ->{Exception, JS, Async} Either Text (ImageKind, Bytes)
+suswa.web.page.browser.redraw file =
+  draw image =
+    use Float * / max
+    use JSValue number
+    use Nat <
+    size name = asFloat! (image :: name)
+    scale = Float.min 1.0 (1540.0 / max (size "width") (size "height"))
+    side name = max 1.0 (Float.round (size name * scale))
+    canvas = global "document" :: "createElement" :$ [string "canvas"]
+    canvas :: "width" := number (side "width")
+    canvas :: "height" := number (side "height")
+    pen = canvas :: "getContext" :$ [string "2d"]
+    pen :: "imageSmoothingQuality" := string "high"
+    pen
+      :: "drawImage"
+      :$> [ image
+      , number 0.0
+      , number 0.0
+      , canvas :: "width"
+      , canvas :: "height"
+      ]
+    as kind =
+      use JSValue await
+      made =
+        JSValue.new!
+          [ function_ cases
+              [done, _] ->
+                canvas :: "toBlob"
+                  :$> [done, string (mediaType kind), number 0.9]
+              _ -> ()
+          ]
+          (global "Promise")
+      blob = await made
+      if isNull blob then None
+      else Some (asBytes! (await (blob :: "arrayBuffer" :$ [])))
+    png = if asText! (file :: "type") === "image/jpeg" then None else as Png
+    match png with
+      Some bytes| Bytes.size bytes < 1500000  -> Right (Png, bytes)
+      _ ->
+        pen :: "globalCompositeOperation" := string "destination-over"
+        pen :: "fillStyle" := string "#fff"
+        pen :: "fillRect"
+          :$> [number 0.0, number 0.0, canvas :: "width", canvas :: "height"]
+        match as Jpeg with
+          Some bytes -> Right (Jpeg, bytes)
+          None       -> Left "this browser can't convert it"
+  match awaitCatch (global "createImageBitmap" :$ [file]) with
+    Left _      -> Left "this browser can't read it as an image"
+    Right image -> draw image
+
+{{
+Whether a key press sends the message.
+}}
+suswa.web.page.browser.sends : Boolean -> Text -> Boolean -> Boolean -> Boolean
+suswa.web.page.browser.sends touch key shift composing =
+  key === "Enter" && Boolean.not (shift || composing || touch)
+
+{{
+A number or time in the browser's language.
+}}
+suswa.web.page.browser.written : page.Format -> Nat ->{JS} Text
+suswa.web.page.browser.written format n =
+  use Float fromNat
+  use JSValue number
+  use List :+
+  date = JSValue.new! [number (fromNat n)] (global "Date")
+  as name options =
+    asText!
+      (date
+        :: name
+        :$ [ undefined()
+        , JSValue.object (List.map (cases (k, v) -> (k, string v)) options)
+        ])
+  long = [("weekday", "long"), ("day", "numeric"), ("month", "long")]
+  match format with
+    Count -> asText! (number (fromNat n) :: "toLocaleString" :$ [])
+    Day -> asText! (date :: "toDateString" :$ [])
+    Format.Year -> Nat.toText (asNat! (date :: "getFullYear" :$ []))
+    LongDay -> as "toLocaleDateString" long
+    LongDayAndYear -> as "toLocaleDateString" (long :+ ("year", "numeric"))
+    TimeOfDay ->
+      as "toLocaleTimeString" [("hour", "2-digit"), ("minute", "2-digit")]
+    Moment ->
+      as "toLocaleString" [("dateStyle", "medium"), ("timeStyle", "short")]
+
+{{
+Change the page. What has to outlive it is kept, and if the reader follows what
+comes in, it scrolls ({PageState.follow}). Nothing happens if nothing changes.
+}}
+suswa.web.page.change :
+  (PageState -> PageState) ->{Update, Parser, Held, Host} ()
+suswa.web.page.change f =
+  use Host keep
+  before = page.current()
+  after = f before
+  if before === after then ()
+  else
+    updateSingleton (a -> Held.access a) (_ -> after)
+    (PageState b) = before
+    (PageState a) = after
+    when (b@outbox !== a@outbox) do keep "suswa.outbox" (keepOutbox a@outbox)
+    when (b@shots !== a@shots) do keep "suswa.shots" (keepShots after)
+    Optional.foreach Host.act (follow before after)
+
+{{
+What is in the chat.
+}}
+suswa.web.page.chatView :
+  Text -> PageState -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.chatView images page =
+  do
+    use List foreach
+    use attr id
+    use el div
+    (PageState p) = page
+    unanswered = PageState.unanswered page
+    size = match p@open with
+      Some (OpenView o) -> o@size
+      None              -> List.size unanswered
+    message m =
+      lift (messageView images (Some (InMessage.date m)) (InMessage.text m))
+    turn before live t =
+      (ClosedTurn c) = t
+      region c@name (turnView images before live t)
+    turns before = cases
+      []        -> before
+      t +: rest ->
+        turn before false t
+        (ClosedTurn c) = t
+        turns (Some c@closedAt) rest
+    isEmpty =
+      List.isEmpty p@turns && List.isEmpty unanswered && List.isEmpty p@outbox
+    el.main [id "scroll", attribute "tabindex" "-1"] do
+      use Render text
+      when (p@loaded && isEmpty) do
+        div [id "empty"] do
+          el.p [] do text "Say something to start."
+          el.p [] do
+            text
+              "Everything you write here goes into one memory, and later answers can draw on all of it."
+      last = turns None p@turns
+      match p@open with
+        Some (OpenView o) ->
+          turn
+            last
+            true
+            (ClosedTurn
+              { closedAt: p@since,
+                head: "",
+                messages: List.take size unanswered,
+                name: o@turn,
+                reasoning: Some o@reasoning,
+                reply: Some o@text})
+        None -> div [] do foreach message unanswered
+      div [id "state", attribute "role" "status"] do
+        match (p@open, p@problem) with
+          (Some open, _) ->
+            when (p@connection === Online) do workView p@since open ()
+          (None, Some why)| Boolean.not (List.isEmpty unanswered)  ->
+            problemView why ()
+          _ -> ()
+      div [] do
+        foreach
+          (m -> let
+            message m
+            el.p [class "under"] do text "Queued for the next turn")
+          (List.drop size unanswered)
+        foreach
+          (l -> let
+            (Letter r) = l
+            (Outgoing m) = r@message
+            region m@key (letterView images (p@connection === Online) l))
+          p@outbox
+
+{{
+Where a message is written.
+}}
+suswa.web.page.composeView :
+  Text -> PageState -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.composeView images page =
+  do
+    use List +:
+    use attr id
+    use el div
+    (PageState p) = page
+    typed : Text ->{Update, Parser, Held, Host} ()
+    typed words = Host.keep "suswa.draft" (Json.toText (Json.text words))
+    form [id "compose", Render.on "submit" Extractor.empty page.send] do
+      div (id "field" +: (if p@dragging then [class "drop"] else [])) do
+        div [id "shots", booleanAttribute "hidden" (List.isEmpty p@shots)] do
+          List.foreach (s -> region s (shotView images s)) p@shots
+        el.p [id "note", attribute "role" "status"] do Render.text p@note
+        textarea
+          [ id "text"
+        , attribute "rows" "1"
+        , attribute "aria-label" "Message"
+        , placeholder "Write a message"
+        , attribute "enterkeyhint" "send"
+        , attribute "autocomplete" "off"
+        , onInput typed
+        ]
+          do ()
+      button [id "send", type' "submit", attribute "aria-label" "Send"] do
+        icon 20 "M10 16V4M5 9l5-5 5 5" [("stroke-width", "2")] ()
+
+{{
+What the page says about its connection.
+}}
+suswa.web.page.connectionView :
+  page.Connection -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.connectionView connection =
+  do
+    p [attr.id "link", attribute "role" "status"] do
+      match connection with
+        Online -> ()
+        Offline -> Render.text "Not connected"
+        NotAllowed why ->
+          Render.text ("The service refused this device: " Text.++ why)
+        Outdated ->
+          use Render text
+          reload : '{Update, Parser, Held, Host} ()
+          reload = do Host.act Reload
+          text "The service has a newer version than this page. "
+          button [class "text", type' "button", onClick reload] do
+            text "Reload"
+
+{{
+The page as it is now.
+}}
+suswa.web.page.current : '{Held} PageState
+suswa.web.page.current = do
+  Held.access
+    (Accessor cases
+      s ->
+        (Singleton page _) = s
+        (s, page))
+
+{{
+The heading over the first turn of a day. `before` is when the turn before it
+closed, and `start` when this one was sent, in Unix milliseconds.
+}}
+suswa.web.page.dayView :
+  Optional Nat -> Nat -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.dayView before start =
+  do
+    use Format Year
+    use Host written
+    use Nat -
+    day = written Day
+    today = Host.now
+    this = day start
+    when (Optional.map day before !== Some this) do
+      name =
+        if this === day today then "Today"
+        else
+          if this === day (today - 86400000) then "Yesterday"
+          else
+            if written Year start === written Year today then
+              written LongDay start
+            else written LongDayAndYear start
+      p [class "day"] do Render.text name
+
+{{
+Take a message back that the service refused, to edit it.
+}}
+suswa.web.page.edit : Outgoing ->{Update, Parser, Held, Host} ()
+suswa.web.page.edit message =
+  (Outgoing m) = message
+  (words, _) = readMessage m@text
+  page.change (takeBack message)
+  others = List.filter (t -> t !== "") [words, Host.draft]
+  page.write (Text.join "\n" others)
+  Host.act FocusMessage
+
+{{
+Ask the service for the chat. With `anew`, not only for the turns after the
+ones that the page has.
+}}
+suswa.web.page.fetch :
+  Boolean ->{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+suswa.web.page.fetch anew =
+  use Nat >=
+  use page change
+  (PageState p) = page.current()
+  delivered = PageState.delivered (PageState p)
+  after =
+    if anew then None
+    else Optional.map (cases ClosedTurn t -> t@name) (List.last p@turns)
+  match Suspend.await (Host.ask (Call.Read after)) with
+    Left trouble -> change (PageState.fail trouble)
+    Right chat   ->
+      (ChatView c) = chat
+      if isSome after && List.size c@turns >= 50 then suswa.web.page.fetch true
+      else
+        now = Host.now
+        change (PageState.receive anew now delivered chat)
+
+{{
+Send the messages of the outbox, oldest first. Returns what stopped it, if
+anything did: then the rest is sent later.
+}}
+suswa.web.page.flush :
+  '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} Optional Trouble
+suswa.web.page.flush = do match nextLetter page.current() with
+  None         -> None
+  Some message ->
+    match Suspend.await (Host.ask (Send message)) with
+      Right _                    ->
+        page.change (PageState.settle message Delivered)
+        suswa.web.page.flush()
+      Left (Trouble.Refused why) ->
+        page.change (PageState.settle message (Rejected why))
+        suswa.web.page.flush()
+      Left trouble               -> Some trouble
+
+{{
+What the page does about an event.
+}}
+suswa.web.page.handleEvent : page.Event ->{Update, Parser, Held, Host} ()
+suswa.web.page.handleEvent = cases
+  Added files  ->
+    page.change (PageState.add files)
+    Host.act FocusMessage
+  Dragging on  -> page.change cases PageState p -> PageState p@{dragging: on}
+  Scrolled end -> page.change cases PageState p -> PageState p@{following: end}
+  SendPressed  -> page.send()
+
+{{
+{type Held}, starting with a page.
+}}
+suswa.web.page.holding : PageState -> Provider i Held
+suswa.web.page.holding first =
+  handler :
+    Singleton PageState x
+    -> abilities.Request Held ()
+    ->{i, Schedule i {h, Held}} ()
+  handler singleton = cases
+    { Held.access (Accessor f) -> resume } ->
+      (singleton', b) = f singleton
+      handle resume b with handler singleton'
+    { a }                                  -> a
+  Provider.define (handler (Singleton.new first))
+
+{{
+A line drawing of 16 by 16.
+}}
+suswa.web.page.icon : Nat -> Text -> [(Text, Text)] -> '{Render g} ()
+suswa.web.page.icon size path stroke =
+  do
+    use Nat toText
+    use Render element
+    attrs = List.map cases (k, v) -> attribute k v
+    box = "0 0 " Text.++ toText size Text.++ " " Text.++ toText size
+    Render.fragment SVG None do
+      element
+        "svg"
+        (attrs
+        [ ("viewBox", box)
+        , ("width", toText size)
+        , ("height", toText size)
+        , ("aria-hidden", "true")
+        ])
+        do
+        element
+          "path"
+          (attrs
+          ([ ("d", path)
+          , ("fill", "none")
+          , ("stroke", "currentColor")
+          , ("stroke-linecap", "round")
+          , ("stroke-linejoin", "round")
+          ]
+            List.++ stroke))
+          do ()
+
+{{
+A message that isn't in the service's answers yet.
+}}
+suswa.web.page.letterView :
+  Text
+  -> Boolean
+  -> Letter
+  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.letterView images online letter =
+  do
+    use Render text
+    use Text ++
+    (Letter l) = letter
+    (Outgoing m) = l@message
+    lift (messageView images None m@text)
+    match l@delivery with
+      Rejected why ->
+        p [class "under bad"] do
+          change : '{Update, Parser, Held, Host} ()
+          change = do edit l@message
+          text ("Not sent: " ++ why ++ ". ")
+          button [class "text", type' "button", onClick change] do text "Edit"
+      Undelivered| Boolean.not online  ->
+        p [class "under"] do text "Not confirmed yet. Trying again"
+      _ -> ()
+
+{{
+The page's mark: Mount Suswa's two calderas from above.
+}}
+suswa.web.page.logo : '{Render g} ()
+suswa.web.page.logo =
+  do
+    use Render element
+    path name d = element "path" [class name, attribute "d" d] do ()
+    Render.fragment SVG None do
+      element
+        "svg"
+        [ attribute "viewBox" "0 0 64 64"
+      , attribute "width" "22"
+      , attribute "height" "22"
+      , attribute "aria-hidden" "true"
+      ]
+        do
+        path
+          "rim" "M56.9 17.1A29 29 0 1 0 46.5 57.1A25.4 25.4 0 1 1 56.9 17.1Z"
+        path
+          "crater"
+          "M53 33A15 15 0 1 1 23 33A15 15 0 1 1 53 33ZM32.6 44.6A4.4 4.4 0 1 1 23.8 44.6A4.4 4.4 0 1 1 32.6 44.6ZM37.7 44.4A11.8 11.8 0 1 0 28.8 26.1A10.4 10.4 0 1 1 37.7 44.4Z"
+
+{{
+A message of the user: its pictures and its words. `at` is when it was sent, in
+Unix seconds, if the service has it.
+}}
+suswa.web.page.messageView :
+  Text
+  -> Optional Nat
+  -> Text
+  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.messageView images at text =
+  do
+    use List +:
+    use Nat *
+    use el div
+    (words, names) = readMessage text
+    time = match at with
+      Some s -> [attribute "title" (Host.written TimeOfDay (s * 1000))]
+      None   -> []
+    one name =
+      use Text ++
+      address = images ++ name
+      a [href address, attribute "target" "_blank", rel "noopener"] do
+        img [attribute "src" address, attribute "alt" "Image you sent"]
+    div (class (if words === "" then "mine bare" else "mine") +: time) do
+      when (Boolean.not (List.isEmpty names)) do
+        div [class "pics"] do List.foreach one names
+      when (words !== "") do div [class "words"] do Render.text words
+
+{{
+Add files to the message being written, those that are images and as many as
+there is room for.
+}}
+suswa.web.page.PageState.add : [Picked] -> PageState -> PageState
+suswa.web.page.PageState.add files = cases
+  PageState p ->
+    use List size
+    use Nat - >
+    use images newest
+    isImage = cases Picked f -> startsWith "image/" f@kind
+    images = List.filter isImage files
+    room = newest - size p@shots
+    note =
+      if size images > room then
+        "A message can have up to "
+          Text.++ Nat.toText newest
+          Text.++ " images."
+      else
+        if size images === size files then "" else "Only images can be added."
+    loading = cases Picked f -> Loading f@file
+    PageState
+      p@{ shots: @shots List.++ List.map loading (List.take room images),
+        note: note,
+        dragging: false}
+
+{{
+The keys of the messages that the service has confirmed.
+}}
+suswa.web.page.PageState.delivered : PageState -> [Text]
+suswa.web.page.PageState.delivered = cases
+  PageState p ->
+    key = cases
+      Letter l ->
+        (Outgoing m) = l@message
+        if l@delivery === Delivered then Some m@key else None
+    List.filterMap key p@outbox
+
+{{
+Take a picture out of the message being written. `why` says what was wrong with
+it, if anything: then the message isn't sent by itself any more.
+}}
+suswa.web.page.PageState.drop : Shot -> Text -> PageState -> PageState
+suswa.web.page.PageState.drop shot why = cases
+  PageState p ->
+    PageState
+      p@{ shots: deleteFirst (s -> s === shot) @shots,
+        note: why,
+        sendWhenStored: @sendWhenStored
+          && why === ""}
+
+{{
+The service didn't answer, for this reason.
+}}
+suswa.web.page.PageState.fail : Trouble -> PageState -> PageState
+suswa.web.page.PageState.fail trouble = cases
+  PageState p ->
+    connection = match trouble with
+      Forbidden why -> NotAllowed why
+      OtherVersion  -> Outdated
+      _             -> Offline
+    PageState p@{connection: connection}
+
+{{
+Where to scroll after a change from one page to another, if the reader follows
+what comes in: to the end, but not past the start of an answer that is coming
+in or has just come, since a long one is read from its beginning.
+}}
+suswa.web.page.PageState.follow : PageState -> PageState -> Optional Act
+suswa.web.page.PageState.follow before after =
+  use Boolean not
+  use List size
+  (PageState b) = before
+  (PageState a) = after
+  sight = cases
+    PageState p ->
+      written = cases OpenView o -> (o@turn, o@reasoning, o@text)
+      (p@turns, p@waiting, Optional.map written p@open, p@problem, p@outbox)
+  if not a@following || sight before === sight after then None
+  else
+    if not b@loaded then Some ScrollToEnd
+    else
+      isWriting = match a@open with
+        Some (OpenView o) -> o@text !== ""
+        None              -> false
+      hasReplied = match List.last a@turns with
+        Some (ClosedTurn t) -> size a@turns !== size b@turns && isSome t@reply
+        None                -> false
+      Some (if isWriting || hasReplied then ScrollToAnswer else ScrollToEnd)
+
+{{
+Whether a picture of the message being written isn't stored yet.
+}}
+suswa.web.page.PageState.isLoading : PageState -> Boolean
+suswa.web.page.PageState.isLoading page =
+  use List size
+  (PageState p) = page
+  size (PageState.names page) !== size p@shots
+
+{{
+The outbox as the browser keeps it: the messages that the service hasn't
+confirmed.
+}}
+suswa.web.page.PageState.keepOutbox : [Letter] -> Text
+suswa.web.page.PageState.keepOutbox letters =
+  use Json object text
+  use List :+
+  one = cases
+    Letter l ->
+      (Outgoing m) = l@message
+      fields = [("key", text m@key), ("text", text m@text)]
+      match l@delivery with
+        Delivered    -> None
+        Undelivered  -> Some (object fields)
+        Rejected why -> Some (object (fields :+ ("error", text why)))
+  Json.toText (Json.array (List.filterMap one letters))
+
+suswa.web.page.PageState.keepShots : PageState -> Text
+suswa.web.page.PageState.keepShots page =
+  Json.toText (Json.array (List.map Json.text (PageState.names page)))
+
+{{
+Read what {{ docLink (docEmbedTermLink do keepOutbox) }} wrote. The outbox is
+empty if it can't be read.
+}}
+suswa.web.page.PageState.keptOutbox : Text -> [Letter]
+suswa.web.page.PageState.keptOutbox kept =
+  letter = do
+    m = Outgoing.decoder()
+    e = optionalAt! "error" Decoder.text
+    Letter {delivery: Optional.fold (do Undelivered) Rejected e, message: m}
+  Either.fold
+    (_ -> []) Function.id (remote.codec.run (Decoder.array letter) kept)
+
+suswa.web.page.PageState.keptShots : Text -> [Shot]
+suswa.web.page.PageState.keptShots kept =
+  List.map
+    Stored
+    (Either.fold
+      (_ -> [])
+      Function.id
+      (remote.codec.run (Decoder.array Decoder.text) kept))
+
+suswa.web.page.PageState.mostShots.doc : Doc
+suswa.web.page.PageState.mostShots.doc =
+  {{
+  The most pictures a message can have. The model gets the newest 8 of the
+  chat.
+  }}
+
+{{
+The names of the pictures that are stored.
+}}
+suswa.web.page.PageState.names : PageState -> [Text]
+suswa.web.page.PageState.names = cases
+  PageState p ->
+    name = cases
+      Stored n  -> Some n
+      Loading _ -> None
+    List.filterMap name p@shots
+
+{{
+The page before the service has answered, with the outbox and pictures that
+were kept from the last time ({PageState.keptOutbox},
+{{ docLink (docEmbedTermLink do keptShots) }}).
+}}
+suswa.web.page.PageState.new : [Letter] -> [Shot] -> PageState
+suswa.web.page.PageState.new outbox shots =
+  PageState
+    { connection: Online,
+      dragging: false,
+      following: true,
+      loaded: false,
+      note: "",
+      open: None,
+      outbox: outbox,
+      problem: None,
+      prompt: None,
+      retrying: false,
+      sendWhenStored: false,
+      shots: shots,
+      since: 0,
+      turns: [],
+      waiting: []}
+
+{{
+The next message to send.
+}}
+suswa.web.page.PageState.nextLetter : PageState -> Optional Outgoing
+suswa.web.page.PageState.nextLetter = cases
+  PageState p ->
+    unsent = cases Letter l -> l@delivery === Undelivered
+    Optional.map (cases Letter l -> l@message) (List.find unsent p@outbox)
+
+{{
+How long to wait before asking the service again, in milliseconds.
+}}
+suswa.web.page.PageState.pause : PageState -> Nat
+suswa.web.page.PageState.pause page =
+  (PageState p) = page
+  if
+    p@connection !== Online || isSome (nextLetter page)
+      || Boolean.not (List.isEmpty (delivered page)) then 1000
+  else if isSome p@open then 400 else 5000
+
+{{
+Take what the service answered at time `now` (Unix milliseconds). `delivered`
+are the keys of the messages that it had confirmed before it was asked: they
+are in this answer, so they leave the outbox. `anew` is for an answer that
+doesn't go on from the turns that the page has.
+}}
+suswa.web.page.PageState.receive :
+  Boolean -> Nat -> [Text] -> ChatView -> PageState -> PageState
+suswa.web.page.PageState.receive anew now delivered chat page =
+  use Boolean not
+  use List ++ contains filter
+  (ChatView c) = chat
+  (PageState p) = page
+  before = if anew then [] else p@turns
+  name = cases ClosedTurn t -> t@name
+  has = List.map name (List.takeEnd 60 before)
+  fresh = filter (t -> not (contains (name t) has)) c@turns
+  arrived = cases
+    Letter l ->
+      (Outgoing m) = l@message
+      contains m@key delivered
+  PageState
+    p@{ turns: before ++ fresh,
+      waiting: c@waiting,
+      open: c@open,
+      problem: c@problem,
+      since: now,
+      loaded: true,
+      connection: Online,
+      outbox: filter (l -> not (arrived l)) p@outbox}
+
+{{
+Put the message being written into the outbox. `words` is its text and `key` is
+new. Nothing changes if there is nothing in it, and if a picture is still on
+its way, it is sent when that has arrived.
+}}
+suswa.web.page.PageState.send : Text -> Text -> PageState -> PageState
+suswa.web.page.PageState.send key words page =
+  use List :+
+  (PageState p) = page
+  text = writeMessage (trim words) (PageState.names page)
+  if isLoading page then PageState p@{sendWhenStored: true}
+  else
+    if text === "" then page
+    else
+      letter =
+        Letter
+          {delivery: Undelivered, message: Outgoing {key: key, text: text}}
+      PageState
+        p@{ outbox: @outbox :+ letter,
+          shots: [],
+          sendWhenStored: false,
+          note: "",
+          following: true}
+
+{{
+Note what became of a message of the outbox.
+}}
+suswa.web.page.PageState.settle :
+  Outgoing -> Delivery -> PageState -> PageState
+suswa.web.page.PageState.settle message delivery = cases
+  PageState p ->
+    one = cases
+      Letter l ->
+        Letter (if l@message === message then l@{delivery: delivery} else l)
+    PageState p@{outbox: List.map one @outbox}
+
+{{
+A file of the message being written is stored under this name.
+}}
+suswa.web.page.PageState.stored : Nat -> Text -> PageState -> PageState
+suswa.web.page.PageState.stored file name = cases
+  PageState p ->
+    one s = if s === Loading file then Stored name else s
+    PageState p@{shots: List.map one @shots}
+
+{{
+Take a message out of the outbox to edit it. Its pictures are those of the
+message being written again. Its words are for the caller.
+}}
+suswa.web.page.PageState.takeBack : Outgoing -> PageState -> PageState
+suswa.web.page.PageState.takeBack message = cases
+  PageState p ->
+    (Outgoing m) = message
+    (_, names) = readMessage m@text
+    use List ++
+    other = cases Letter l -> l@message !== message
+    PageState
+      p@{ outbox: List.filter other @outbox,
+        shots: List.map Stored names ++ @shots}
+
+{{
+The messages that wait for an answer. An answer of the service can be older
+than the turns that the page has.
+}}
+suswa.web.page.PageState.unanswered : PageState -> [InMessage]
+suswa.web.page.PageState.unanswered = cases
+  PageState p ->
+    ids = cases ClosedTurn t -> List.map updateId t@messages
+    answered = List.flatMap ids (List.takeEnd 60 p@turns)
+    List.filter
+      (m -> Boolean.not (List.contains (updateId m) answered)) p@waiting
+
+{{
+Why there is no answer, with a button to try again.
+}}
+suswa.web.page.problemView :
+  Text -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.problemView why = do
+  el.div [class "problem"] do
+    use Render text
+    el.p [] do text "No answer after three tries. Your message is kept."
+    details [] do
+      el.summary [] do text "What went wrong"
+      el.p [] do text why
+    again : '{Update, Parser, Held, Host} ()
+    again = do page.change cases PageState p -> PageState p@{retrying: true}
+    button [type' "button", onClick again] do text "Try again"
+
+{{
+The box with what the model was given for a turn.
+}}
+suswa.web.page.promptView :
+  Text
+  -> Optional Text
+  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.promptView images turn =
+  do
+    use Render text
+    use attr id
+    use el div
+    closed : '{Update, Parser, Held, Host} ()
+    closed = do page.change cases PageState p -> PageState p@{prompt: None}
+    dialog
+      [ id "context"
+    , attribute "aria-labelledby" "context-title"
+    , Render.on "close" Extractor.empty closed
+    ]
+      do
+      div [id "context-head"] do
+        h2 [id "context-title"] do text "What the model was given"
+        form [attribute "method" "dialog"] do
+          button [id "context-close", class "text"] do text "Close"
+      div [id "context-body"] do match turn with
+        Some name -> region name (given.view images name)
+        None      -> ()
+
+{{
+A message's words, and the names of the pictures in its last lines.
+}}
+suswa.web.page.readMessage : Text -> (Text, [Text])
+suswa.web.page.readMessage text =
+  use List +: :+
+  go names = cases
+    lines :+ line ->
+      name = Text.dropEnd 1 (Text.drop 7 line)
+      if isSome (pictures.kind name) && pictures.mark name === line then
+        go (name +: names) lines
+      else (Text.join "\n" (lines :+ line), names)
+    _ -> ("", names)
+  go [] (Text.split ?\n text)
+
+{{
+The model's reasoning, closed until asked for. It is shown as plain text: it is
+notes, not an answer. `live` is for the turn that is being worked on, whose
+reasoning is read at its end. Whoever opens it wants to read it, so the page
+stays there.
+}}
+suswa.web.page.reasoningView :
+  Text
+  -> Boolean
+  -> Text
+  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.reasoningView turn live text =
   do
     use Text ++
-    (_, here) = testing.capture [] ["/bin/pwd"]
-    root = Text.join "" (Text.split ?\n here)
-    page =
-      chrome
-        ["--virtual-time-budget=60000"]
-        ("file://" ++ root ++ "/web/render_test.html")
-    log =
-      match splitOnText "<pre id=\"log\">" page with
-        _ +: (rest +: _) ->
-          Optional.getOrElse "" (List.head (splitOnText "</pre>" rest))
-        _ -> ""
-    printLine log
-    testing.check (startsWith "PASSED" log) "the page's checks failed"
+    use el div
+    name = "reasoning-" ++ turn
+    opened : Boolean ->{Update, Parser, Held, Host} ()
+    opened on =
+      if on then
+        page.change cases PageState p -> PageState p@{following: false}
+        Host.act (Reveal name)
+      else ()
+    details
+      [ class "reasoning"
+    , attr.id name
+    , Render.on "toggle" (boolean.atPath ["target", "open"]) opened
+    ]
+      do
+      el.summary
+        [attribute "title" "Reasoning", attribute "aria-label" "Reasoning"]
+        do
+        icon
+          16
+          "M6 11.5c0-1.4-2-2.3-2-4.8a4 4 0 0 1 8 0c0 2.5-2 3.4-2 4.8zM6.5 14h3"
+          [("stroke-width", "1.3")]
+          ()
+      div [class (if live then "thoughts live" else "thoughts")] do
+        div [] do Render.text text
+
+{{
+A reply ({html.clean}).
+}}
+suswa.web.page.replyView :
+  Text -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.replyView text = do
+  el.div [class "reply"] do
+    safe = useMemo do html.clean text
+    html.view safe ()
+
+{{
+Start again a turn that was given up.
+}}
+suswa.web.page.retry :
+  '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+suswa.web.page.retry = do
+  use page change
+  set on = change cases PageState p -> PageState p@{retrying: on}
+  match Suspend.await (Host.ask Retry) with
+    Left trouble -> change (PageState.fail trouble)
+    Right _      -> ()
+  set false
+  wake
+
+{{
+Send what there is to send, ask for news, and wait.
+}}
+suswa.web.page.round :
+  '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+suswa.web.page.round = do
+  match page.flush() with
+    None         -> page.fetch false
+    Some trouble -> page.change (PageState.fail trouble)
+  Suspend.await (Host.rest (pause page.current()))
+
+{{
+How far to scroll. `at` is where the page is, `full` how high all of it is, and
+`answer` where the last answer starts, if that has to stay in view. Never back
+up.
+}}
+suswa.web.page.scrollTarget : Float -> Float -> Optional Float -> Float
+suswa.web.page.scrollTarget at full answer =
+  use Float -
+  end = match answer with
+    Some top -> Float.min full (top - 60.0)
+    None     -> full
+  Float.max at end
+
+{{
+Send the message being written.
+}}
+suswa.web.page.send : '{Update, Parser, Held, Host} ()
+suswa.web.page.send = do
+  use Host act
+  use List size
+  use page current
+  (PageState b) = current()
+  key = newKey
+  words = Host.draft
+  page.change (PageState.send key words)
+  (PageState a) = current()
+  if size a@outbox === size b@outbox then act FocusMessage
+  else
+    page.write ""
+    act ScrollToEnd
+    wake
+
+{{
+A picture of the message being written.
+}}
+suswa.web.page.shotView :
+  Text -> Shot -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.shotView images shot =
+  do
+    use Text ++
+    remove : '{Update, Parser, Held, Host} ()
+    remove = do
+      page.change (PageState.drop shot "")
+      Host.act FocusMessage
+    arrive :
+      Nat -> '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+    arrive file = do upload file
+    isLoading = match shot with
+      Loading _ -> true
+      Stored _  -> false
+    el.div [class (if isLoading then "shot busy" else "shot")] do
+      match shot with
+        Stored name ->
+          img [attribute "src" (images ++ name), attribute "alt" "Added image"]
+        Loading file -> useEffect (arrive file)
+      button
+        [ type' "button"
+      , attribute "title" "Remove image"
+      , attribute "aria-label" "Remove image"
+      , onClick remove
+      ]
+        do icon 16 "M5 5l6 6M11 5l-6 6" [("stroke-width", "1.3")] ()
+
+{{
+Show the page in an element. `base` is where the service answers this version
+of it.
+}}
+suswa.web.page.start : Text -> JSValue ->{JS} ()
+suswa.web.page.start base element =
+  kept name =
+    r = 
+      JS.catchRuntimeErrors do
+        JSValue.asText (global "localStorage" :: "getItem" :$ [string name])
+    Either.fold (_ -> "") (Optional.getOrElse "") r
+  first =
+    PageState.new
+      (PageState.keptOutbox (kept "suswa.outbox"))
+      (keptShots (kept "suswa.shots"))
+  provider = browser base browser.listen() <&> (holding first <&> parser)
+  suswa_proscenium_0_4_3.app.mount element provider (page.view base)
+
+{{
+The answer of a {type Stand} to a call, and the call as text.
+}}
+suswa.web.page.tests.answer : Stand -> Call a -> (Text, Either Trouble a)
+suswa.web.page.tests.answer stand call =
+  use Call Read
+  use Text ++
+  (Stand s) = stand
+  match call with
+    Read None         -> ("read", s@chat)
+    Read (Some t)     -> ("read " ++ t, s@chat)
+    Prompt t          -> ("prompt " ++ t, s@given)
+    Send (Outgoing m) -> ("send " ++ m@key ++ " " ++ m@text, s@sent)
+    Retry             -> ("retry", Right())
+    Call.Keep _ _     -> ("keep", s@stored)
+
+test> suswa.web.page.tests.badPicture = 
+  play [] (stand (page.tests.chat [] [] None)) do
+    tests.set cases Stand s -> Stand s@{redrawn: Left "it can't be read"}
+    tests.tell (Added [Picked {file: 2, kind: "image/x"}])
+    shows true "Image not added: it can't be read."
+    test.ensureEqual
+      (List.size
+        (Stream.toList
+          (suswa_proscenium_0_4_3.app.verify.TestUI.dom.findAll
+            (suswa_proscenium_0_4_3.app.verify.TestUI.dom.hasClass "shot"))))
+      0
+
+suswa.web.page.tests.chat :
+  [ClosedTurn] -> [InMessage] -> Optional OpenView -> ChatView
+suswa.web.page.tests.chat turns waiting open =
+  ChatView {open: open, problem: None, turns: turns, waiting: waiting}
+
+{{
+A closed turn, `t<n>`, of day `n`.
+}}
+suswa.web.page.tests.closed : Nat -> Text -> Text -> ClosedTurn
+suswa.web.page.tests.closed n text reply =
+  use Nat *
+  use Text ++
+  ClosedTurn
+    { closedAt: n * 86400000,
+      head: "",
+      messages: [tests.message n text],
+      name: "t" ++ Nat.toText n,
+      reasoning: Some "thinking",
+      reply: Some reply}
+
+test> suswa.web.page.tests.keptOutbox = 
+  test.verify do
+    use PageState keptOutbox
+    use test ensureEqual
+    letter d k t = Letter {delivery: d, message: Outgoing {key: k, text: t}}
+    letters =
+      [letter Undelivered "a" "Grüße 🙂\n", letter (Rejected "no") "b" "x"]
+    ensureEqual (keptOutbox (keepOutbox letters)) letters
+    ensureEqual (keepOutbox [letter Delivered "a" "x"]) "[]"
+    List.foreach (t -> ensureEqual (keptOutbox t) []) ["", "null", "[{}]", "{"]
+    ensureEqual (keptShots "[\"a.png\"]") [Stored "a.png"]
+
+test> suswa.web.page.tests.keys = 
+  test.verify do
+    use browser sends
+    use test ensureEqual
+    ensureEqual (sends false "Enter" false false) true
+    ensureEqual
+      ( sends true "Enter" false false
+      , sends false "Enter" true false
+      , sends false "Enter" false true
+      , sends false "a" false false
+      )
+      (false, false, false, false)
+    ensureEqual
+      ( pastesFiles ["Files"]
+      , pastesFiles ["text/plain", "Files"]
+      , pastesFiles ["text/plain"]
+      )
+      (true, false, false)
+
+{{
+Message `n`, sent on day `n`.
+}}
+suswa.web.page.tests.message : Nat -> Text -> InMessage
+suswa.web.page.tests.message n text =
+  use Nat *
+  InMessage n "User" (n * 86400) text
+
+test> suswa.web.page.tests.messages = 
+  test.verify do
+    use Text ++ repeat
+    use test ensureEqual
+    a = repeat 64 "a" ++ ".png"
+    b = repeat 64 "b" ++ ".jpg"
+    text = writeMessage "Look:\nhere" [a, b]
+    ensureEqual (readMessage text) ("Look:\nhere", [a, b])
+    ensureEqual (readMessage (writeMessage "" [a])) ("", [a])
+    ensureEqual (readMessage "[image x.png]\n") ("[image x.png]\n", [])
+    ensureEqual
+      (readMessage ("[image " ++ a ++ "] first"))
+      ("[image " ++ a ++ "] first", [])
+
+suswa.web.page.tests.open : Text -> Text -> OpenView
+suswa.web.page.tests.open reasoning text =
+  OpenView
+    { attempts: 2,
+      elapsed: 61000,
+      reasoning: reasoning,
+      size: 1,
+      text: text,
+      turn: "t90"}
+
+test> suswa.web.page.tests.pictures = 
+  play [] (stand (page.tests.chat [] [] None)) do
+    use Stream toList
+    use Text ++
+    use suswa_proscenium_0_4_3.app.verify.TestUI.dom findAll
+    use test ensureEqual
+    use tests tell
+    name = Text.repeat 64 "a" ++ ".png"
+    tell
+      (Added
+        [ Picked {file: 0, kind: "image/png"}
+        , Picked {file: 1, kind: "text/plain"}
+        ])
+    shows true "Only images can be added."
+    images _ =
+      List.flatMap
+        (suswa_proscenium_0_4_3.app.verify.TestUI.dom.valuesForAttribute
+          (Unqualified "src"))
+        (toList
+          (findAll
+            (suswa_proscenium_0_4_3.app.verify.TestUI.dom.hasTagName "img")))
+    ensureEqual images() ["/v/x/images/" ++ name]
+    tests.set cases Stand s -> Stand s@{draft: "Look"}
+    tell SendPressed
+    (Stand s) = tests.seen()
+    ensureEqual
+      (List.filter (startsWith "send") s@asked)
+      ["send k2 Look\n[image " ++ name ++ "]"]
+    ensureEqual (List.contains ("suswa.shots", "[]") s@kept) true
+    tell
+      (Added
+        (List.map (n -> Picked {file: n, kind: "image/png"}) (Nat.range 3 12)))
+    shows true "A message can have up to 8 images."
+    ensureEqual
+      (List.size
+        (toList
+          (findAll
+            (suswa_proscenium_0_4_3.app.verify.TestUI.dom.hasClass "shot"))))
+      8
+
+{{
+Play the page with a {type Stand}. It starts with these kept messages and
+pictures.
+}}
+suswa.web.page.tests.play :
+  [Letter]
+  -> Stand
+  -> '{Exception,
+  Each,
+  Random,
+  suswa_proscenium_0_4_3.app.verify.TestUI {Stage, Parser, Held, Host}} ()
+  -> [Result]
+suswa.web.page.tests.play letters stand body =
+  provider : Provider (Scope s) {Stage, Parser, Held, Host}
+  provider = holding (PageState.new letters []) <&> stage stand
+  suswa_proscenium_0_4_3.app.verify provider do
+    ui : '{Stage, Parser, Held, Host, Render {Stage, Parser, Held, Host}} ()
+    ui = coerceAbilities (page.view "/v/x/")
+    suswa_proscenium_0_4_3.app.verify.TestUI.render ui
+    body()
+
+suswa.web.page.tests.press :
+  Text
+  ->{Exception,
+  suswa_proscenium_0_4_3.app.verify.TestUI {Stage, Parser, Held, Host}} ()
+suswa.web.page.tests.press label =
+  isIt n =
+    suswa_proscenium_0_4_3.app.verify.TestUI.dom.hasTagName "button" n
+      && (suswa_proscenium_0_4_3.app.verify.TestUI.dom.innerText n === label
+        || List.contains
+          label
+          (suswa_proscenium_0_4_3.app.verify.TestUI.dom.valuesForAttribute
+            (Unqualified "aria-label") n))
+  suswa_proscenium_0_4_3.app.verify.TestUI.dom.trigger.click
+    (suswa_proscenium_0_4_3.app.verify.TestUI.dom.find isIt)
+
+test> suswa.web.page.tests.refusedMessage = 
+  play [] (stand (page.tests.chat [] [] None)) do
+    use test ensureEqual
+    tests.set cases
+      Stand s ->
+        Stand s@{draft: "x", sent: Left (Trouble.Refused "message too long")}
+    tests.tell SendPressed
+    shows true "Not sent: message too long. Edit"
+    shows false "Not connected"
+    press "Edit"
+    (Stand s) = tests.seen()
+    ensureEqual s@draft "x"
+    shows false "Not sent"
+    ensureEqual (List.size (List.filter (startsWith "send") s@asked)) 1
+
+test> suswa.web.page.tests.removesPicture = 
+  play [] (stand (page.tests.chat [] [] None)) do
+    tests.tell (Added [Picked {file: 0, kind: "image/png"}])
+    press "Remove image"
+    test.ensureEqual
+      (List.size
+        (Stream.toList
+          (suswa_proscenium_0_4_3.app.verify.TestUI.dom.findAll
+            (suswa_proscenium_0_4_3.app.verify.TestUI.dom.hasClass "shot"))))
+      0
+
+test> suswa.web.page.tests.retries =
+  problem =
+    ChatView
+      { open: None,
+        problem: Some "engine down",
+        turns: [],
+        waiting: [tests.message 1 "hi"]}
+  play [] (stand problem) do
+    shows
+      true
+      "hiNo answer after three tries. Your message is kept.What went wrongengine down"
+    press "Try again"
+    (Stand s) = tests.seen()
+    test.ensureEqual (List.filter (a -> a === "retry") s@asked) ["retry"]
+
+{{
+The page's rest ends, and it asks the service again.
+}}
+suswa.web.page.tests.ring :
+  '{suswa_proscenium_0_4_3.app.verify.TestUI {Stage, Parser, Held, Host}} ()
+suswa.web.page.tests.ring =
+  do suswa_proscenium_0_4_3.app.verify.TestUI.evaluate do Stage.ring
+
+test> suswa.web.page.tests.scrolls = test.verify do
+  use test ensureEqual
+  ensureEqual (scrollTarget 100.0 900.0 None) 900.0
+  ensureEqual (scrollTarget 100.0 900.0 (Some 500.0)) 440.0
+  ensureEqual (scrollTarget 600.0 900.0 (Some 500.0)) 600.0
+  ensureEqual (scrollTarget 100.0 200.0 (Some 500.0)) 200.0
+
+{{
+What the {type Stand} has now.
+}}
+suswa.web.page.tests.seen :
+  '{suswa_proscenium_0_4_3.app.verify.TestUI {Stage, Parser, Held, Host}} Stand
+suswa.web.page.tests.seen =
+  do suswa_proscenium_0_4_3.app.verify.TestUI.evaluate do Stage.seen
+
+test> suswa.web.page.tests.sends = 
+  play [] (stand (page.tests.chat [] [] None)) do
+    use List contains drop
+    use test ensureEqual
+    use tests ring seen set
+    shows true "Say something to start."
+    set cases
+      Stand s -> Stand s@{draft: " hi ", sent: Left Trouble.Unreachable}
+    tests.tell SendPressed
+    shows true "Not connected"
+    shows true "hiNot confirmed yet. Trying again"
+    (Stand s) = seen()
+    ensureEqual s@draft ""
+    ensureEqual (drop 1 s@asked) ["send k1 hi"]
+    ensureEqual s@pause 1000
+    ensureEqual
+      (contains ("suswa.outbox", "[{\"key\":\"k1\",\"text\":\"hi\"}]") s@kept)
+      true
+    chat = page.tests.chat [] [tests.message 5 "hi"] (Some (tests.open "" ""))
+    set cases Stand s -> Stand s@{sent: Right()}
+    ring()
+    (Stand s) = seen()
+    ensureEqual (drop 2 s@asked) ["send k1 hi", "read"]
+    ensureEqual (contains ("suswa.outbox", "[]") s@kept) true
+    set cases Stand s -> Stand s@{chat: Right chat}
+    ring()
+    shows false "Not connected"
+    ensureEqual
+      (List.size
+        (Stream.toList
+          (suswa_proscenium_0_4_3.app.verify.TestUI.dom.findAll
+            (suswa_proscenium_0_4_3.app.verify.TestUI.dom.hasClass "mine"))))
+      1
+
+suswa.web.page.tests.set :
+  (Stand -> Stand)
+  ->{suswa_proscenium_0_4_3.app.verify.TestUI {Stage, Parser, Held, Host}} ()
+suswa.web.page.tests.set f = 
+  suswa_proscenium_0_4_3.app.verify.TestUI.evaluate do Stage.set f
+
+suswa.web.page.tests.shows :
+  Boolean
+  -> Text
+  ->{Exception,
+  suswa_proscenium_0_4_3.app.verify.TestUI {Stage, Parser, Held, Host}} ()
+suswa.web.page.tests.shows yes t =
+  all =
+    suswa_proscenium_0_4_3.app.verify.TestUI.dom.innerText
+      suswa_proscenium_0_4_3.app.verify.TestUI.dom
+  test.ensureEqual (Text.contains t all, t, all) (yes, t, all)
+
+test> suswa.web.page.tests.showsChat =
+  use test ensureEqual
+  use tests closed message seen
+  turns =
+    [closed 1 "hi" "**Hello**", closed 10 "so" "So", closed 11 "again" ""]
+  chat =
+    page.tests.chat
+      turns
+      [message 12 "slow one", message 13 "next one"]
+      (Some (tests.open "hm" "Wri"))
+  play [] (stand chat) do
+    List.foreach
+      (shows true)
+      [ "suswaday 1 of another year"
+      , "hi"
+      , "<p><strong>Hello</strong></p>"
+      , "day 10"
+      , "Yesterdayagain"
+      , "This turn ended without a reply."
+      , "Todayslow onehm<p>Wri</p>Writing, 1 min 1 s. Try 2 of 3next oneQueued for the next turn"
+      ]
+    shows false "Say something"
+    (Stand s) = seen()
+    ensureEqual s@asked ["read"]
+    ensureEqual s@pause 400
+    ensureEqual s@acts [FocusMessage, ScrollToEnd]
+    done = closed 90 "slow one" "Written"
+    tests.set cases
+      Stand s ->
+        Stand
+          s@{chat: Right (page.tests.chat [done] [message 13 "next one"] None)}
+    tests.ring()
+    (Stand s) = seen()
+    ensureEqual s@asked ["read", "read t11"]
+    ensureEqual s@pause 5000
+    ensureEqual (List.last s@acts) (Some ScrollToAnswer)
+    shows true "<p>Written</p>next one"
+    ensureEqual
+      (List.size
+        (Stream.toList
+          (suswa_proscenium_0_4_3.app.verify.TestUI.dom.findAll
+            (suswa_proscenium_0_4_3.app.verify.TestUI.dom.hasClass "turn"))))
+      4
+
+test> suswa.web.page.tests.showsPrompt = 
+  play [] (stand (page.tests.chat [tests.closed 1 "hi" "Hello"] [] None)) do
+    use List last
+    use test ensureEqual
+    press "What the model was given"
+    List.foreach
+      (shows true)
+      [ "m, at 5"
+      , "System prompt3 characterssys"
+      , "zoom\nlook\n{}"
+      , "Grüße 🙂"
+      , "Reasoning: hm"
+      , "zoom {\"id\":\"ä\"}"
+      , "Error: no"
+      ]
+    shows false "Previous messages"
+    (Stand s) = tests.seen()
+    ensureEqual (last s@asked) (Some "prompt t1")
+    ensureEqual (last s@acts) (Some ShowPrompt)
+    box =
+      suswa_proscenium_0_4_3.app.verify.TestUI.dom.find
+        (suswa_proscenium_0_4_3.app.verify.TestUI.dom.hasID "context")
+    pictures =
+      List.flatMap
+        (suswa_proscenium_0_4_3.app.verify.TestUI.dom.valuesForAttribute
+          (Unqualified "src"))
+        (Stream.toList
+          (suswa_proscenium_0_4_3.app.verify.TestUI.dom.findDescendants
+            (suswa_proscenium_0_4_3.app.verify.TestUI.dom.hasTagName "img") box))
+    ensureEqual pictures ["/v/x/images/y.png", "/v/x/images/x.png"]
+    suswa_proscenium_0_4_3.app.verify.TestUI.triggerEvent
+      box "close" (Json.object [])
+    shows false "System prompt"
+    tests.set cases Stand s -> Stand s@{given: Left Trouble.Missing}
+    press "What the model was given"
+    shows true "This wasn't recorded for this answer."
+
+{{
+The abilities of the page, answered from a {type Stand}. HTML isn't read: what
+is shown of a reply is its HTML as text.
+}}
+suswa.web.page.tests.stage : Stand -> Provider i {Stage, Parser, Host}
+suswa.web.page.tests.stage first =
+  use List :+
+  use Optional foreach
+  use Schedule resume
+  use Text ++
+  use Tuple at1
+  handler :
+    Stand
+    -> abilities.Request {Stage, Parser, Host} ()
+    ->{i, Schedule i {h, Stage, Parser, Host}} ()
+  handler stand =
+    (Stand s) = stand
+    cases
+      { Host.act what -> k } ->
+        handle k() with handler (Stand s@{acts: @acts :+ what})
+      { Host.ask call waiting -> k } ->
+        (said, a) = tests.answer stand call
+        resume waiting a
+        handle k() with handler (Stand s@{asked: @asked :+ said})
+      { Host.redraw _ waiting -> k } ->
+        resume waiting s@redrawn
+        handle k() with handler stand
+      { Host.rest ms waiting -> k } ->
+        handle k() with handler (Stand s@{pause: ms, resting: Some waiting})
+      { wake -> k } ->
+        foreach (w -> resume w ()) s@resting
+        handle k() with handler (Stand s@{resting: None})
+      { Host.sleep _ _ -> k } -> handle k() with handler stand
+      { Host.nextEvent waiting -> k } ->
+        handle k() with handler (Stand s@{listening: Some waiting})
+      { Host.draft -> k } -> handle k s@draft with handler stand
+      { setDraft t -> k } -> handle k() with handler (Stand s@{draft: t})
+      { hasKeyboard -> k } -> handle k true with handler stand
+      { Host.kept name -> k } ->
+        found = List.find (e -> at1 e === name) s@kept
+        handle k (Optional.fold (do "") Tuple.at2 found) with handler stand
+      { Host.keep name t -> k } ->
+        others = List.filter (e -> at1 e !== name) s@kept
+        handle k() with handler (Stand s@{kept: others :+ (name, t)})
+      { newKey -> k } ->
+        key = "k" ++ Nat.toText (List.size s@asked)
+        handle k key with handler stand
+      { Host.now -> k } -> handle k s@now with handler stand
+      { Host.written format n -> k } ->
+        t = tests.written format n
+        handle k t with handler stand
+      { Parser.parse t -> k } -> handle k [Html.Plain t] with handler stand
+      { Stage.seen -> k } -> handle k stand with handler stand
+      { Stage.set f -> k } -> handle k() with handler (f stand)
+      { Stage.tell e -> k } ->
+        foreach (w -> resume w e) s@listening
+        handle k() with handler (Stand s@{listening: None})
+      { Stage.ring -> k } ->
+        foreach (w -> resume w ()) s@resting
+        handle k() with handler (Stand s@{resting: None})
+      { a } -> a
+  Provider.define (handler first)
+
+{{
+A service with this chat, for which everything works.
+}}
+suswa.web.page.tests.stand : ChatView -> Stand
+suswa.web.page.tests.stand chat =
+  use Nat *
+  use Text ++
+  Stand
+    { acts: [],
+      asked: [],
+      chat: Right chat,
+      draft: "",
+      given: Right given.tests.shown,
+      kept: [],
+      listening: None,
+      now: 12 * 86400000,
+      pause: 0,
+      redrawn: Right (Png, 0xs00),
+      resting: None,
+      sent: Right(),
+      stored: Right (Text.repeat 64 "a" ++ ".png")}
+
+test> suswa.web.page.tests.staysWithReader = 
+  play [] (stand (page.tests.chat [tests.closed 1 "hi" "Hello"] [] None)) do
+    use List size
+    use page.tests chat
+    use test ensureEqual
+    use tests closed ring seen set tell
+    tell (Scrolled false)
+    before =
+      (Stand s) = seen()
+      size s@acts
+    set cases
+      Stand s -> Stand s@{chat: Right (chat [closed 2 "a" "b"] [] None)}
+    ring()
+    shows true "<p>b</p>"
+    ensureEqual (match seen() with Stand s -> size s@acts) before
+    tell (Scrolled true)
+    set cases
+      Stand s -> Stand s@{chat: Right (chat [closed 3 "a" "c"] [] None)}
+    ring()
+    ensureEqual
+      (match seen() with Stand s -> List.last s@acts) (Some ScrollToAnswer)
+
+{{
+Something happens to the page.
+}}
+suswa.web.page.tests.tell :
+  page.Event
+  ->{suswa_proscenium_0_4_3.app.verify.TestUI {Stage, Parser, Held, Host}} ()
+suswa.web.page.tests.tell e = 
+  suswa_proscenium_0_4_3.app.verify.TestUI.evaluate do Stage.tell e
+
+test> suswa.web.page.tests.troubles = 
+  play [] (stand (page.tests.chat [] [] None)) do
+    fails t =
+      tests.set cases Stand s -> Stand s@{chat: Left t}
+      tests.ring()
+    fails (Forbidden "not allowed")
+    shows true "The service refused this device: not allowed"
+    fails OtherVersion
+    press "Reload"
+    (Stand s) = tests.seen()
+    test.ensureEqual (List.last s@acts) (Some Reload)
+
+{{
+Times and numbers for the tests. A year has 10 days.
+}}
+suswa.web.page.tests.written : page.Format -> Nat -> Text
+suswa.web.page.tests.written format n =
+  use Nat / toText
+  use Text ++
+  day = n / 86400000
+  match format with
+    Count          -> toText n
+    Day            -> toText day
+    Format.Year    -> toText (day / 10)
+    LongDay        -> "day " ++ toText day
+    LongDayAndYear -> "day " ++ toText day ++ " of another year"
+    Moment         -> "at " ++ toText n
+    TimeOfDay      -> toText n
+
+{{
+A turn: the messages, the model's reasoning, and its reply. An open turn
+becomes a closed one in place, so what the reader opened in it stays open.
+}}
+suswa.web.page.turnView :
+  Text
+  -> Optional Nat
+  -> Boolean
+  -> ClosedTurn
+  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.turnView images before live turn =
+  do
+    use Boolean not
+    use InMessage date
+    use Nat *
+    (ClosedTurn t) = turn
+    start = match t@messages with
+      m +: _ -> date m * 1000
+      _      -> t@closedAt
+    show : '{Update, Parser, Held, Host} ()
+    show = do
+      page.change cases PageState p -> PageState p@{prompt: Some t@name}
+      Host.act ShowPrompt
+    section [class "turn"] do
+      dayView before start ()
+      List.foreach
+        (m -> messageView images (Some (date m)) (InMessage.text m) ())
+        t@messages
+      when (not live) do
+        button
+          [ class "given"
+        , type' "button"
+        , attribute "title" "What the model was given"
+        , attribute "aria-label" "What the model was given"
+        , onClick show
+        ]
+          do
+          icon
+            16
+            "M8 2.5l5.5 3L8 8.5l-5.5-3zM2.5 8.5l5.5 3 5.5-3M2.5 11.2l5.5 3 5.5-3"
+            [("stroke-width", "1.3")]
+            ()
+      match t@reasoning with
+        Some r | r !== "" -> reasoningView t@name live r ()
+        _      -> ()
+      match t@reply with
+        Some r| r !== ""  -> replyView r ()
+        _ ->
+          when (not live) do
+            el.p [class "none"] do
+              Render.text "This turn ended without a reply."
+
+{{
+Store a picked file, and send the message if that waited for it.
+}}
+suswa.web.page.upload :
+  Nat ->{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+suswa.web.page.upload file =
+  use Suspend await
+  use Text ++
+  use page change
+  failed why =
+    change (PageState.drop (Loading file) ("Image not added: " ++ why ++ "."))
+  match await (Host.redraw file) with
+    Left why -> failed why
+    Right (kind, bytes) ->
+      match await (Host.ask (Call.Keep kind bytes)) with
+        Left (Trouble.Refused why) -> failed why
+        Left (Forbidden why) -> failed why
+        Left _ -> failed "the service can't be reached"
+        Right name ->
+          change (stored file name)
+          (PageState p) = page.current()
+          if p@sendWhenStored && Boolean.not (isLoading (PageState p)) then
+            page.send()
+          else ()
+
+{{
+The page. `base` is where the service answers this version of it, `/` or
+`/v/<version>/`.
+}}
+suswa.web.page.view :
+  Text -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.view base = do
+  use Text ++
+  images = base ++ "images/"
+  page = useSingleton (a -> Held.access a)
+  (PageState p) = page
+  begin : '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+  begin = do page.begin()
+  listen : '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+  listen = do handleEvent (Suspend.await Host.nextEvent)
+  useEffect begin
+  useEffect do forever page.round
+  useEffect do forever listen
+  when p@retrying do useEffect page.retry
+  el.header [] do
+    h1 [] do
+      logo()
+      Render.text "suswa"
+    connectionView p@connection ()
+  chatView images page ()
+  composeView images page ()
+  promptView images p@prompt ()
+
+{{
+How the page says for how long a turn has been worked on.
+}}
+suswa.web.page.workText : Nat -> Nat -> OpenView -> Text
+suswa.web.page.workText since now = cases
+  OpenView o ->
+    use Nat % + - / < > toText
+    use Text ++
+    later = if now > since then now - since else 0
+    s = (o@elapsed + later + 500) / 1000
+    time =
+      if s < 60 then toText s ++ " s"
+      else toText (s / 60) ++ " min " ++ toText (s % 60) ++ " s"
+    doing =
+      if o@text !== "" then "Writing, "
+      else if o@reasoning !== "" then "Thinking, " else "Working, "
+    tries =
+      if o@attempts > 1 then ". Try " ++ toText o@attempts ++ " of 3" else ""
+    doing ++ time ++ tries
+
+{{
+For how long the open turn has been worked on, second by second.
+}}
+suswa.web.page.workView :
+  Nat -> OpenView -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+suswa.web.page.workView since open = do
+  el.div [class "work", attribute "aria-live" "off"] do
+    (now, setNow) = useState do Host.now
+    tick : '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+    tick = do
+      Suspend.await (Host.sleep 1000)
+      n = Host.now
+      setNow (_ -> n)
+    useEffect do forever tick
+    Render.text (workText since now open)
+
+{{
+Replace the text being written.
+}}
+suswa.web.page.write : Text ->{Host} ()
+suswa.web.page.write words =
+  setDraft words
+  Host.keep "suswa.draft" (Json.toText (Json.text words))
+
+{{
+The text of a message with these words and pictures. {{
+docLink (docEmbedTermLink do readMessage) }} reads it.
+}}
+suswa.web.page.writeMessage : Text -> [Text] -> Text
+suswa.web.page.writeMessage words names =
+  use List +:
+  lines = words +: List.map pictures.mark names
+  Text.join "\n" (List.filter (l -> l !== "") lines)
+
+{{
+A chat for {pageMain}: the answer to each message is that message, first in
+part while the turn is open.
+}}
+suswa.web.tests.echo :
+  '{IO} (∀ a. Nat -> Call a ->{IO, Exception} Either Refusal a)
+suswa.web.tests.echo =
+  do
+    use IO ref
+    use List :+
+    use Nat % + / > toText
+    use Ref read write
+    use Text ++
+    turns = ref []
+    open = ref None
+    reads = ref 0
+    count = ref 0
+    answer : Nat -> Call a ->{IO, Exception} Either Refusal a
+    answer _ = cases
+      Call.Read after ->
+        write reads (read reads + 1)
+        now = testing.now()
+        match read open with
+          Some (Outgoing m)| read reads % 4 === 0  ->
+            n = read count
+            write open None
+            closed =
+              ClosedTurn
+                { closedAt: now,
+                  head: "",
+                  messages: [InMessage n "User" (now / 1000) m@text],
+                  name: "t" ++ toText n,
+                  reasoning: Some "Let me think.",
+                  reply: Some ("You said:\n\n" ++ m@text)}
+            write turns (read turns :+ closed)
+          _ -> ()
+        isNew = cases
+          ClosedTurn t ->
+            Optional.fold (do true) (a -> Universal.gt t@name a) after
+        n = read count
+        (waiting, view) =
+          match read open with
+            Some (Outgoing m) ->
+              ( [InMessage n "User" (now / 1000) m@text]
+              , Some
+                  (OpenView
+                    { attempts: 1,
+                      elapsed: 1000,
+                      reasoning: "Let me think.",
+                      size: 1,
+                      text: "You said:",
+                      turn: "t" ++ toText n})
+              )
+            None -> ([], None)
+        Right
+          (ChatView
+            { open: view,
+              problem: None,
+              turns: List.filter isNew (read turns),
+              waiting: waiting})
+      Send m ->
+        write count (read count + 1)
+        write open (Some m)
+        Right()
+      Prompt _ -> Right given.tests.shown
+      Retry -> Right()
+      Call.Keep _ b ->
+        if Bytes.size b > 100 then Right (Text.repeat 64 "a" ++ ".png")
+        else Left (Refusal {status: 400, why: "no image"})
+    answer
+
+{{
+Compile a test for the browser and run it in headless Chrome. `html` is the
+page, with `headers`. `test` gets the page's `<main>` and returns what is
+wrong. It can take its time. `serve` answers the other requests of the page:
+`None` is a 404.
+
+Chrome writes a page down once everything in it has loaded. So the page has a
+picture, `/held`, that is held back until the test has said `/ready`.
+}}
+suswa.web.tests.inChrome :
+  [(Text, Text)]
+  -> Text
+  -> (Req ->{IO, Exception} Optional ([(Text, Text)], Bytes))
+  -> (JSValue ->{Exception, JS, Async} [Text])
+  ->{IO, Exception} ()
+suswa.web.tests.inChrome headers html serve test =
+  use List +:
+  use Text toUtf8
+  use testing respond
+  out = 
+    suswa_warp_1_4_2__1.warp.silent
+      (BuildConfig [] ValueSerialization false false)
+      do
+      exposeAsyncFunction_
+        "main" (box -> let
+          use Text ++
+          found = match Async.catchAll do test box with
+            Right w -> w
+            Left e  -> ["the test failed: " ++ Failure.message e]
+          said = if List.isEmpty found then "PASSED" else Text.join "\n" found
+          log = global "document" :: "createElement" :$ [string "pre"]
+          log :: "id" := string "log"
+          log :: "textContent" := string said
+          global "document" :: "body" :: "append" :$> [log]
+          await_ (global "fetch" :$ [string "/ready"]))
+  starter =
+    """
+    
+    loadUnisonModule(fetch("/test.wasm")).then(({ exports }) => exports.main(document.querySelector("main")));
+    
+    """
+  ready = IO.ref false
+  text kind t = Some ([("content-type", kind)], toUtf8 t)
+  port =
+    testing.serve
+      (req sock ->
+        let
+          answer =
+            match Req.path req with
+              "/test.html" ->
+                use Text ++
+                whole =
+                  html
+                    ++ "<img src=\"/held\" alt=\"\"><script type=\"module\" src=\"/test.js\"></script>"
+                Some
+                  ( ("content-type", "text/html; charset=utf-8") +: headers
+                  , toUtf8 whole
+                  )
+              "/test.js" ->
+                Some
+                  ( [("content-type", "text/javascript")]
+                  , loaderBytes out Bytes.++ toUtf8 starter
+                  )
+              "/test.wasm" ->
+                Some ([("content-type", "application/wasm")], moduleBytes out)
+              "/ready" ->
+                Ref.write ready true
+                text "text/plain" ""
+              "/held" ->
+                testing.until 100 "the page to be ready" (do "") do
+                  Ref.read ready
+                None
+              _ -> serve req
+          match answer with
+            Some (headers, body) -> respond sock 200 headers body
+            None                 -> respond sock 404 [] Bytes.empty)
+  page =
+    chrome
+      [] ("http://127.0.0.1:" Text.++ Nat.toText port Text.++ "/test.html")
+  log =
+    match splitOnText "<pre id=\"log\">" page with
+      _ +: (rest +: _) ->
+        Optional.getOrElse "" (List.head (splitOnText "</pre>" rest))
+      _ -> "no result:\n" Text.++ Text.take 5000 page
+  printLine log
+  testing.check (log === "PASSED") "the page's checks failed"
+
+{{
+The page as it ships, from the directory given as the argument and under the
+service's own content policy, in headless Chrome ({tests.visit}). The service
+is {echo}, which answers as the real one does ({Call.answer}).
+}}
+suswa.web.tests.pageMain : '{IO, Exception} ()
+suswa.web.tests.pageMain =
+  do
+    match IO.getArgs() with
+      [dir] ->
+        use Text ++
+        answer = echo()
+        policy = ("content-security-policy", contentPolicy)
+        file name kind =
+          Some
+            ( [("content-type", kind), policy]
+            , readFile (FilePath (dir ++ "/" ++ name))
+            )
+        serve req =
+          path = List.drop 1 (Text.split ?/ (Req.path req))
+          kind =
+            Optional.getOrElse
+              "" (testing.header "content-type" (Req.headers req))
+          sent =
+            if Req.method req === "POST" then Some (kind, Req.body req)
+            else None
+          page = List.find (cases (p, name, _) -> p === path) pageFiles
+          match page with
+            Some (_, name, kind) -> file name kind
+            None ->
+              match Call.answer answer (HttpCall {path: path, sent: sent}) with
+                Right bytes ->
+                  Some ([("content-type", "application/octet-stream")], bytes)
+                Left _ -> None
+        index = fromUtf8 (readFile (FilePath (dir ++ "/index.html")))
+        inChrome [policy] index serve visit
+      _ -> raiseGeneric "usage: <directory>" ()
+
+{{
+Replies that try to run code, load something from elsewhere, or imitate the
+page.
+}}
+suswa.web.tests.replies.attacks : [Text]
+suswa.web.tests.replies.attacks =
+  [ "<script>ran.push(1)</script>"
+  , "<img src=x onerror=ran.push(1)>"
+  , "<svg onload=ran.push(1)><script>ran.push(1)</script></svg>"
+  , "<p><iframe src='javascript:parent.ran.push(1)'></iframe></p>"
+  , "<a href=' java\nscript:ran.push(1)'>x</a>"
+  , "<a href='&#106;avascript:ran.push(1)'>x</a>"
+  , "<math><mtext><table><mglyph><style><img src=x onerror=ran.push(1)></style></mglyph></table></mtext></math>"
+  , "<svg></p><style><a title='</style><img src=x onerror=ran.push(1)>'>"
+  , "<noscript><p title='</noscript><img src=x onerror=ran.push(1)>'>"
+  , "<form><math><mtext></form><form><mglyph><style></math><img src onerror=ran.push(1)>"
+  , "<details open ontoggle=ran.push(1)><summary>x</summary>y</details>"
+  , "<div style='background:url(//evil.example/x)'>x</div>"
+  , "<style>@import '//evil.example/x'</style>"
+  , "<link rel=stylesheet href=//evil.example/x>"
+  , "<meta http-equiv=refresh content='0;url=//evil.example'>"
+  , "<base href=//evil.example>"
+  , "<video src=//evil.example/x autoplay></video>"
+  , "<input autofocus onfocus=ran.push(1)>"
+  , "<math href='javascript:ran.push(1)'><mi xlink:href='javascript:ran.push(1)'>x</mi></math>"
+  , "[x](<javascript:ran.push(1)>)"
+  , "`<img src=x onerror=ran.push(1)>`"
+  , "```\n</code></pre><img src=x onerror=ran.push(1)>\n```"
+  , "[a](https://x.example/\"onmouseover=\"ran.push(1))"
+  , "| <img src=x onerror=ran.push(1)> |\n|---|\n| <script>ran.push(1)</script> |"
+  , "<form action=//evil.example><button>Sign in</button></form>"
+  , "<object data=//evil.example></object><embed src=//evil.example>"
+  , "<div data-excerpt=0><div data-excerpt=0></div></div>"
+  , "<div data-excerpt='<img src=x onerror=ran.push(1)>'></div>"
+  , "<div>\n<div data-excerpt='<script>ran.push(1)</script>'></div>\n</div>"
+  , "![\"><img src=x onerror=ran.push(1)>](x)"
+  ]
+
+{{
+What Markdown and HTML look like once the browser has read them: Markdown, and
+what the page makes of it. The new windows and `rel` of links, and the way to
+wide tables with the keyboard, are left out.
+}}
+suswa.web.tests.replies.known : [(Text, Text)]
+suswa.web.tests.replies.known =
+  [ ( "Hello *there*, **you** and ***all***."
+    , "<p>Hello <em>there</em>, <strong>you</strong> and <em><strong>all</strong></em>.</p>"
+    )
+  , ( "a < b && c > d &amp; &copy;"
+    , "<p>a &lt; b &amp;&amp; c &gt; d &amp; ©</p>"
+    )
+  , ( "List<Text> and Map<Text, Nat>"
+    , "<p>List&lt;Text&gt; and Map&lt;Text, Nat&gt;</p>"
+    )
+  , ( "[docs](https://a.example/x_(y)) here"
+    , "<p><a href=\"https://a.example/x_(y)\">docs<span class=\"host\"> (a.example)</span></a> here</p>"
+    )
+  , ( "see https://a.example/b_c_d."
+    , "<p>see <a href=\"https://a.example/b_c_d\">https://a.example/b_c_d</a>.</p>"
+    )
+  , ( "[bank.example](https://evil.example/)"
+    , "<p><a href=\"https://evil.example/\">bank.example<span class=\"host\"> (evil.example)</span></a></p>"
+    )
+  , ( "<mailto:a@b.example>"
+    , "<p><a href=\"mailto:a@b.example\">mailto:a@b.example</a></p>"
+    )
+  , ( "[x](javascript:alert(1)) [y](/wiki/Boiler) [z](data:text/html,1)"
+    , "<p>x y z</p>"
+    )
+  , ( "![a cat](https://evil.example/?q=secret)"
+    , "<p><span class=\"image\">[Image: a cat]</span> </p>"
+    )
+  , ( "```js\nif (a < b) {\n\n  x();\n}\n```\nafter"
+    , "<pre><code data-lang=\"js\">if (a &lt; b) {\n\n  x();\n}\n</code></pre><p>after</p>"
+    )
+  , ( "```html\n<b>x</b>\n```"
+    , "<pre><code data-lang=\"html\">&lt;b&gt;x&lt;/b&gt;\n</code></pre>"
+    )
+  , ( "- a\n- b\n  - c\n  - d\n- e"
+    , "<ul><li>a</li><li>b<ul><li>c</li><li>d</li></ul></li><li>e</li></ul>"
+    )
+  , ("3. a\n4. b", "<ol start=\"3\"><li>a</li><li>b</li></ol>")
+  , ( "> a\n> - b\n\nc"
+    , "<blockquote><p>a</p><ul><li>b</li></ul></blockquote><p>c</p>"
+    )
+  , ( "| a | b |\n|---|--:|\n| 1 | `x|y` |\n| 2 \\| 3 |"
+    , "<div class=\"wide\"><table><thead><tr><th>a</th><th align=\"right\">b</th></tr></thead><tbody><tr><td>1</td><td align=\"right\"><code>x|y</code></td></tr><tr><td>2 | 3</td><td align=\"right\"></td></tr></tbody></table></div>"
+    )
+  , ( "H<sub>2</sub>O and <kbd>Esc</kbd>"
+    , "<p>H<sub>2</sub>O and <kbd>Esc</kbd></p>"
+    )
+  , ( "From the wiki:\n\n<table class=\"infobox\" style=\"float:right\" onclick=\"ran.push(1)\">\n  <tr>\n\n    <td colspan=\"2\" id=\"x\">Boiler</td></tr>\n</table>\n\nDone *now*."
+    , "<p>From the wiki:</p><div class=\"excerpt\"><div class=\"wide\"><table>\n  <tbody><tr>\n\n    <td colspan=\"2\">Boiler</td></tr>\n</tbody></table></div></div><p>Done <em>now</em>.</p>"
+    )
+  , ( "<h3>Use</h3>\n<p>A <a href=\"/wiki/Pump\">pump</a> *not Markdown*.</p>\n\n<ul><li>x</li></ul>\n\nMine."
+    , "<div class=\"excerpt\"><h3>Use</h3>\n<p>A pump *not Markdown*.</p>\n\n<ul><li>x</li></ul></div><p>Mine.</p>"
+    )
+  , ( "<p>open</div></div>\n\nafter"
+    , "<div class=\"excerpt\"><p>open</p></div><p>after</p>"
+    )
+  , ( "<details><summary>More</summary>\n\n**md** inside\n\n</details>"
+    , "<details><summary>More</summary><p><strong>md</strong> inside</p></details>"
+    )
+  , ( "<p><math display=\"block\"><mfrac><mi>a</mi><mn>2</mn></mfrac><annotation>\\frac a2</annotation></math></p>"
+    , "<div class=\"excerpt\"><p><math display=\"block\"><mfrac><mi>a</mi><mn>2</mn></mfrac></math></p></div>"
+    )
+  , ( "<div><img src=\"//evil.example/a.png\" alt=\"A pump\"><font color=red>red</font><!-- c --></div>"
+    , "<div class=\"excerpt\"><div><span class=\"image\">[Image: A pump]</span> red</div></div>"
+    )
+  , ("👩\8205👩\8205👧 😀 *😀*", "<p>👩\8205👩\8205👧 😀 <em>😀</em></p>")
+  ]
+
+{{
+Show all of {replies.known}, {attacks} and {replies.slow} in the browser.
+Returns what is wrong.
+}}
+suswa.web.tests.replies.run : JSValue ->{JS} [Text]
+suswa.web.tests.replies.run box =
+  use List :+ flatMap isEmpty
+  use Text take
+  root = suswa_proscenium_0_4_3.app.Root.create box parser
+  global "window" :: "ran" := JSValue.array []
+  asked selector =
+    asList!
+      (global "Array" :: "from"
+        :$ [box :: "querySelectorAll" :$ [string selector]])
+  show : Text ->{JS} Text
+  show md =
+    view : '{Parser, Render Parser} ()
+    view = do html.view (html.clean md) ()
+    suswa_proscenium_0_4_3.app.Root.render root view
+    asText! (box :: "innerHTML")
+      |> replaceAll " rel=\"noopener noreferrer nofollow\"" ""
+      |> replaceAll " target=\"_blank\"" ""
+      |> replaceAll " tabindex=\"0\"" ""
+  wrong what =
+    [what Text.++ "\n  got  " Text.++ take 500 (asText! (box :: "innerHTML"))]
+  one = cases
+    (md, expected) ->
+      use Text ++
+      got = show md
+      if got === expected then []
+      else [md ++ "\n  got  " ++ got ++ "\n  want " ++ expected]
+  bad =
+    "script,style,img,svg,iframe,object,embed,link,meta,base,form,input,button,video,audio,template,noscript,[style],[id],[class]:not(.excerpt,.wide,.host,.image),[src],[srcset],[action]"
+  attack md =
+    use List map
+    use Text ++
+    _ = show md
+    names =
+      flatMap
+        (e -> map asText! (asList! (e :: "getAttributeNames" :$ [])))
+        (asked "*")
+    schemes =
+      map
+        (e ->
+          asText!
+            (JSValue.new!
+              [ e :: "getAttribute" :$ [string "href"]
+              , global "document" :: "baseURI"
+              ]
+              (global "URL")
+              :: "protocol"))
+        (asked "[href]")
+    isBad n = startsWith "on" n || Text.contains ":" n
+    ok =
+      isEmpty (asked bad)
+        && Boolean.not (List.any isBad names)
+        && List.all
+          (s -> List.contains s ["http:", "https:", "mailto:"]) schemes
+    if ok then [] else wrong ("attack " ++ md)
+  ways a = [a, "text " Text.++ a, "- " Text.++ a, "> " Text.++ a]
+  clock _ = asFloat! (global "performance" :: "now" :$ [])
+  slow md =
+    use Float - <
+    use Text ++
+    began = clock()
+    _ = show md
+    took = clock() - began
+    if took < 4000.0 then []
+    else ["took " ++ Float.toText took ++ " ms: " ++ take 12 md]
+  found =
+    flatMap one replies.known
+      List.++ flatMap attack (flatMap ways attacks)
+      List.++ flatMap slow replies.slow
+  if isEmpty (asList! (global "window" :: "ran")) then found
+  else found :+ "an attack ran a script"
+
+{{
+Replies that would take very long if the time grew with the square of the
+length.
+}}
+suswa.web.tests.replies.slow : [Text]
+suswa.web.tests.replies.slow =
+  use Text ++ repeat
+  [ repeat 30000 "*a "
+  , repeat 50000 "["
+  , "```" ++ repeat 20000 "a `` b "
+  , repeat 20000 "<div>"
+  , repeat 5000 "> " ++ "x"
+  , repeat 5000 "- " ++ "x"
+  , repeat 20000 "**_~~"
+  , repeat 50000 "\\("
+  , repeat 20000 "[a]("
+  , repeat 30000 "<a "
+  , repeat 20000 "|a" ++ "\n" ++ repeat 20000 "|-"
+  , repeat 5000 "a\n<p>\n"
+  , repeat 30000 "<!--"
+  , repeat 5000 "- a\n\n"
+  , repeat 5000 "<p>\n\n"
+  , repeat 10000 "![a](b)"
+  , repeat 15000 "a~~ *b "
+  ]
+
+{{
+How the page shows replies, attacks and hostile sizes included, in headless
+Chrome: {replies.run}. There is no content policy here, so that what would run
+does.
+}}
+suswa.web.tests.repliesMain : '{IO, Exception} ()
+suswa.web.tests.repliesMain =
+  do
+    inChrome
+      [] "<!doctype html><main></main>" (_ -> None) (box -> replies.run box)
+
+{{
+Use the page as a person would. Returns what is wrong.
+}}
+suswa.web.tests.visit : JSValue ->{Exception, JS, Async} [Text]
+suswa.web.tests.visit _ =
+  use JSValue boolean new! number object
+  use List contains isEmpty map size unsafeAt
+  document = global "document"
+  window = global "window"
+  all selector =
+    asList!
+      (global "Array" :: "from"
+        :$ [document :: "querySelectorAll" :$ [string selector]])
+  texts selector = map (e -> asText! (e :: "textContent")) (all selector)
+  sleep ms =
+    await_
+      (new!
+        [ function_
+            (args -> global "setTimeout" :$> [unsafeAt 0 args, number ms])
+        ]
+        (global "Promise"))
+  until : Text -> '{JS} Boolean ->{Exception, JS, Async} ()
+  until what done =
+    use Nat -
+    use Text ++
+    go n =
+      if done() then ()
+      else
+        if n === 0 then
+          raiseGeneric
+            ("waited for "
+              ++ what
+              ++ ": "
+              ++ asText! (document :: "body" :: "innerText"))
+            ()
+        else
+          sleep 25.0
+          go (n - 1)
+    go 400
+  first selector = match all selector with
+    e +: _ -> e
+    _      -> raiseGeneric ("there is no " Text.++ selector) document
+  event kind name more =
+    new!
+      [ string name
+      , object
+          ([("bubbles", boolean true), ("cancelable", boolean true)]
+            List.++ more)
+      ]
+      (global kind)
+  click selector = first selector :: "click" :$> []
+  write text =
+    box = first "#text"
+    box :: "value" := string text
+    box :: "dispatchEvent" :$> [event "Event" "input" []]
+  enter _ =
+    first "#text" :: "dispatchEvent"
+      :$> [event "KeyboardEvent" "keydown" [("key", string "Enter")]]
+  ensure what ok =
+    if ok then ()
+    else raiseGeneric what (asText! (document :: "body" :: "innerHTML"))
+  until "the page" do contains "Say something to start." (texts "#empty p")
+  write "Hello **there** 😀 <img src=x onerror=alert(1)>"
+  enter()
+  until "the message box to be empty" do
+    map (e -> asText! (e :: "value")) (all "#text") === [""]
+  until "the open turn" do
+    size (all ".turn .reply") === 1 && size (all ".work") === 1
+  click ".reasoning summary"
+  until "the answer" do Boolean.not (isEmpty (all ".given"))
+  ensure
+    "the reasoning closed with the turn"
+    (asBoolean! (first ".reasoning" :: "open"))
+  ensure
+    "wrong answer"
+    (texts ".turn .reply" === ["You said:Hello there 😀 "]
+      && texts ".reply strong" === ["there"])
+  ensure "the reply has a picture" (isEmpty (all ".reply img"))
+  ensure
+    "wrong message"
+    (texts ".mine .words"
+      === ["Hello **there** 😀 <img src=x onerror=alert(1)>"])
+  canvas = document :: "createElement" :$ [string "canvas"]
+  canvas :: "width" := number 2000.0
+  canvas :: "height" := number 100.0
+  canvas :: "getContext" :$ [string "2d"] :: "fillRect"
+    :$> [number 0.0, number 0.0, number 500.0, number 50.0]
+  blob =
+    JSValue.await
+      (new!
+        [function_ (args -> canvas :: "toBlob" :$> [unsafeAt 0 args])]
+        (global "Promise"))
+  data = new! [] (global "DataTransfer")
+  data :: "items" :: "add"
+    :$> [ new!
+        [ JSValue.array [blob]
+        , string "a.png"
+        , object [("type", string "image/png")]
+        ]
+        (global "File")
+    ]
+  document :: "dispatchEvent"
+    :$> [event "ClipboardEvent" "paste" [("clipboardData", data)]]
+  until "the picture" do size (all ".shot img") === 1
+  write "Look"
+  click "#send"
+  until "the second answer" do size (all ".given") === 2
+  ensure
+    "the picture isn't in the message"
+    (size (all ".mine .pics a") === 1
+      && isEmpty (all ".shot"))
+  click ".given"
+  until "the prompt" do
+    contains "Grüße 🙂" (map (t -> Text.takeEnd 7 t) (texts "#context .part"))
+  ensure "the box isn't open" (asBoolean! (first "#context" :: "open"))
+  click "#context summary"
+  ensure
+    "a section doesn't open" (asBoolean! (first "#context details" :: "open"))
+  first "#context" :: "dispatchEvent" :$> [event "MouseEvent" "click" []]
+  until "the box to close" do isEmpty (all "#context summary")
+  []
+
+{{
+What an answer with an HTTP status other than 200 means. `why` is its body.
+}}
+suswa.web.Trouble.of : Nat -> Text -> Trouble
+suswa.web.Trouble.of status why =
+  match status with
+    403 -> Forbidden why
+    404 -> Trouble.Missing
+    _ ->
+      if List.contains status [400, 413, 415, 501] then Trouble.Refused why
+      else Trouble.Unreachable
+
+test> suswa.web.Trouble.tests.of = 
+  test.verify do
+    test.ensureEqual
+      (List.map
+        (s -> Trouble.of s "why") [400, 403, 404, 413, 415, 500, 501, 502])
+      [ Trouble.Refused "why"
+      , Forbidden "why"
+      , Trouble.Missing
+      , Trouble.Refused "why"
+      , Trouble.Refused "why"
+      , Trouble.Unreachable
+      , Trouble.Refused "why"
+      , Trouble.Unreachable
+      ]

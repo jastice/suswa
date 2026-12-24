@@ -101,6 +101,21 @@ UCM 2.0 runs optimizer passes by default. If a runtime crash goes away with
 `UNISON_OPTIMIZATIONS=none` in UCM's environment, it is an optimizer bug:
 work around it and report it upstream with the smallest term that crashes.
 
+**The printer loses something (UCM 2.0.2).** `update` and the export print code and
+read it back, and two things don't come back:
+- An `if`, `match` or `do` as a field's value in a record prints without
+  parentheses: "I found a ',' here". Bind it to a name first.
+- `{}` in a type (`Text ->{} Boolean`) is dropped, so a local function or an
+  ability's operation that needs it gets another type or hash. Use a top-level
+  function.
+
+**"reifyValue: cannot restore value: unknown record schema reference".** A compiled
+program can only `Value.load` an anonymous record if it makes one with the same
+fields itself. Refer to a sample value, as `suswa.local.e2e.records` does.
+
+**A doc link to a function with a `∀` in an argument** makes the function itself fail to
+typecheck when both are in one file. Use backticks.
+
 **Doc parse and link errors.**
 - "I was surprised to find a newline here, expecting (": a doc sentence quotes
   a runtime message containing `[3,4]` or similar brackets. Paraphrase it.

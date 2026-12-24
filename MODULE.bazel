@@ -10,22 +10,12 @@ bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_foreign_cc", version = "0.17.0")
 bazel_dep(name = "rules_shell", version = "0.8.0")
 bazel_dep(name = "rules_agents", version = "0.1.0")
-bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
-# What rules_ts runs on. Bazel 9 needs newer ones than rules_ts asks for.
-bazel_dep(name = "aspect_rules_js", version = "3.6.1")
-bazel_dep(name = "rules_nodejs", version = "6.7.7")
 
 git_override(
     module_name = "rules_agents",
     remote = "https://github.com/jastice/rules_agents/",
     commit = "4a2e0998c0dd7151a3ec3987c92c34b81498dc57",
 )
-
-# TypeScript, for the web pages. 7.x is the native compiler; keep it at the
-# version in worker/package-lock.json.
-typescript = use_extension("@aspect_rules_ts//ts:extensions.bzl", "typescript")
-typescript.deps(version = "7.0.2")
-use_repo(typescript, "npm_typescript")
 
 # Pinned UCM release, downloaded for the execution platform. The fake toolchain
 # for rules_unison's own smoke tests is selected with --config=fake (.bazelrc).

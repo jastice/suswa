@@ -945,7 +945,7 @@ test> suswa.harness.loop.tests.alreadyAnswered =
     ((res, relay3), _) = run relay2 mem1 (drive LoopConfig.default config [])
     (out, reqs) = expectOk res
     ensureEqual (out, reqs) (AlreadyAnswered (TurnId "t1b"), [])
-    ensureEqual (List.map Close.reply (closes relay3)) [Some "hi"]
+    ensureEqual (List.map Close.reply (FakeRelay.closes relay3)) [Some "hi"]
 
 suswa.harness.loop.tests.asResult : Block -> Optional (Text, Text, Boolean)
 suswa.harness.loop.tests.asResult = cases
@@ -969,7 +969,7 @@ test> suswa.harness.loop.tests.badZoomContinues =
       [("c1", txt, true)] ->
         ensure (Text.contains "not an ID in the memory" txt)
       other -> test.raiseFailure "expected one error result" other
-    ensureEqual (List.size (closes relay)) 1
+    ensureEqual (List.size (FakeRelay.closes relay)) 1
 
 test> suswa.harness.loop.tests.callsAfterReplySkipped = 
   test.verify do
@@ -991,7 +991,7 @@ test> suswa.harness.loop.tests.callsAfterReplySkipped =
     (_, _, n, _) = tests.replied out
     ensureEqual (n, List.size reqs) (1, 1)
     ensureEqual texts ["from: Alice Example\nhello", "note: before", "Done"]
-    ensureEqual (List.map Close.reply (closes relay)) [Some "Done"]
+    ensureEqual (List.map Close.reply (FakeRelay.closes relay)) [Some "Done"]
 
 test> suswa.harness.loop.tests.conversationsValid = 
   test.verify do
@@ -1027,7 +1027,7 @@ test> suswa.harness.loop.tests.conversationsValid =
     ensureEqual n 8
     labeled "every request is a valid conversation" do allValid reqs
     labeled "only the final reply was sent, no truncated call ran" do
-      ensureEqual (List.map Close.reply (closes relay)) [Some "ok"]
+      ensureEqual (List.map Close.reply (FakeRelay.closes relay)) [Some "ok"]
       ensureEqual texts ["from: Alice Example\nhello", "note: a fact", "ok"]
 
 suswa.harness.loop.tests.convGo :
@@ -1111,7 +1111,8 @@ test> suswa.harness.loop.tests.emptyReplyIsToolError =
     match toolResults (tests.nth 1 reqs) with
       [("a", _, true)] -> ()
       other            -> test.raiseFailure "expected one error result" other
-    ensureEqual (List.map Close.reply (closes relay)) [Some "Real answer"]
+    ensureEqual
+      (List.map Close.reply (FakeRelay.closes relay)) [Some "Real answer"]
 
 test> suswa.harness.loop.tests.emptyTextNudged = 
   test.verify do
@@ -1135,7 +1136,7 @@ test> suswa.harness.loop.tests.emptyTextNudged =
             other -> raiseFailure "expected the nudge last" other
         None -> raiseFailure "no message" ()
     labeled "the turn was answered with the tool's text" do
-      ensureEqual (map Close.reply (closes relay)) [Some "Here."]
+      ensureEqual (map Close.reply (FakeRelay.closes relay)) [Some "Here."]
 
 test> suswa.harness.loop.tests.emptyToolResultGuarded = test.verify do
   use internal nonEmpty
@@ -1253,6 +1254,7 @@ test> suswa.harness.loop.tests.knowledgeTools =
 
 test> suswa.harness.loop.tests.maxRoundsBoundary = 
   test.verify do
+    use FakeRelay closes
     use List size
     use Mem empty
     use test ensureEqual raiseFailure
@@ -1401,7 +1403,7 @@ test> suswa.harness.loop.tests.opaqueOnlyNudged =
           Some (TextBlock ask) -> ensure (Text.contains "reply" ask)
           other                -> raiseFailure "expected the nudge last" other
       None   -> raiseFailure "no message" ()
-    ensureEqual (map Close.reply (closes relay)) [Some "Here."]
+    ensureEqual (map Close.reply (FakeRelay.closes relay)) [Some "Here."]
 
 test> suswa.harness.loop.tests.raisesAfterMaxRounds = 
   test.verify do
@@ -1417,7 +1419,7 @@ test> suswa.harness.loop.tests.raisesAfterMaxRounds =
         Right _ -> test.raiseFailure "expected a failure" ()
     labeled "the turn stays open" do
       test.ensureEqual
-        (size (closes relay), size (FakeRelay.open relay)) (0, 1)
+        (size (FakeRelay.closes relay), size (FakeRelay.open relay)) (0, 1)
 
 suswa.harness.loop.tests.replied :
   TurnOutcome ->{Exception} (TurnId, ObjectId, Nat, Usage)
@@ -1445,7 +1447,7 @@ test> suswa.harness.loop.tests.replyCloses =
       ensureEqual (t, n) (TurnId "t1", 1)
       ensureEqual u (Usage 100 10 0 0)
     labeled "the Worker saw the close with the reply and the head" do
-      match closes relay with
+      match FakeRelay.closes relay with
         [Close.Close c tid rep _ hd] ->
           ensureEqual
             (c, tid, rep, hd) (testing.chat, TurnId "t1", Some "Hi Alice", h)
@@ -1462,6 +1464,7 @@ test> suswa.harness.loop.tests.replyCloses =
 
 test> suswa.harness.loop.tests.replyFailurePropagates = 
   test.verify do
+    use FakeRelay closes
     use List size
     use LoopConfig default
     use Mem empty
@@ -1576,7 +1579,8 @@ test> suswa.harness.loop.tests.textAnswer =
     (out, reqs) = expectOk res
     (_, _, n, _) = tests.replied out
     ensureEqual n 3
-    ensureEqual (map Close.reply (closes relay)) [Some "Hello, tea drinker."]
+    ensureEqual
+      (map Close.reply (FakeRelay.closes relay)) [Some "Hello, tea drinker."]
     match last (Request.messages (tests.nth 2 reqs)) with
       Some m ->
         ensureEqual
@@ -1595,7 +1599,7 @@ test> suswa.harness.loop.tests.textBecomesReply =
     (out, reqs) = expectOk res
     (_, h, n, _) = tests.replied out
     ensureEqual n 1
-    match closes relay with
+    match FakeRelay.closes relay with
       [Close.Close _ _ rep _ hd] ->
         ensureEqual (rep, hd) (Some "Hello there", h)
       cs -> test.raiseFailure "expected one close" (List.size cs)
@@ -1656,7 +1660,7 @@ test> suswa.harness.loop.tests.truncatedForeverRaises =
           ensure (Text.contains "no reply after 3 rounds" m)
         Right _ -> test.raiseFailure "expected a failure" ()
       test.ensureEqual
-        (size (closes relay), size (FakeRelay.open relay)) (0, 1)
+        (size (FakeRelay.closes relay), size (FakeRelay.open relay)) (0, 1)
 
 test> suswa.harness.loop.tests.truncatedTextIsNotSent = 
   test.verify do
@@ -1684,7 +1688,7 @@ test> suswa.harness.loop.tests.truncatedTextIsNotSent =
         [TextBlock t] -> ensure (Text.contains "cut off" t)
         other         -> test.raiseFailure "expected the cut-off text" other
     labeled "the chat got the short answer only" do
-      ensureEqual (map Close.reply (closes relay)) [Some "Short."]
+      ensureEqual (map Close.reply (FakeRelay.closes relay)) [Some "Short."]
 
 test> suswa.harness.loop.tests.truncatedToolCallsNotRun = 
   test.verify do
@@ -1708,7 +1712,7 @@ test> suswa.harness.loop.tests.truncatedToolCallsNotRun =
       [("a", _, true), ("b", _, true)] -> ()
       other -> test.raiseFailure "expected two error results" other
     ensureEqual texts ["from: Alice Example\nhello", "Done"]
-    ensureEqual (List.map Close.reply (closes relay)) [Some "Done"]
+    ensureEqual (List.map Close.reply (FakeRelay.closes relay)) [Some "Done"]
     allValid reqs
 
 test> suswa.harness.loop.tests.unknownToolAndBadInput = 
@@ -1787,7 +1791,7 @@ test> suswa.harness.loop.tests.zoomThenReply =
       [("z1", txt, false)] -> ensure (startsWith "[zoom: " txt)
       other -> test.raiseFailure "expected one ok zoom result" other
     ensureEqual
-      (Optional.map Close.reply (List.last (closes relay3)))
+      (Optional.map Close.reply (List.last (FakeRelay.closes relay3)))
       (Some (Some "Under the mat."))
 
 {{

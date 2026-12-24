@@ -188,6 +188,7 @@ folder of it.
 suswa.knowledge.Obsidian.internal.inside :
   Text -> [Text] ->{IO, Exception} [Text]
 suswa.knowledge.Obsidian.internal.inside root paths =
+  use internal plain
   candidates = List.filter plain paths
   if List.isEmpty candidates then []
   else
@@ -471,7 +472,7 @@ test> suswa.knowledge.tests.plainPaths =
       , "a//x.md"
       , "a\nb.md"
       ]
-    test.ensureEqual (List.filter plain (good ++ bad)) good
+    test.ensureEqual (List.filter internal.plain (good ++ bad)) good
 
 test> suswa.knowledge.tests.ranking = test.verify do
   use Float >

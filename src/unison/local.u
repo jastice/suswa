@@ -336,38 +336,32 @@ suswa.local.api.allowed s req =
 
 {{
 A chat as the page shows it at time `now` (Unix milliseconds): closed turns,
-the messages still waiting for an answer, whether one is being worked on, the
-open turn (for how many milliseconds it has been open, how often it was
-started, how many of the waiting messages are in it, and what the model has
-written in it so far), and why the last attempt was given up.
+the messages still waiting for an answer, the open turn with what the model has
+written in it so far, and why the last attempt was given up.
 }}
-suswa.local.api.chatJson :
-  Nat -> ChatState -> Optional Live -> [ClosedTurn] -> Json
-suswa.local.api.chatJson now st heard turns =
-  use Json array nat object
-  use List map
+suswa.local.api.chat :
+  Nat -> ChatState -> Optional Live -> [ClosedTurn] -> ChatView
+suswa.local.api.chat now st heard turns =
   use Nat - >
   use Optional getOrElse
-  use codec optional
   (ChatState s) = st
   l = getOrElse Live.empty heard
-  turn = cases
+  open = cases
     OpenTurn o ->
       since = getOrElse now (Nat.fromText (Text.drop 1 o@name))
-      object
-        [ ("elapsed", nat (if now > since then now - since else 0))
-        , ("attempts", nat o@attempts)
-        , ("size", nat o@size)
-        , ("reasoning", Json.text (Live.reasoning l))
-        , ("text", Json.text (Live.text l))
-        ]
-  object
-    [ ("turns", array (map closedJson turns))
-    , ("waiting", array (map inMessageJson s@inbox))
-    , ("working", Json.boolean (isSome s@open))
-    , ("turn", optional turn s@open)
-    , ("problem", optional Json.text s@problem)
-    ]
+      elapsed = if now > since then now - since else 0
+      OpenView
+        { attempts: o@attempts,
+          elapsed: elapsed,
+          reasoning: Live.reasoning l,
+          size: o@size,
+          text: Live.text l,
+          turn: o@name}
+  ChatView
+    { open: Optional.map open s@open,
+      problem: s@problem,
+      turns: turns,
+      waiting: s@inbox}
 
 {{
 What the page may load and do: its own script and style sheet, the images
@@ -388,10 +382,23 @@ suswa.local.api.contentPolicy =
     , "frame-ancestors 'none'"
     ]
 
-suswa.local.api.error : Nat -> Text -> Text -> HttpResponse
-suswa.local.api.error code reason what =
-  jsonResponse
-    code reason (Json.toText (Json.object [("error", Json.text what)]))
+{{
+A refusal, with its reason as text.
+}}
+suswa.local.api.error : Nat -> Text -> HttpResponse
+suswa.local.api.error code what =
+  reason = match code with
+    400 -> "Bad Request"
+    403 -> "Forbidden"
+    404 -> "Not Found"
+    413 -> "Payload Too Large"
+    415 -> "Unsupported Media Type"
+    500 -> "Internal Server Error"
+    501 -> "Not Implemented"
+    _   -> "Refused"
+  HttpResponse.ok (Body.fromText what)
+    |> HttpResponse.status.set (Status code reason)
+    |> HttpResponse.addHeader "Content-Type" "text/plain; charset=utf-8"
 
 {{
 Whether the request's `Host` is one the service answers to: its own address or
@@ -446,16 +453,14 @@ suswa.local.api.pageFiles =
   , ([""], "index.html", "text/html; charset=utf-8")
   , (["app.css"], "app.css", "text/css; charset=utf-8")
   , (["app.js"], "app.js", "text/javascript; charset=utf-8")
-  , (["render.js"], "render.js", "text/javascript; charset=utf-8")
-  , (["panel.js"], "panel.js", "text/javascript; charset=utf-8")
-  , (["panel.wasm"], "panel.wasm", "application/wasm")
+  , (["app.wasm"], "app.wasm", "application/wasm")
   , (["favicon.svg"], "favicon.svg", "image/svg+xml; charset=utf-8")
   ]
 
 {{
 The page's HTML with its files named by version, as in `v/<id>/app.js`. The
-script sends its requests to where it came from, so an open page stays with the
-version it was loaded from.
+page sends its requests to where its script came from, so an open page stays
+with the version it was loaded from.
 }}
 suswa.local.api.pinned : Text -> Text -> Text
 suswa.local.api.pinned id html =
@@ -480,164 +485,103 @@ suswa.local.api.readPage dir =
 Answer a request.
 
 * `GET /health`
-* `GET /`, `/app.css`, `/app.js`, `/render.js`, `/panel.js`, `/panel.wasm`,
-  `/favicon.svg`: the page (`api.pageFiles`).
-* `GET /chats/<number>`: `api.chatJson`, with the last 50 turns.
-  `GET /chats/<number>/after/<turn ID>` has only turns newer than that one.
-* `GET /chats/<number>/prompts/<turn ID>`: what the model was given to answer
-  that turn ({codec.promptJson}). `.../given` has it sorted for the page's
-  panel, as a Unison value ({given.encode}).
-* `POST /chats/<number>/messages` with `{"text": .., "key": ..}`: 202 once the
-  message is on disk. `key` is optional: a message with a key that was sent
-  before is not added again.
-* `POST /chats/<number>/retry`: 202, and the turn that was given up starts
-  again.
-* `POST /images` with a PNG or JPEG file: 201 `{"image": <name>}` once it is on
-  disk. A message shows it to the model with the text `[image <name>]`.
-* `GET /images/<name>`: the image.
+* `GET /`, `/app.css`, `/app.js`, `/app.wasm`, `/favicon.svg`: the page
+  (`api.pageFiles`).
+* `GET /images/<name>`: a stored image. A message shows it to the model with
+  the text `[image <name>]`.
+* Everything else is a call of the page ({type Call}). The answer is a Unison
+  value, and a refusal is text.
 
-A `POST` body must be sent as `application/json`, or as `image/png` or
-`image/jpeg` for an image, which a page of another site can't do without the
-service's consent.
+A call that changes something is a `POST` with a content type that a page of
+another site can't send without the service's consent.
 }}
 suswa.local.api.respond : Site -> HttpRequest ->{IO, Exception} HttpResponse
 suswa.local.api.respond site req =
-  use Body toBytes
   use Boolean not
   use HttpResponse addHeader ok
-  use Inbox state
-  use Json toText
-  use List any
-  use Nat <= >
-  use Optional fold
-  use Text ++
-  use Turn turnId
   use api error
   (Site at) = site
-  (Shared sh) = at@shared
   s = at@settings
-  i = at@inbox
-  notFound = error 404 "Not Found" "not found"
-  accepted = jsonResponse 202 "Accepted" "{\"accepted\":true}"
-  chatOf c =
-    Optional.map
-      (n -> ChatId (Nat.toInt n))
-      (if Text.size c <= 15 then Nat.fromText c else None)
-  show after chat =
-    st = state i chat
-    turns = historyAfter i chat after 50
-    heard =
-      Optional.flatMap
-        (t -> Live.heard sh@live chat (turnId t)) (ChatState.turn st)
-    jsonResponse 200 "OK" (toText (chatJson nowMillis() st heard turns))
-  prompt turn chat = match Inbox.prompt i chat turn with
-    Some t -> jsonResponse 200 "OK" t
-    None   -> notFound
-  given turn chat =
-    match Inbox.prompt i chat turn with
-      None -> notFound
-      Some t ->
-        asked = match Inbox.closed i chat turn with
-          Some (ClosedTurn c) -> List.map InMessage.text c@messages
-          None                -> []
-        match remote.codec.run (given.ofPrompt asked) t with
-          Right g ->
-            ok (Body (given.encode g))
-              |> addHeader "Content-Type" "application/octet-stream"
-          Left e -> raiseGeneric ("a kept prompt: " ++ e) ()
-  run chat =
-    match ChatState.turn (state i chat) with
-      Some turn -> sh@wake chat (turnId turn)
-      None      -> ()
-    accepted
-  retry chat =
-    Inbox.retry i chat
-    run chat
-  submit chat =
-    use Text isEmpty
-    body = do
-      use Decoder text
-      t = object.at! "text" text
-      k = optionalAt! "key" text
-      (t, k)
-    bytes = toBytes (HttpRequest.body req)
-    if Bytes.size bytes > 1000000 then
-      error 413 "Payload Too Large" "message too long"
-    else
-      parsed = match fromUtf8.impl bytes with
-        Left _  -> Left "not UTF-8"
-        Right t -> remote.codec.run body t
-      match parsed with
-        Right (t, _)| isEmpty (trim t)  -> error 400 "Bad Request" "no text"
-        Right (_, Some k)| isEmpty k || Text.size k > 100  ->
-          error 400 "Bad Request" "a key has 1 to 100 characters"
-        Right (t, Some k) ->
-          Inbox.submitOnce i chat k (user s) t
-          run chat
-        Right (t, None) ->
-          Inbox.submit i chat (user s) t
-          run chat
-        Left _ -> error 400 "Bad Request" "no text"
-  sentAs kinds =
-    any
-      (v -> any (k -> startsWith k v) kinds)
-      (getValues "Content-Type" (HttpRequest.headers req))
+  path = segments (URI.path (HttpRequest.uri req))
   image name =
-    match Inbox.image i name with
-      None -> notFound
+    match Inbox.image at@inbox name with
+      None -> error 404 "not found"
       Some (kind, bytes) ->
         ok (Body bytes)
           |> addHeader "Content-Type" kind
           |> addHeader "Content-Security-Policy" "default-src 'none'"
-  addImage _ =
-    bytes = toBytes (HttpRequest.body req)
-    if not (sameOrigin s req) then error 403 "Forbidden" "unknown origin"
-    else
-      if not (Settings.images s) then
-        error 501 "Not Implemented" "this model can't see images"
-      else
-        if not (sentAs ["image/png", "image/jpeg"]) then
-          error 415 "Unsupported Media Type" "send image/png or image/jpeg"
-        else
-          if Bytes.size bytes > maxBytes then
-            error 413 "Payload Too Large" "image too large"
-          else
-            match Inbox.addImage i bytes with
-              None -> error 400 "Bad Request" "not a PNG or JPEG image"
-              Some name ->
-                jsonResponse
-                  201
-                  "Created"
-                  (toText (Json.object [("image", Json.text name)]))
-  post f c =
-    isJson = sentAs ["application/json"]
-    if not (sameOrigin s req) then error 403 "Forbidden" "unknown origin"
-    else
-      if not isJson then
-        error 415 "Unsupported Media Type" "send application/json"
-      else fold (do notFound) f (chatOf c)
-  route =
-    do
-      match (HttpRequest.method req, segments (URI.path (HttpRequest.uri req))) with
-        (GET, ["health"]) -> jsonResponse 200 "OK" "{\"ok\":true}"
-        (GET, ["chats", c]) -> fold (do notFound) (show "") (chatOf c)
-        (GET, ["chats", c, "after", t]) ->
-          fold (do notFound) (show t) (chatOf c)
-        (GET, ["chats", c, "prompts", t]) ->
-          fold (do notFound) (prompt t) (chatOf c)
-        (GET, ["chats", c, "prompts", t, "given"]) ->
-          fold (do notFound) (given t) (chatOf c)
-        (POST, ["chats", c, "messages"]) -> post submit c
-        (POST, ["chats", c, "retry"]) -> post retry c
-        (POST, ["images"]) -> addImage()
-        (GET, ["images", name]) -> image name
-        (GET, path) -> Optional.getOrElse notFound (api.page at@shared path)
-        _ -> notFound
+  call sent =
+    match Call.answer (api.run site) (HttpCall {path: path, sent: sent}) with
+      Right bytes ->
+        ok (Body bytes) |> addHeader "Content-Type" "application/octet-stream"
+      Left (Refusal r) -> error r@status r@why
+  kind = match getValues "Content-Type" (HttpRequest.headers req) with
+    [k] -> Text.toLowercase (trim (Text.takeWhile (c -> c !== ?;) k))
+    _   -> ""
+  route _ =
+    match (HttpRequest.method req, path) with
+      (GET, ["health"]) -> jsonResponse 200 "OK" "{\"ok\":true}"
+      (GET, ["images", name]) -> image name
+      (GET, _) ->
+        match api.page at@shared path with
+          Some file -> file
+          None      -> call None
+      (POST, _) ->
+        if not (sameOrigin s req) then error 403 "unknown origin"
+        else call (Some (kind, Body.toBytes (HttpRequest.body req)))
+      _ -> error 404 "not found"
   secured
-    (if not (knownHost s req) then error 403 "Forbidden" "unknown host"
-    else
-      if not (allowed s req) then error 403 "Forbidden" "not allowed"
-      else route())
+    (if not (knownHost s req) then error 403 "unknown host"
+    else if not (allowed s req) then error 403 "not allowed" else route())
+
+{{
+Answer a call of the page about chat `chat` ({type Call}).
+}}
+suswa.local.api.run : Site -> Nat -> Call a ->{IO, Exception} Either Refusal a
+suswa.local.api.run site chat call =
+  use Inbox state
+  use Text ++
+  use Turn turnId
+  (Site at) = site
+  (Shared sh) = at@shared
+  i = at@inbox
+  id = ChatId (Nat.toInt chat)
+  missing = Left (Refusal {status: 404, why: "not found"})
+  wake _ = match ChatState.turn (state i id) with
+    Some turn -> sh@wake id (turnId turn)
+    None      -> ()
+  match call with
+    Call.Read after ->
+      st = state i id
+      turns = historyAfter i id (Optional.getOrElse "" after) 50
+      heard =
+        Optional.flatMap
+          (t -> Live.heard sh@live id (turnId t)) (ChatState.turn st)
+      Right (api.chat nowMillis() st heard turns)
+    Prompt turn ->
+      match Inbox.prompt i id turn with
+        None      -> missing
+        Some kept ->
+          asked = match Inbox.closed i id turn with
+            Some (ClosedTurn c) -> List.map InMessage.text c@messages
+            None                -> []
+          match remote.codec.run (given.ofPrompt asked) kept with
+            Right g -> Right g
+            Left e  -> raiseGeneric ("a kept prompt: " ++ e) ()
+    Send (Outgoing m) ->
+      Inbox.submitOnce i id m@key (user at@settings) m@text
+      wake()
+      Right()
+    Retry ->
+      Inbox.retry i id
+      wake()
+      Right()
+    Call.Keep _ bytes ->
+      if Settings.images at@settings then
+        match Inbox.addImage i bytes with
+          Some name -> Right name
+          None -> Left (Refusal {status: 400, why: "not a PNG or JPEG image"})
+      else Left (Refusal {status: 501, why: "this model can't see images"})
 
 {{
 Whether the request's `Origin`, if it has one, is the service itself. Browsers
@@ -673,8 +617,8 @@ test> suswa.local.api.tests.pinned =
     test.ensureEqual
       (api.pinned
         "ab12"
-        "<link href=\"app.css\"><script src=\"render.js\"></script><script src=\"app.js\"></script><p>app.js</p>")
-      "<link href=\"v/ab12/app.css\"><script src=\"v/ab12/render.js\"></script><script src=\"v/ab12/app.js\"></script><p>app.js</p>"
+        "<link href=\"app.css\"><script src=\"app.js\"></script><p>app.js</p>")
+      "<link href=\"v/ab12/app.css\"><script src=\"v/ab12/app.js\"></script><p>app.js</p>"
 
 {{
 Call the model server, for at most `limit` milliseconds. `hear` gets each piece
@@ -1886,7 +1830,7 @@ suswa.local.e2e.fakeModel root name inherited worker pid port =
   use Text ++
   use concurrent sleep
   use e2e.Step Said
-  others = filter alive (List.flatMap pids (starts root))
+  others = filter alive (List.flatMap pids (e2e.starts root))
   texts ts = Json.array (List.map text ts)
   note =
     Json.object
@@ -2032,6 +1976,9 @@ suswa.local.e2e.habits =
     )
   ]
 
+suswa.local.e2e.idOf : ClosedTurn -> Text
+suswa.local.e2e.idOf = cases ClosedTurn t -> t@name
+
 {{
 What the model is shown of the images in the chat.
 }}
@@ -2040,8 +1987,8 @@ suswa.local.e2e.imagesWith launcher state api =
   use List drop filter filterMap head isEmpty last map
   use Nat *
   use Optional getOrElse
-  use Service send start
-  use Text ++ join
+  use Service start
+  use Text join
   check = testing.check
   str = json.str
   at = json.at
@@ -2059,8 +2006,9 @@ suswa.local.e2e.imagesWith launcher state api =
       , ("SUSWA_IMAGES", "yes")
       , ("SUSWA_MODEL_URL", url)
       ]
-  turns _ = items (at ["turns"] (Service.chat s))
+  turns _ = Service.shown s
   shown req =
+    use Text ++
     users = filter (x -> str (at ["role"] x) === "user") (e2e.messages req)
     content = at ["content"] (getOrElse Null (head users))
     parts = match content with
@@ -2094,13 +2042,16 @@ suswa.local.e2e.imagesWith launcher state api =
   ask text =
     use List size
     use Nat >
+    use Text ++
     n = size turns()
     Ref.write
       (Streaming.scripts m) [[e2e.Step.Said ("Seen " ++ Nat.toText n ++ ".")]]
     check (Service.say s text) "refused"
     Service.until s 20 (api ++ ": the reply") do size turns() > n
     asked =
-      filter (r -> Boolean.not (isEmpty (toolNames r))) (Ref.read (requests m))
+      filter
+        (r -> Boolean.not (isEmpty (toolNames r)))
+        (Ref.read (Streaming.requests m))
     shown (getOrElse Null (last asked))
   during s do
     use List take
@@ -2109,49 +2060,54 @@ suswa.local.e2e.imagesWith launcher state api =
     marks =
       map
         (f -> let
-          r = send s "/images" f "image/png" []
-          name = str (at ["image"] (json.parse (Resp.body r)))
+          use Text ++
+          name = Service.addImage s f
           "[image " ++ name ++ "]") files
     one = take 1 marks
-    got = ask ("Look:\n" ++ join "" one)
-    check (images got === take 1 files) (api ++ ": one image")
+    got = ask ("Look:\n" Text.++ join "" one)
+    check (images got === take 1 files) (api Text.++ ": one image")
     preceding prev = cases
       Right _ +: _   -> prev
       Left t +: rest -> preceding t rest
       []             -> ""
     before = preceding "" got
     check
-      (endsWith ("Look:\n" ++ join "" one) before)
-      (api ++ ": the image is not after its message")
+      (endsWith ("Look:\n" Text.++ join "" one) before)
+      (api Text.++ ": the image is not after its message")
     check
       (List.contains
         (take 1 files) (map (x -> [x]) (images (ask "And in the corner?"))))
-      (api ++ ": the image was gone in the next turn")
-    got2 = ask ("More:\n" ++ join "\n" (drop 1 marks))
+      (api Text.++ ": the image was gone in the next turn")
+    got2 = ask ("More:\n" Text.++ join "\n" (drop 1 marks))
     check
       (images got2 === drop 2 files)
-      (api ++ ": not the newest eight, in order")
-    lastId = str (at ["turnId"] (getOrElse Null (last turns())))
-    p =
-      Json.fromText
-        (Tuple.at2 (Service.get s (e2e.chatPath ++ "/prompts/" ++ lastId)))
-    named = map (n -> "[image " ++ str n ++ "]") (items (at ["images"] p))
+      (api Text.++ ": not the newest eight, in order")
+    g = must s (Prompt (Optional.fold (do "") e2e.idOf (last turns())))
+    pictures = filterMap cases
+      Picture n -> Some ("[image " Text.++ n Text.++ "]")
+      _         -> None
+    named =
+      List.flatMap
+        pictures (Given.memory g List.++ Given.earlier g List.++ Given.asked g)
     check
-      (named === drop 2 marks) (api ++ ": the kept prompt names other images")
+      (named === drop 2 marks)
+      (api Text.++ ": the kept prompt names other images")
     all = join "" (texts got2)
     check
       (List.all (x -> Text.contains x all) marks)
-      (api ++ ": a mention is gone")
+      (api Text.++ ": a mention is gone")
     Service.kill s
     Service.set "SUSWA_IMAGES" "no" s
     start s
     check
       (isEmpty (images (ask "Still there?")))
-      (api ++ ": an image for a model that can't see")
+      (api Text.++ ": an image for a model that can't see")
     refused =
-      send s "/images" (getOrElse Bytes.empty (head files)) "image/png" []
+      Service.send
+        s "/images" (getOrElse Bytes.empty (head files)) "image/png" []
     check
-      (Resp.status refused === 501) (api ++ ": an image was taken for nothing")
+      (Resp.status refused === 501)
+      (api Text.++ ": an image was taken for nothing")
 
 {{
 Writes the script that runs {{ docLink (docEmbedTermLink do e2e.obsidian) }} on
@@ -2543,7 +2499,7 @@ suswa.local.e2e.models self launcher swapper state =
   use Boolean not
   use List flatMap head isEmpty last
   use Optional getOrElse
-  use Service tail until
+  use Service ask tail until
   use Text contains join
   use concurrent sleep
   use testing capture
@@ -2587,27 +2543,21 @@ suswa.local.e2e.models self launcher swapper state =
     Some x -> pids x
     None   -> raiseGeneric ("FAIL: started only " Text.++ join " " names()) ()
   anyAlive ps = List.any (x -> x) (List.map alive ps)
-  chat n =
-    Json.fromText (Tuple.at2 (Service.get s ("/chats/" Text.++ Nat.toText n)))
-  post n path body =
-    Tuple.at1
-      (Service.call
-        s "POST" ("/chats/" Text.++ Nat.toText n Text.++ path) body [])
+  chat n = match ask s "/" n [] (Call.Read None) with
+    Right c -> c
+    Left t  -> raiseGeneric "FAIL: no chat" t
   say n text =
     use Text ++
-    body = Json.toText (Json.object [("text", Json.text text)])
-    check (post n "/messages" body === 202) ("refused " ++ text)
+    call = Send (outgoing text)
+    check (isRight (ask s "/" n [] call)) ("refused " ++ text)
   answered n count reply =
     use Nat toText
     use Text ++
     what = "answer " ++ toText count ++ " in chat " ++ toText n
     until s 40 what do
       c = chat n
-      List.size (items (at ["turns"] c)) === count
-        && isEmpty (items (at ["waiting"] c))
-    got =
-      str
-        (at ["reply"] (getOrElse Null (last (items (at ["turns"] (chat n))))))
+      List.size (turnsOf c) === count && isEmpty (waitingOf c)
+    got = Optional.fold (do "") replyOf (last (turnsOf (chat n)))
     check (got === reply) (got ++ " instead of " ++ reply)
   started _ = join " " names()
   cleanUp _ =
@@ -2663,8 +2613,8 @@ suswa.local.e2e.models self launcher swapper state =
         give "broken" []
         say 1 "five"
         until s 40 "the failed turn to be given up" do
-          at ["problem"] (chat 1) !== Null
-        problem = str (at ["problem"] (chat 1))
+          isSome (problemOf (chat 1))
+        problem = getOrElse "" (problemOf (chat 1))
         check
           (contains "exited with 3" problem)
           ("the problem doesn't say why: " ++ problem)
@@ -2673,7 +2623,7 @@ suswa.local.e2e.models self launcher swapper state =
           (not (anyAlive lastPids))
           "model b runs without a version that uses it"
         give "a" []
-        check (post 1 "/retry" "{}" === 202) "no retry"
+        check (isRight (ask s "/" 1 [] Retry)) "no retry"
         answered 1 6 "I am a"
         check
           (names() === ["a", "a", "a", "b", "a"])
@@ -2815,6 +2765,9 @@ suswa.local.e2e.obsidian root args =
               else printLine ("Error: File \"" ++ wanted ++ "\" not found.")
             else printLine ("Error: Command \"" ++ verb ++ "\" not found.")
 
+suswa.local.e2e.openOf : ChatView -> Optional OpenView
+suswa.local.e2e.openOf = cases ChatView c -> c@open
+
 {{
 The process ids of a start: the server's and its worker's.
 }}
@@ -2854,6 +2807,9 @@ suswa.local.e2e.png rgb size =
     Bytes.++ chunk "IHDR" header
     Bytes.++ chunk "IDAT" (zlib.compress rows)
     Bytes.++ chunk "IEND" Bytes.empty
+
+suswa.local.e2e.problemOf : ChatView -> Optional Text
+suswa.local.e2e.problemOf = cases ChatView c -> c@problem
 
 {{
 A program whose main has these lines, followed by more definitions.
@@ -3062,7 +3018,6 @@ suswa.local.e2e.realModel launcher envFile server state =
   check = testing.check
   str = json.str
   at = json.at
-  items = json.items
   (s, fromFile) = realService launcher envFile server [] state
   env name = match getEnv.impl name with
     Right v -> Some v
@@ -3087,8 +3042,7 @@ suswa.local.e2e.realModel launcher envFile server state =
       (mentions ["walnut", "14"] cake)
       "the reply after a restart doesn't use the memory of the first turn"
     if testing.header "SUSWA_IMAGES" fromFile === Some "yes" then
-      sent = Service.send s "/images" (png (220, 20, 20) 200) "image/png" []
-      name = str (at ["image"] (json.parse (Resp.body sent)))
+      name = Service.addImage s (png (220, 20, 20) 200)
       colour =
         turn
           ("Which colour is this picture? Answer with one word.\n[image "
@@ -3211,39 +3165,58 @@ suswa.local.e2e.realTurn : e2e.Service -> Text ->{IO, Exception} Text
 suswa.local.e2e.realTurn s text =
   use List size
   use Nat - / >
+  use Optional getOrElse
   use Text ++
   use testing now
   check = testing.check
-  str = json.str
-  at = json.at
-  items = json.items
+  say = Service.say
   env name = match getEnv.impl name with
     Right v -> Some v
     Left _  -> None
   limit =
-    Optional.getOrElse
-      900 (Optional.flatMap Nat.fromText (env "TURN_WAIT_SECONDS"))
+    getOrElse 900 (Optional.flatMap Nat.fromText (env "TURN_WAIT_SECONDS"))
   turns _ = Service.shown s
-  replyOf t = str (at ["reply"] t)
   started = now()
   before = size turns()
-  check (Service.say s text) "message refused"
+  check (say s text) "message refused"
   reply = 
     Service.await s limit "a reply" do
       c = Service.chat s
-      check
-        (at ["problem"] c === Null)
-        ("given up: " ++ Json.toText (at ["problem"] c))
-      done = items (at ["turns"] c)
+      check (isNone (problemOf c)) ("given up: " ++ getOrElse "" (problemOf c))
+      done = turnsOf c
       answer = Optional.map replyOf (List.last done)
-      if
-        List.isEmpty (items (at ["waiting"] c)) && size done > before
-          && answer !== Some "" then answer
+      if List.isEmpty (waitingOf c) && size done > before && answer !== Some "" then
+        answer
       else None
   took = (now() - started) / 1000
   printLine
     (Nat.toText took ++ "s  " ++ Text.take 100 text ++ "\n   -> " ++ reply)
   reply
+
+suswa.local.e2e.reasoningOf : ClosedTurn -> Text
+suswa.local.e2e.reasoningOf = cases
+  ClosedTurn t -> Optional.getOrElse "" t@reasoning
+
+{{
+One of each record in the answers of the service. `Service.ask` needs them.
+}}
+suswa.local.e2e.records : [ChatView]
+suswa.local.e2e.records =
+  turn =
+    ClosedTurn
+      { closedAt: 0,
+        head: "",
+        messages: [],
+        name: "",
+        reasoning: None,
+        reply: None}
+  open =
+    OpenView
+      {attempts: 0, elapsed: 0, reasoning: "", size: 0, text: "", turn: ""}
+  [ChatView {open: Some open, problem: None, turns: [turn], waiting: []}]
+
+suswa.local.e2e.replyOf : ClosedTurn -> Text
+suswa.local.e2e.replyOf = cases ClosedTurn t -> Optional.getOrElse "" t@reply
 
 {{
 A scripted model: sometimes a note first, always a reply. A request without
@@ -3328,6 +3301,46 @@ suswa.local.e2e.sendChunked conn data =
       conn (toUtf8 (size Text.++ "\r\n") Bytes.++ part Bytes.++ toUtf8 "\r\n")
     suswa.local.e2e.sendChunked conn (Bytes.drop 7 data)
 
+suswa.local.e2e.sentIn : [ClosedTurn] -> [Text]
+suswa.local.e2e.sentIn turns =
+  List.flatMap (cases ClosedTurn t -> List.map InMessage.text t@messages) turns
+
+{{
+Stores a PNG: its name.
+}}
+suswa.local.e2e.Service.addImage : e2e.Service -> Bytes ->{IO, Exception} Text
+suswa.local.e2e.Service.addImage s bytes = must s (Call.Keep Png bytes)
+
+{{
+Sends a call to the service, as the page does ({type Call}). `base` is `/`, or
+`/v/<version>/` for the page of that version.
+}}
+suswa.local.e2e.Service.ask :
+  e2e.Service
+  -> Text
+  -> Nat
+  -> [(Text, Text)]
+  -> Call a
+  ->{IO, Exception} Either Trouble a
+suswa.local.e2e.Service.ask s base chat headers call =
+  use Resp status
+  use Service port
+  use testing http
+  (HttpCall r) = Call.request chat call
+  path = base Text.++ Text.join "/" r@path
+  if List.isEmpty e2e.records then bug "no records" else ()
+  answer =
+    match r@sent with
+      None -> http (port s) "GET" path headers Bytes.empty
+      Some (kind, body) ->
+        http
+          (port s) "POST" path (headers List.++ [("Content-Type", kind)]) body
+  if status answer === 200 then
+    match Call.decode Value.load call (Resp.body answer) with
+      Some a -> Right a
+      None   -> Left OtherVersion
+  else Left (Trouble.of (status answer) (Resp.text answer))
+
 {{
 {testing.await}, showing the service's output when it fails.
 }}
@@ -3358,9 +3371,8 @@ suswa.local.e2e.Service.call s method path body headers =
 {{
 The test chat as the page gets it.
 }}
-suswa.local.e2e.Service.chat : e2e.Service ->{IO, Exception} Json
-suswa.local.e2e.Service.chat s =
-  Json.fromText (Tuple.at2 (Service.get s e2e.chatPath))
+suswa.local.e2e.Service.chat : e2e.Service ->{IO, Exception} ChatView
+suswa.local.e2e.Service.chat s = must s (Call.Read None)
 
 {{
 Runs `f` with the service and kills it afterwards, also when `f` raises.
@@ -3408,6 +3420,15 @@ suswa.local.e2e.Service.kill s = match Ref.read (proc s) with
   None   -> ()
 
 {{
+{{ docLink (docEmbedTermLink do Service.ask) }} about the test chat. Raises if
+there is no answer.
+}}
+suswa.local.e2e.Service.must : e2e.Service -> Call a ->{IO, Exception} a
+suswa.local.e2e.Service.must s call = match Service.ask s "/" 1 [] call with
+  Right a -> a
+  Left t  -> raiseGeneric "FAIL: the service has no answer" t
+
+{{
 A service that is not started yet, on a free port.
 }}
 suswa.local.e2e.Service.new :
@@ -3420,14 +3441,18 @@ suswa.local.e2e.Service.new launcher state env =
   e2e.Service.Service launcher state port (ref all) (ref None)
 
 {{
+A message with a key of its own.
+}}
+suswa.local.e2e.Service.outgoing : Text ->{IO, Exception} Outgoing
+suswa.local.e2e.Service.outgoing text =
+  Outgoing {key: Bytes.toHex (IO.randomBytes 16), text: text}
+
+{{
 Posts a message to the test chat; whether it was accepted.
 }}
 suswa.local.e2e.Service.say : e2e.Service -> Text ->{IO, Exception} Boolean
 suswa.local.e2e.Service.say s text =
-  use Text ++
-  body = Json.toText (Json.object [("text", Json.text text)])
-  path = e2e.chatPath ++ "/messages"
-  Tuple.at1 (Service.call s "POST" path body []) === 202
+  isRight (Service.ask s "/" 1 [] (Send (outgoing text)))
 
 {{
 Posts bytes of a content type: the response.
@@ -3452,9 +3477,8 @@ suswa.local.e2e.Service.set name value s =
 {{
 The closed turns of the test chat, as the page gets them.
 }}
-suswa.local.e2e.Service.shown : e2e.Service ->{IO, Exception} [Json]
-suswa.local.e2e.Service.shown s =
-  json.items (json.at ["turns"] (Service.chat s))
+suswa.local.e2e.Service.shown : e2e.Service ->{IO, Exception} [ClosedTurn]
+suswa.local.e2e.Service.shown s = turnsOf (Service.chat s)
 
 {{
 Starts the service, in a process group of its own, and waits for it.
@@ -3516,8 +3540,7 @@ Whether a message of the test chat still waits for its answer.
 }}
 suswa.local.e2e.Service.waiting : e2e.Service ->{IO, Exception} Boolean
 suswa.local.e2e.Service.waiting s =
-  items = json.items (json.at ["waiting"] (Service.chat s))
-  Boolean.not (List.isEmpty items)
+  Boolean.not (List.isEmpty (waitingOf (Service.chat s)))
 
 {{
 Kills the service as soon as `ready` says so, or after some seconds, and sets
@@ -3628,7 +3651,7 @@ suswa.local.e2e.streaming m script =
       stream (path req) conn [held, e2e.Step.Said "I"])
     (req body conn ->
       let
-        r = requests m
+        r = Streaming.requests m
         _ = ref.atomically r (rs -> (rs :+ body, ()))
         tools = not (List.isEmpty (toolNames body))
         if Ref.read (Streaming.broken m) && not tools then
@@ -3661,7 +3684,7 @@ Live reasoning and text, with a scripted model that streams on one API.
 suswa.local.e2e.streamWith : Text -> Text -> Text ->{IO, Exception} ()
 suswa.local.e2e.streamWith launcher state api =
   use Boolean not
-  use List filter foreach isEmpty last map
+  use List filter foreach isEmpty last
   use Nat % + <= > >= range
   use Optional getOrElse
   use Ref write
@@ -3670,12 +3693,11 @@ suswa.local.e2e.streamWith launcher state api =
   use Text ++ contains join repeat
   use Tuple at1
   use concurrent sleep
-  use e2e.Step Said
+  use e2e reasoningOf
   check = testing.check
   str = json.str
   at = json.at
   items = json.items
-  num = json.num
   m = Streaming.new()
   url = streaming m (e2e.scripts m)
   s =
@@ -3692,7 +3714,7 @@ suswa.local.e2e.streamWith launcher state api =
   requests _ = Ref.read (Streaming.requests m)
   reads _ = Ref.read (Streaming.reads m)
   withTools _ = filter (q -> not (isEmpty (toolNames q))) requests()
-  go = map (_ -> IO.ref false) [0, 1, 2, 3]
+  go = List.map (_ -> IO.ref false) [0, 1, 2, 3]
   flag i = match List.at i go with
     Some f -> f
     None   -> raiseGeneric "no such flag" ()
@@ -3700,28 +3722,37 @@ suswa.local.e2e.streamWith launcher state api =
     f = flag i
     Hold do awaitFlag (api ++ ": the test never went on") f
   chat _ = Service.chat s
-  turn _ = at ["turn"] chat()
-  turns _ = items (at ["turns"] chat())
-  reasoning _ = str (at ["reasoning"] turn())
-  said _ = str (at ["text"] turn())
-  waiting _ = not (isEmpty (items (at ["waiting"] chat())))
+  turn _ = openOf chat()
+  turns _ = turnsOf chat()
+  reasoning _ = match turn() with
+    Some (OpenView o) -> o@reasoning
+    None              -> ""
+  said _ = match turn() with
+    Some (OpenView o) -> o@text
+    None              -> ""
+  attempts _ = match turn() with
+    Some (OpenView o) -> o@attempts
+    None              -> 0
+  waiting _ = Service.waiting s
   wait seconds what done = Service.until s seconds (api ++ ": " ++ what) done
   say text = check (Service.say s text) "refused"
-  nth i = getOrElse Null (List.at i turns())
+  nth i = match List.at i turns() with
+    Some t -> t
+    None   -> raiseGeneric "FAIL: too few turns" ()
   during s do
     start s
     write
       scripts
       [ [ Reasoning "Höhe is a fact 🙂."
         , hold 0
-        , Said "I'll note that."
+        , e2e.Step.Said "I'll note that."
         , hold 1
         , Noting "Ida: 1,70 m"
         ]
       , [ Reasoning "Now answer."
-        , Said "Grüße,\n\n**Ida**"
+        , e2e.Step.Said "Grüße,\n\n**Ida**"
         , hold 2
-        , Said " is 1,70 m."
+        , e2e.Step.Said " is 1,70 m."
         ]
       ]
     say "Ida is 1,70 m"
@@ -3739,12 +3770,11 @@ suswa.local.e2e.streamWith launcher state api =
     wait 20 "the reply" do not (isEmpty turns())
     t = nth 0
     check
-      (str (at ["reply"] t) === "Grüße,\n\n**Ida** is 1,70 m.")
-      ("reply: " ++ Json.toText t)
+      (replyOf t === "Grüße,\n\n**Ida** is 1,70 m.") ("reply: " ++ replyOf t)
     check
-      (str (at ["reasoning"] t) === "Höhe is a fact 🙂.\n\nNow answer.")
-      ("kept reasoning: " ++ Json.toText t)
-    check (turn() === Null) "still open"
+      (reasoningOf t === "Höhe is a fact 🙂.\n\nNow answer.")
+      ("kept reasoning: " ++ reasoningOf t)
+    check (isNone turn()) "still open"
     foreach
       (q ->
         let
@@ -3759,35 +3789,40 @@ suswa.local.e2e.streamWith launcher state api =
       (contains "Höhe is a fact" (Json.toText (at ["messages"] second)))
       ("the tool loop lost the reasoning: "
         ++ Json.toText (at ["messages"] second))
-    prompt = e2e.chatPath ++ "/prompts/" ++ str (at ["turnId"] t)
-    p = Json.fromText (Tuple.at2 (Service.get s prompt))
-    kinds =
-      map
-        (b -> str (at ["type"] b))
-        (List.flatMap
-          (m -> items (at ["blocks"] m))
-          (List.drop 1 (items (at ["messages"] p))))
+    steps = Given.steps (must s (Prompt (e2e.idOf t)))
+    kind = cases
+      Reasoned _        -> "reasoning"
+      Other _           -> "reasoning"
+      given.Step.Said _ -> "text"
+      Called _ _        -> "call"
+      Returned _ _      -> "result"
+      Pictured _        -> "picture"
+    thought = cases
+      Reasoned x -> x
+      Other x    -> x
+      _          -> ""
+    kinds = List.map kind steps
     check
-      (kinds === ["opaque", "text", "call", "result"])
+      (kinds === ["reasoning", "text", "call", "result"])
       (api ++ ": the kept prompt: " ++ join ", " kinds)
     check
-      (contains "Höhe is a fact" (Json.toText p))
+      (List.any (x -> contains "Höhe is a fact" (thought x)) steps)
       (api ++ ": the kept prompt lost the reasoning")
     write
       scripts
-      [ [Reasoning "First try.", Said "Half an ans", Break]
-      , [Reasoning "Second try.", hold 3, Said "A whole answer."]
+      [ [Reasoning "First try.", e2e.Step.Said "Half an ans", Break]
+      , [Reasoning "Second try.", hold 3, e2e.Step.Said "A whole answer."]
       ]
     say "and now?"
     wait 30 "the second try alone" do
-      reasoning() === "Second try." && num (at ["attempts"] turn()) === 2
+      reasoning() === "Second try." && attempts() === 2
     write (flag 3) true
     wait 20 "the second reply" do List.size turns() > 1
     t2 = nth 1
     check
-      (str (at ["reply"] t2) === "A whole answer."
-        && str (at ["reasoning"] t2) === "Second try.")
-      ("after a break: " ++ Json.toText t2)
+      (replyOf t2 === "A whole answer."
+        && reasoningOf t2 === "Second try.")
+      ("after a break: " ++ replyOf t2)
     lastMessages = match last requests() with
       Some q -> Json.toText (at ["messages"] q)
       None   -> ""
@@ -3795,7 +3830,9 @@ suswa.local.e2e.streamWith launcher state api =
       (not (contains "Now answer." lastMessages))
       "old reasoning went into the memory"
     write
-      scripts (map (i -> [Said ("Read " ++ Nat.toText i ++ ".")]) (range 0 80))
+      scripts
+      (List.map
+        (i -> [e2e.Step.Said ("Read " ++ Nat.toText i ++ ".")]) (range 0 80))
     foreach
       (i ->
         say
@@ -3810,13 +3847,13 @@ suswa.local.e2e.streamWith launcher state api =
     check
       (isEmpty (jobs "failed"))
       (api ++ ": summary jobs failed: " ++ join "; " (Service.failures s))
-    write scripts [[Said "Fine."]]
+    write scripts [[e2e.Step.Said "Fine."]]
     text q =
       users = filter (m -> str (at ["role"] m) === "user") (e2e.messages q)
       content = at ["content"] (getOrElse Null (List.head users))
       match content with
         Json.Text c -> c
-        blocks      -> join "" (map (b -> str (at ["text"] b)) (items blocks))
+        blocks -> join "" (List.map (b -> str (at ["text"] b)) (items blocks))
     lastRead _ = getOrElse Null (last reads())
     wait 30 "the memory to be read again" do
       contains "A summary: " (text lastRead())
@@ -3844,7 +3881,7 @@ suswa.local.e2e.streamWith launcher state api =
       (api
         ++ ": the turn sent other memory than was read: "
         ++ Text.take 600 added)
-    view = str (Json.text (join "" (map text [asked])))
+    view = str (Json.text (join "" (List.map text [asked])))
     check
       (contains "|A summary: “ä” - one 🙂" view
         && not (contains "and on and on" view))
@@ -3852,7 +3889,7 @@ suswa.local.e2e.streamWith launcher state api =
     wait 30 "the jobs of the last turn" do isEmpty (jobs "pending")
     mark = List.size requests()
     write (broken m) true
-    write scripts [[Said "Noted."]]
+    write scripts [[e2e.Step.Said "Noted."]]
     say ("a long one" ++ repeat 80 " and so on")
     wait 20 "a failed summary job" do not (isEmpty (jobs "failed"))
     sleep (Duration.seconds +4)
@@ -3870,7 +3907,7 @@ suswa.local.e2e.streamWith launcher state api =
     readCount = List.size reads()
     askedBefore = askedCount()
     write (gate m) false
-    write scripts [[Said "One."], [Said "Two."]]
+    write scripts [[e2e.Step.Said "One."], [e2e.Step.Said "Two."]]
     say "first"
     wait 20 "the memory to be read after a turn" do
       List.size reads() > readCount && askedCount() === askedBefore + 1
@@ -3882,15 +3919,14 @@ suswa.local.e2e.streamWith launcher state api =
       (api ++ ": a turn didn't wait for the reading")
     write (gate m) true
     wait 20 "the turn that waited" do
-      str (at ["reply"] (getOrElse Null (last turns()))) === "Two."
-        && not waiting()
+      Optional.map replyOf (last turns()) === Some "Two." && not waiting()
     check
       (askedCount() === askedBefore + 2)
       (api ++ ": the turn ran more than once")
     Service.kill s
     start s
     check
-      (map (x -> str (at ["reasoning"] x)) (List.take 2 turns())
+      (List.map reasoningOf (List.take 2 turns())
         === ["Höhe is a fact 🙂.\n\nNow answer.", "Second try."])
       "lost by a restart"
 
@@ -3980,16 +4016,18 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
   version _ = Tuple.at1 loaded()
   chatPath = e2e.chatPath
   under v = "/v/" Text.++ v Text.++ chatPath
-  chat v = Json.fromText (text (under v))
-  turnText v = str (at ["turn", "text"] (chat v))
-  waiting v = not (List.isEmpty (items (at ["waiting"] (chat v))))
+  ask v call = Service.ask s ("/v/" Text.++ v Text.++ "/") 1 [] call
+  chat v = match ask v (Call.Read None) with
+    Right c -> c
+    Left t  -> raiseGeneric "FAIL: no chat" t
+  turnText v = match openOf (chat v) with
+    Some (OpenView o) -> o@text
+    None              -> ""
+  waiting v = not (List.isEmpty (waitingOf (chat v)))
   say v said =
     use Text ++
-    body =
-      Json.toText
-        (Json.object [("text", Json.text said), ("key", Json.text said)])
-    (code, _) = Service.call s "POST" (under v ++ "/messages") body []
-    check (code === 202) ("refused " ++ said)
+    sent = ask v (Send (Outgoing {key: said, text: said}))
+    check (isRight sent) ("refused " ++ said)
   turns _ = Service.turns s
   requests _ = read (Streaming.requests m)
   nth i = match List.at i requests() with
@@ -4034,7 +4072,7 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
     write go true
     until s 30 "the answers" do not (waiting old)
     check
-      (at ["turns"] (chat old) === at ["turns"] (chat new))
+      (turnsOf (chat old) === turnsOf (chat new))
       "the two versions show different chats"
     sent =
       map
@@ -4131,7 +4169,7 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
     kill s
     start s
     check
-      (size (items (at ["turns"] (chat new))) === 5)
+      (size (turnsOf (chat new)) === 5)
       "a page from before the restart gets no answer"
     say new "six"
     until s 30 "an answer after the restart" do size turns() === 6
@@ -4239,6 +4277,9 @@ suswa.local.e2e.toolUse id name input =
     , ("input", input)
     ]
 
+suswa.local.e2e.turnsOf : ChatView -> [ClosedTurn]
+suswa.local.e2e.turnsOf = cases ChatView c -> c@turns
+
 {{
 Says `go` and returns the results of the model's calls in that turn.
 }}
@@ -4304,24 +4345,24 @@ suswa.local.e2e.unversioned body =
         else (text ++ "\"v/" ++ part, n)
       List.foldLeft strip (first, 0) rest
 
+suswa.local.e2e.waitingOf : ChatView -> [Text]
+suswa.local.e2e.waitingOf = cases
+  ChatView c -> List.map InMessage.text c@waiting
+
 {{
 The page's routes, access checks and retry, with a scripted model.
 }}
 suswa.local.e2e.web : Text -> Text -> Text ->{IO, Exception} ()
 suswa.local.e2e.web launcher webDir state =
-  use Bytes fromList
-  use Json fromText
-  use List foreach head isEmpty last map sort
+  use Bytes fromList take
+  use List foreach isEmpty last map sort
   use Nat <
   use Optional getOrElse
   use Ref write
-  use Service port send start until
-  use Text join repeat
+  use Service addImage port send start until
+  use Text contains join repeat toUtf8
   use testing header
   check = testing.check
-  str = json.str
-  at = json.at
-  items = json.items
   down = IO.ref false
   url = e2e.fixed down
   s =
@@ -4339,15 +4380,13 @@ suswa.local.e2e.web launcher webDir state =
   get path headers = testing.http (port s) "GET" path headers Bytes.empty
   code path headers = Resp.status (get path headers)
   chatPath = e2e.chatPath
-  postTo path body headers =
-    Tuple.at1 (Service.call s "POST" (chatPath Text.++ path) body headers)
+  postAs kind path body headers =
+    Resp.status (send s (chatPath Text.++ path) (toUtf8 body) kind headers)
+  postTo = postAs "application/json"
   chat _ = Service.chat s
-  waiting _ = items (at ["waiting"] chat())
-  turns _ = items (at ["turns"] chat())
-  sent turns =
-    map
-      (m -> str (at ["text"] m))
-      (List.flatMap (t -> items (at ["messages"] t)) turns)
+  waiting _ = waitingOf chat()
+  turns _ = turnsOf chat()
+  sent = sentIn
   during s do
     start s
     foreach
@@ -4360,7 +4399,7 @@ suswa.local.e2e.web launcher webDir state =
             if path === "/" then
               (stripped, links) = unversioned text
               check
-                (links === 4)
+                (links === 3)
                 ("the page names " ++ Nat.toText links ++ " files by version")
               stripped
             else text
@@ -4371,20 +4410,18 @@ suswa.local.e2e.web launcher webDir state =
               && body === readFileUtf8 (FilePath (webDir ++ "/" ++ name)))
             (path ++ " is not " ++ name)
           check
-            (Text.contains "default-src 'none'" csp
+            (contains "default-src 'none'" csp
               && header "x-content-type-options" headers === Some "nosniff")
             ("headers of " ++ path))
       [ ("/", "index.html")
       , ("/app.js", "app.js")
       , ("/app.css", "app.css")
-      , ("/render.js", "render.js")
-      , ("/panel.js", "panel.js")
       , ("/favicon.svg", "favicon.svg")
       ]
     foreach
       (path -> check (code path [] === 404) (path Text.++ " was served"))
       [ "/index.html"
-      , "/render_test.js"
+      , "/BUILD.bazel"
       , "/..%2Fapp.js"
       , "/../BUILD.bazel"
       , "/web/app.js"
@@ -4405,15 +4442,15 @@ suswa.local.e2e.web launcher webDir state =
       , [ann, ("Host", "evil.example")]
       ]
     evil = [("Origin", "https://evil.example")]
-    x = "{\"text\":\"x\"}"
+    x = "{\"text\":\"x\",\"key\":\"x\"}"
     check (postTo "/messages" x evil === 403) "a foreign Origin was accepted"
     check (postTo "/retry" "{}" evil === 403) "a foreign Origin could retry"
     check
-      (postTo "/messages" x [("Content-Type", "text/plain")] === 415)
-      "text/plain was accepted"
+      (postAs "text/plain" "/messages" x [] === 415) "text/plain was accepted"
     long = repeat 101 "k"
     check
-      (postTo "/messages" "{\"text\":\"x\",\"key\":\"\"}" [] === 400
+      (postTo "/messages" "{\"text\":\"x\"}" [] === 400
+        && postTo "/messages" "{\"text\":\"x\",\"key\":\"\"}" [] === 400
         && postTo
           "/messages"
           ("{\"text\":\"x\",\"key\":\"" Text.++ long Text.++ "\"}")
@@ -4424,11 +4461,8 @@ suswa.local.e2e.web launcher webDir state =
     red = png (255, 0, 0) 8
     hash b = worker.hex Sha2_256 b
     name = hash red Text.++ ".png"
-    stored r =
-      Resp.status r === 201
-        && str (at ["image"] (json.parse (Resp.body r))) === name
-    check (stored (send s "/images" red "image/png" [])) "an image was refused"
-    check (stored (send s "/images" red "image/png" [])) "an image was refused"
+    check (addImage s red === name) "an image got another name"
+    check (addImage s red === name) "an image got another name"
     back = get ("/images/" Text.++ name) []
     check
       (Resp.status back === 200
@@ -4439,12 +4473,12 @@ suswa.local.e2e.web launcher webDir state =
       use Bytes ++
       use Nat >=
       grow b =
-        if Bytes.size b >= 9000000 then Bytes.flatten (Bytes.take 9000000 b)
+        if Bytes.size b >= 9000000 then Bytes.flatten (take 9000000 b)
         else grow (b ++ b)
       grow (fromList [0, 1, 2, 3, 4, 5, 6, 7])
     big = fromList [255, 216, 255] Bytes.++ zeros
     status data kind headers = Resp.status (send s "/images" data kind headers)
-    check (status big "image/jpeg" [] === 201) "9 MB were refused"
+    check (status big "image/jpeg" [] === 200) "9 MB were refused"
     foreach
       (cases
         (data, kind, headers, expected) ->
@@ -4461,8 +4495,8 @@ suswa.local.e2e.web launcher webDir state =
               ++ toText got))
       [ (red, "image/png", evil, 403)
       , (red, "text/plain", [], 415)
-      , (Text.toUtf8 "<svg/>", "image/png", [], 400)
-      , (big Bytes.++ Bytes.take 1000000 zeros, "image/jpeg", [], 413)
+      , (toUtf8 "<svg/>", "image/png", [], 400)
+      , (big Bytes.++ take 1000000 zeros, "image/jpeg", [], 413)
       ]
     foreach
       (path -> check (code path [] === 404) (path Text.++ " was served"))
@@ -4482,31 +4516,15 @@ suswa.local.e2e.web launcher webDir state =
     own = [("Origin", "http://127.0.0.1:" Text.++ Nat.toText (port s))]
     hello = "{\"text\":\"hello\",\"key\":\"k1\"}"
     check
-      (List.all (_ -> postTo "/messages" hello own === 202) [1, 2, 3])
+      (List.all (_ -> postTo "/messages" hello own === 200) [1, 2, 3])
       "refused"
     idle _ = Boolean.not (isEmpty turns()) && isEmpty waiting()
     until s 30 "the reply" idle
     Service.kill s
     start s
-    check (postTo "/messages" hello [] === 202) "refused"
+    check (postTo "/messages" hello [] === 200) "refused"
     prompts = chatPath Text.++ "/prompts/"
-    turnId t = str (at ["turnId"] t)
-    lastTurn = turnId (getOrElse Null (last turns()))
-    kept = get (prompts Text.++ lastTurn) []
-    keptText = Resp.text kept
-    p = fromText keptText
-    check
-      (Resp.status kept === 200 && str (at ["model"] p) === "scripted"
-        && Text.contains "personal assistant" (str (at ["system"] p)))
-      ("prompt: " Text.++ Text.take 300 keptText)
-    opening =
-      items (at ["blocks"] (getOrElse Null (head (items (at ["messages"] p)))))
-    check
-      (toolNames p === ["zoom", "note"]
-        && List.contains
-          "[user]\nfrom: User\nhello\n"
-          (map (b -> str (at ["text"] b)) opening))
-      ("prompt: " Text.++ Text.take 3000 keptText)
+    lastTurn = Optional.fold (do "") e2e.idOf (last turns())
     foreach
       (t ->
         check (code (prompts Text.++ t) [] === 404) ("a prompt for " Text.++ t))
@@ -4514,151 +4532,52 @@ suswa.local.e2e.web launcher webDir state =
     check
       (code (prompts Text.++ "t1") [box, bob] === 403)
       "a prompt for another login"
-    wasm = get "/panel.wasm" []
+    wasm = get "/app.wasm" []
     check
       (header "content-type" (Resp.headers wasm) === Some "application/wasm"
-        && Resp.body wasm
-          === readFile (FilePath (webDir Text.++ "/panel.wasm")))
-      "/panel.wasm is not panel.wasm"
-    shown = get (prompts Text.++ lastTurn Text.++ "/given") []
-    match given.decode (Resp.body shown) with
-      Some g ->
-        check
-          (Given.model g === "scripted"
-            && head (Given.asked g)
-              === Some [Words "[user]\nfrom: User\nhello"]
-            && map given.Tool.name (Given.tools g) === ["zoom", "note"]
-            && Text.contains "personal assistant" (Given.system g))
-          "the sorted prompt is another one"
-      None -> check false "the sorted prompt has another type"
+        && Resp.body wasm === readFile (FilePath (webDir Text.++ "/app.wasm")))
+      "/app.wasm is not app.wasm"
+    g = must s (Prompt lastTurn)
     check
-      (code (prompts Text.++ "t1/given") [] === 404) "a sorted prompt for t1"
+      (Given.model g === "scripted"
+        && List.head (Given.asked g)
+          === Some [Words "[user]\nfrom: User\nhello"]
+        && map given.Tool.name (Given.tools g) === ["zoom", "note"]
+        && contains "personal assistant" (Given.system g))
+      "the prompt is another one"
     check
-      (code (prompts Text.++ lastTurn Text.++ "/given") [box, bob] === 403)
-      "a sorted prompt for another login"
+      (code (prompts Text.++ lastTurn) [box, bob] === 403)
+      "a prompt for another login"
     check
       (sent turns() === ["hello"]
         && isEmpty waiting())
       ("sent twice: " Text.++ join ", " (sent turns()))
-    first = turnId (getOrElse Null (last turns()))
+    first = lastTurn
     write down true
     check
-      (postTo "/messages" "{\"text\":\"again\",\"key\":\"k2\"}" [] === 202)
+      (postTo "/messages" "{\"text\":\"again\",\"key\":\"k2\"}" [] === 200)
       "refused"
-    open = Service.await s 10 "the open turn" do match at ["turn"] chat() with
-      Null -> None
-      t    -> Some t
-    elapsed = num (at ["elapsed"] open)
+    (OpenView open) = Service.await s 10 "the open turn" do openOf chat()
+    use Text ++
     check
-      (elapsed < 10000
-        && num (at ["size"] open) === 1)
-      ("turn: " Text.++ Json.toText open)
-    until s 60 "the turn to be given up" do at ["problem"] chat() !== Null
+      (open@elapsed < 10000
+        && open@size === 1)
+      ("the turn has " ++ Nat.toText open@size ++ " messages")
+    until s 60 "the turn to be given up" do isSome (problemOf chat())
     check
-      (map (m -> str (at ["text"] m)) waiting() === ["again"]
-        && at ["turn"] chat() === Null)
+      (waiting() === ["again"]
+        && isNone (openOf chat()))
       "the message was not kept"
     write down false
-    check (postTo "/retry" "{}" [] === 202) "retry refused"
+    check (postTo "/retry" "{}" [] === 200) "retry refused"
     until s 30 "the reply after the retry" do isEmpty waiting()
     check
-      (postTo "/retry" "{}" [] === 202
+      (postTo "/retry" "{}" [] === 200
         && List.size (Service.turns s) === 2)
       "retry with nothing waiting did something"
-    after =
-      items
-        (at
-          ["turns"]
-          (fromText
-            (Resp.text (get (chatPath Text.++ "/after/" Text.++ first) []))))
-    check (sent after === ["again"]) ("after: " Text.++ join ", " (sent after))
+    after = turnsOf (must s (Call.Read (Some first)))
+    check (sent after === ["again"]) ("after: " ++ join ", " (sent after))
     printLine "OK"
-
-{{
-The page and the service agree: the answers of a real service, with a scripted
-model, pass the checks that the page makes before it shows them. Arguments: the
-service, Node, the compiled `web/wire_test.ts` and the page's script. Bazel
-names Node by its path in the execution root, where `external/` holds what the
-runfiles have beside this repository.
-}}
-suswa.local.e2e.wire : '{IO, Exception} ()
-suswa.local.e2e.wire =
-  do
-    match IO.getArgs() with
-      [service, node, checker, app] ->
-        use Text ++
-        runfile =
-          if startsWith "external/" node then "../" ++ Text.drop 9 node
-          else node
-        testing.withDir
-          (dir -> wireAt (absolute service) runfile checker app dir)
-      args ->
-        raiseGeneric ("unknown arguments: " Text.++ Text.join " " args) ()
-
-{{
-{{ docLink (docEmbedTermLink do wire) }} in the scratch directory `dir`.
-}}
-suswa.local.e2e.wireAt :
-  Text -> Text -> Text -> Text -> Text ->{IO, Exception} ()
-suswa.local.e2e.wireAt launcher node checker app dir =
-  use Boolean not
-  use List isEmpty
-  use Service say
-  use Text ++
-  use e2e chatPath
-  use json items
-  use testing check
-  down = IO.ref false
-  url = e2e.fixed down
-  s =
-    Service.new
-      launcher
-      (dir ++ "/state")
-      [ ("SUSWA_MODEL", "scripted")
-      , ("SUSWA_MODEL_KEY", "k")
-      , ("SUSWA_IMAGES", "yes")
-      , ("SUSWA_MODEL_URL", url)
-      ]
-  keep name text =
-    path = dir ++ "/" ++ name
-    writeFile (FilePath path) (Text.toUtf8 text)
-    path
-  answer path = Tuple.at2 (Service.get s path)
-  field name body = json.at [name] (Json.fromText body)
-  during s do
-    Service.start s
-    added = Service.send s "/images" (png (255, 0, 0) 8) "image/png" []
-    check (Resp.status added === 201) "an image was refused"
-    check (say s "hello") "refused"
-    Service.until s 30 "the reply" do
-      not (Service.waiting s)
-        && not (isEmpty (items (field "turns" (answer chatPath))))
-    closed = answer chatPath
-    Ref.write down true
-    check (say s "again") "refused"
-    Service.await s 10 "the open turn" do
-      match field "turn" (answer chatPath) with
-        Null -> None
-        _    -> Some()
-    open = answer chatPath
-    check
-      (not (isEmpty (items (field "waiting" open)))
-        && field "turn" open !== Null)
-      ("no open turn to check: " ++ open)
-    (code, said) =
-      testing.capture
-        []
-        [ node
-        , checker
-        , app
-        , "isChat"
-        , keep "closed.json" closed
-        , "isChat"
-        , keep "open.json" open
-        , "isAddedImage"
-        , keep "image.json" (Resp.text added)
-        ]
-    check (code === 0) said
 
 {{
 Text cut into words, each with the space after it.
@@ -6681,12 +6600,9 @@ suswa.local.swap.serve port dir page first =
         None   -> r@answer req2
     match catchAll run with
       Right a -> a
-      Left e ->
+      Left e  ->
         logLine ("suswa.local: request failed: " ++ oneLine 1000 (message e))
-        api.error
-          500
-          "Internal Server Error"
-          "the service could not do this; see its log"
+        api.error 500 "the service could not do this; see its log"
   take : Bytes ->{IO, Exception} Text
   take bytes =
     (p, files) = swap.decode bytes
@@ -6817,7 +6733,7 @@ suswa.local.swapWith version = do
   s = local.Settings.fromEnv()
   page = Optional.fold (do Map.empty) readPage (webDir s)
   bytes = swap.encode (version s) page
-  printLine (give (local.Settings.stateDir s) bytes)
+  printLine (swap.give (local.Settings.stateDir s) bytes)
 
 test> suswa.local.tests.access = 
   test.verify do
@@ -6989,7 +6905,7 @@ suswa.local.tests.io.actionFiles =
           let
             use Text ++
             use test ensureEqual
-            c = tests.chat
+            c = local.tests.chat
             i = Inbox.open dir
             input = arg "x" "ä \"1\""
             at n =
@@ -7063,7 +6979,7 @@ suswa.local.tests.io.actsOnce =
                 (_, text, _) +: _ ->
                   if read down then raiseGeneric "engine down" ()
                   else replying text
-            c = tests.chat
+            c = local.tests.chat
             usingWith
               [tool]
               (tests.settings dir 1)
@@ -7111,7 +7027,7 @@ suswa.local.tests.io.crashInClose =
             use test ensureEqual
             use turn begin
             cfg = testing.config
-            c = tests.chat
+            c = local.tests.chat
             i = open dir
             stateFile = FilePath (dir ++ "/chats/7/state.json")
             Inbox.submit i c "Ann" "hello"
@@ -7151,8 +7067,8 @@ suswa.local.tests.io.crashLoop = do
         Service.using
           (tests.settings dir 1) (_ _ _ -> replying "no") (sv -> let
             use Inbox start
+            use local.tests chat
             use test ensureEqual
-            use tests chat
             i = Service.inbox sv
             Inbox.submit i chat "Ann" "poison"
             _ = (start i chat, start i chat, start i chat)
@@ -7194,7 +7110,7 @@ suswa.local.tests.io.failingModel =
               answer
               (sv ->
                 let
-                  c = tests.chat
+                  c = local.tests.chat
                   submit (inbox sv) c "Ann" "first"
                   runChat sv c
                   labeled "given up" do
@@ -7220,7 +7136,7 @@ suswa.local.tests.io.http =
         (dir ->
           let
             use List size
-            use Text ++ contains
+            use Text ++
             use Tuple at1
             use local.Settings stateDir
             use local.tests waitFor
@@ -7231,14 +7147,15 @@ suswa.local.tests.io.http =
             json = [("Content-Type", "application/json")]
             answer _ _ req =
               replying
-                (if contains "hello" (local.tests.shown req) then "saw hello"
+                (if Text.contains "hello" (local.tests.shown req) then
+                  "saw hello"
                 else "left over")
             Service.using
               s
               answer
               (sv ->
                 Inbox.submit
-                  (Service.inbox sv) tests.chat "Ann" "before the stop")
+                  (Service.inbox sv) local.tests.chat "Ann" "before the stop")
             relay = Inbox.open (stateDir s ++ "/relay")
             version = programWith (do s) (_ -> answer) []
             Threads.run do
@@ -7252,24 +7169,29 @@ suswa.local.tests.io.http =
               waitFor 200 (idle 1)
               ensureEqual
                 (at1
-                  (call POST "/chats/7/messages" json "{\"text\":\"hello\"}"))
-                202
+                  (call
+                    POST
+                    "/chats/7/messages"
+                    json
+                    "{\"key\":\"k\",\"text\":\"hello\"}"))
+                200
               waitFor 200 (idle 2)
               ensureEqual (replies relay) [Some "left over", Some "saw hello"]
-              (code, body) = call GET "/chats/7" [] ""
-              ensureEqual code 200
-              ensure
-                (contains "saw hello" body && contains "before the stop" body)
               status m p h b = at1 (call m p h b)
               ensureEqual
                 (status
                   POST
                   "/chats/7/messages"
                   [("Content-Type", "text/plain")]
-                  "{\"text\":\"x\"}")
+                  "{\"key\":\"x\",\"text\":\"x\"}")
                 415
               ensureEqual
-                (status POST "/chats/7/messages" json "{\"text\":\" \"}") 400
+                (status
+                  POST
+                  "/chats/7/messages"
+                  json
+                  "{\"key\":\"x\",\"text\":\" \"}")
+                400
               ensureEqual (status GET "/chats/..%2F..%2Fx" [] "") 404
               ensureEqual (size (replies relay)) 2)
 
@@ -7327,7 +7249,7 @@ suswa.local.tests.io.leftLock = do
         s = tests.settings dir 1
         answer _ _ _ = replying "fine"
         ask sv text =
-          use tests chat
+          use local.tests chat
           Inbox.submit (inbox sv) chat "Ann" text
           Service.runChat sv chat
         using s answer (sv -> ask sv "one")
@@ -7349,8 +7271,8 @@ suswa.local.tests.io.parallelSubmits = do
     tests.withDir
       (dir -> let
         use List sort
+        use local.tests chat
         use test ensureEqual
-        use tests chat
         i = Inbox.open dir
         names = List.map Nat.toText (Nat.range 0 20)
         _ = Threads.run do parMap (n -> Inbox.submit i chat "Ann" n) names
@@ -7369,7 +7291,7 @@ suswa.local.tests.io.prompts = do
         use Inbox keepPrompt prompt
         use Json text
         use test ensureEqual
-        c = tests.chat
+        c = local.tests.chat
         i = Inbox.open dir
         Inbox.submit i c "Ann" "hello"
         ensureEqual (prompt i c "t1") None
@@ -7394,7 +7316,7 @@ suswa.local.tests.io.protocol = do
         use test ensureEqual
         use turn begin reply
         cfg = testing.config
-        c = tests.chat
+        c = local.tests.chat
         i = open dir
         submit i c "Ann" "I like tea"
         memory = MemStore.runIO do
@@ -7427,10 +7349,11 @@ suswa.local.tests.io.silentServer =
             use Nat - < >=
             use Service inbox
             use Text ++
+            use local.tests chat
             use test ensureEqual
-            use tests chat
             listener =
-              listen (Socket.server (Some (HostName "127.0.0.1")) (Port "0"))
+              Socket.listen
+                (Socket.server (Some (HostName "127.0.0.1")) (Port "0"))
             (ListeningServerSocket sock) = listener
             url = "http://127.0.0.1:" ++ Nat.toText (portNumber sock)
             calls = IO.ref 0
@@ -7671,7 +7594,8 @@ test> suswa.local.tests.promptJson =
 
 suswa.local.tests.replies : Inbox ->{IO, Exception} [Optional Text]
 suswa.local.tests.replies i =
-  List.map (cases ClosedTurn t -> t@reply) (Inbox.history i tests.chat 100)
+  List.map
+    (cases ClosedTurn t -> t@reply) (Inbox.history i local.tests.chat 100)
 
 {{
 A model reply that calls the `reply` tool.
@@ -7881,7 +7805,7 @@ suswa.local.tests.shown req =
 suswa.local.tests.stateOf :
   local.Service ->{IO, Exception} (Boolean, [Text], Optional Text)
 suswa.local.tests.stateOf sv =
-  (ChatState s) = Inbox.state (Service.inbox sv) tests.chat
+  (ChatState s) = Inbox.state (Service.inbox sv) local.tests.chat
   (isSome s@open, tests.texts s@inbox, s@problem)
 
 {{

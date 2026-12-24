@@ -561,7 +561,7 @@ Decode the text of a meta blob.
 }}
 suswa.mem.AgentMeta.parse : Text ->{Throw Text} AgentMeta
 suswa.mem.AgentMeta.parse t =
-  use codec idOf
+  use codec idOf unescape
   fields = List.map codec.field (codec.lines t)
   compactor c = CompactorId (idOf c)
   match fields with
@@ -990,7 +990,7 @@ suswa.mem.Envelope.fromBytes bs = mem.codec.run do
       line = textOfBytes (Bytes.take i rest)
       (k, v) = codec.field line
       if k !== "key" then fail "envelope: expected a key line" else ()
-      Envelope (KeyId (unescape v)) (drop (i + 1) rest)
+      Envelope (KeyId (codec.unescape v)) (drop (i + 1) rest)
 
 {{
 Whether the bytes start with the envelope's first line. An integrity check
@@ -1994,7 +1994,7 @@ suswa.mem.Retraction.parse t =
       if List.all isNode rest then
         nodes = List.map (cases (_, x) -> codec.idOf x) rest
         requireAscending "retraction: node lines" ObjectId.toHex nodes
-        Retraction body (unescape a) (intOf n) nodes
+        Retraction body (codec.unescape a) (intOf n) nodes
       else fail "retraction: unexpected header line"
     _ -> fail "retraction: expected author and time first"
 
@@ -2309,7 +2309,8 @@ suswa.mem.Summary.parse t =
         isKey = cases (k2, _) -> k2 === "key"
         keys =
           List.map
-            (cases (_, x) -> KeyId (unescape x)) (List.takeWhile isKey rest3)
+            (cases (_, x) -> KeyId (codec.unescape x))
+            (List.takeWhile isKey rest3)
         if Boolean.not (List.isEmpty (List.dropWhile isKey rest3)) then
           fail "summary: unexpected header line"
         else ()
@@ -4232,8 +4233,8 @@ Inverse of {ToolRef.toText}; fails on anything else.
 }}
 suswa.mem.ToolRef.parse : Text ->{Throw Text} ToolRef
 suswa.mem.ToolRef.parse t = match Text.split ?\s t with
-  ["call", id, name] -> ToolCall (unescape id) (unescape name)
-  ["result", id]     -> ToolRef.ToolResult (unescape id)
+  ["call", id, name] -> ToolCall (codec.unescape id) (codec.unescape name)
+  ["result", id]     -> ToolRef.ToolResult (codec.unescape id)
   _                  -> codec.fail ("bad tool field: " Text.++ t)
 
 {{

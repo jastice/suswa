@@ -1808,7 +1808,7 @@ suswa.model.openai.internal.encodeMessage m =
   use Json array object text
   use List ++ filterMap
   blocks = Message.content m
-  body = joined (filterMap textOf blocks)
+  body = internal.joined (filterMap internal.textOf blocks)
   match Message.role m with
     model.Role.User ->
       pictured = List.any isImage blocks
@@ -1820,7 +1820,7 @@ suswa.model.openai.internal.encodeMessage m =
     model.Role.Assistant ->
       use List isEmpty
       calls = filterMap callJson blocks
-      thoughts = filterMap reasoningOf blocks
+      thoughts = filterMap internal.reasoningOf blocks
       reasoning =
         if isEmpty thoughts then []
         else [("reasoning_content", text (Text.join "\n" thoughts))]
@@ -2007,7 +2007,7 @@ suswa.model.openai.internal.parts blocks =
             ]
         (out :+ part, false)
       _ ->
-        match textOf b with
+        match internal.textOf b with
           None   -> acc
           Some t ->
             said = if open then "\n" ++ t else t
@@ -2220,7 +2220,7 @@ suswa.model.openai.tests.io.refused =
 
 test> suswa.model.openai.tests.joinsLines = 
   test.verify do
-    test.ensureEqual (joined ["a\n", "b\n", "c", "d"]) "a\nb\nc\nd"
+    test.ensureEqual (internal.joined ["a\n", "b\n", "c", "d"]) "a\nb\nc\nd"
 
 suswa.model.openai.tests.pictures.doc = {{
 Pictures in both APIs, in place between the texts.
