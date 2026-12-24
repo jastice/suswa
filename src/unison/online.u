@@ -214,10 +214,8 @@ suswa.online.Exa.answer status after body =
         ["rate limit", "too many requests", "(429)", "credits"]
     page = contains "CRAWL_" why
     rest = if limit && Boolean.not page then 300 else 0
-    Left
-      (Miss
-        { rest: rest,
-          why: if Text.isEmpty why then "an error without a reason" else why})
+    reason = if Text.isEmpty why then "an error without a reason" else why
+    Left (Miss {rest: rest, why: reason})
   if status !== 200 then
     why = "HTTP status " ++ Nat.toText status
     Left (Miss {rest: restAfter status after, why: why})
@@ -385,11 +383,11 @@ suswa.online.internal.found url title published excerpt =
   use Text ++ take
   whole = trim excerpt
   day = take 10 (trim published)
+  short = if Text.size whole > 1000 then take 1000 whole ++ " ..." else whole
+  date = if startsWith "N/A" day || Text.isEmpty day then None else Some day
   Found
-    { excerpt: if Text.size whole > 1000 then take 1000 whole ++ " ..."
-      else whole,
-      published: if startsWith "N/A" day || Text.isEmpty day then None
-      else Some day,
+    { excerpt: short,
+      published: date,
       title: take 300 (trim title),
       url: trim url}
 
@@ -599,10 +597,9 @@ suswa.online.Keenable.refused status after j =
     text "type" j === "target_error"
       || text "code" j === "public_domain_requires_api_key"
   said = text "message" j
-  Miss
-    { rest: if page then 0 else restAfter status after,
-      why: if Text.isEmpty said then "HTTP status " ++ Nat.toText status
-      else said}
+  why = if Text.isEmpty said then "HTTP status " ++ Nat.toText status else said
+  rest = if page then 0 else restAfter status after
+  Miss {rest: rest, why: why}
 
 suswa.online.Keenable.results : Json -> [Found]
 suswa.online.Keenable.results j =
