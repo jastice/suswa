@@ -14,6 +14,10 @@
 # On a name conflict OURS is left untouched, the driver exits 1 (git reports a
 # conflict), and it prints the UCM commands to finish the merge by hand.
 #
+# If one side replaced a library under the same name, UCM keeps both versions, as
+# NAME__0 and NAME__1. That can be wanted while code moves from one to the other,
+# so the merge succeeds, and the driver says that it happened.
+#
 # Set UCM to a ucm binary; otherwise the repo's pinned UCM is used via Bazel.
 set -euo pipefail
 
@@ -45,6 +49,35 @@ projects() {
   printf 'projects\nquit\n' | ucm "$1" | sed -nE 's/^[[:space:]]+[0-9]+\. ([A-Za-z0-9_-]+)$/\1/p'
 }
 
+# duplicates CODEBASE PROJECT: the libraries that PROJECT has as NAME__0 and NAME__1.
+duplicates() {
+  local libs
+  libs="$(printf 'ls lib\nquit\n' | ucm "$1" -p "$2/main" \
+    | sed -nE 's/^[[:space:]]+[0-9]+\. +([^ ]+)\. +\(.*/\1/p')"
+  for lib in ${libs}; do
+    if [[ "${lib}" == *__0 ]] && grep -qxF "${lib%__0}__1" <<< "${libs}"; then
+      printf '%s\n' "${lib%__0}"
+    fi
+  done
+}
+
+# report_duplicate PROJECT LIB: say which side each version is from. PROJECT must
+# still have the branch `incoming`.
+report_duplicate() {
+  local first="ours" second="theirs"
+  if printf 'diff.namespace /incoming:lib.%s /main:lib.%s__0\nquit\n' "$2" "$2" \
+    | ucm "${WORK}/ours" -p "$1/main" | grep -c 'namespaces are identical' > /dev/null; then
+    first="theirs" second="ours"
+  fi
+  {
+    printf '\nunison merge: %s now has two versions of the library %s:\n' "$1" "$2"
+    printf '  %s__0 is from "%s", %s__1 from "%s".\n' "$2" "${first}" "$2" "${second}"
+    printf 'To move everything to the second, or the other way round to the first:\n'
+    printf '  bazel run //codebase:ucm -- -p %s/main\n' "$1"
+    printf '    upgrade %s__0 %s__1\n\n' "$2" "$2"
+  } >&2
+}
+
 ours_projects="$(projects "${WORK}/ours")"
 conflicts=()
 
@@ -61,11 +94,15 @@ for project in $(projects "${WORK}/theirs"); do
     continue
   fi
 
+  duplicates_before="$(duplicates "${WORK}/ours" "${project}")"
   printf 'sync.from-file %s /incoming\nswitch /main\nmerge /incoming\nbranches\nquit\n' "${export_file}" \
     | ucm "${WORK}/ours" -p "${project}/main" > "${WORK}/${project}.merge.log"
   if grep -q 'merge-incoming-into-main' "${WORK}/${project}.merge.log"; then
     conflicts+=("${project}")
   else
+    for lib in $(duplicates "${WORK}/ours" "${project}"); do
+      grep -qxF "${lib}" <<< "${duplicates_before}" || report_duplicate "${project}" "${lib}"
+    done
     printf 'switch /main\nbranch.delete /incoming\nquit\n' \
       | ucm "${WORK}/ours" -p "${project}/main" > /dev/null
     printf 'unison merge: merged project %s\n' "${project}" >&2
