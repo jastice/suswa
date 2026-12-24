@@ -384,7 +384,8 @@ Then it is tried without the operators in `use` lines, because after `use Text +
 lists can't be joined with `++`. A rewritten program still has to typecheck, and
 its result starts with what was changed. A try takes about a second. `suswa.code.names`
 has a few functions under the names that models expect, such as `List.concat`.
-`bazel test //:local_programs_test` measures how well a real model does.
+`bazel test //:local_programs_test` measures how well a real model does
+([results](/PROGRAMS-BENCHMARK.md)).
 
 Three steps, each with its own protection:
 
