@@ -398,8 +398,8 @@ A `Found` has the same form whichever engine it is from: `url`, `title`, an
 | `Browser.read : Text -> Either Text Text` | what a page shows, once its scripts have run: title, address, text and at most 200 links, 100,000 characters at most |
 | `Browser.page : Text -> Text` | the same, but a failure ends the program |
 
-It is for pages that `Web.read` can't read or gets without their content, and for
-the local network. A page takes about 1 to 8 seconds.
+It is for pages that `Web.read` can't read or gets without their content, for the local
+network, and for files and folders on this machine (`file:///Users/...`). A page takes about 1 to 8 seconds.
 
 - **Chrome** is started for the first page of a turn and stopped at its end. It has no
   window and an empty profile that is deleted with it, so there is no login, and
@@ -415,14 +415,14 @@ the local network. A page takes about 1 to 8 seconds.
   Opening an address can still change something where a server allows that.
 - **Sites that want a person** often recognise it. Their page comes back as it is, and the
   model is told to say so.
-- **What can be reached:** the web and the local network, but no `file:` addresses and
-  not the service itself. The service trusts every program on this Mac
+- **What can be reached:** the web, the local network and every file that the service may
+  read, but not the service itself. Only the agent can open a file: a page can't send it to one. The service trusts every program on this Mac
   ([Signing in](#signing-in)), so a page could otherwise have the agent open the chats.
   Chrome is told that `127.0.0.1` and `localhost` don't exist at the service's port. That holds for
   redirects, frames and scripts too, and under other names the service refuses the
   request or asks for a passkey.
-- **What isn't prevented:** a page that misleads the model can have it open another local
-  address and put what it read there into an address on the web.
+- **What isn't prevented:** a page that misleads the model can have it open a file or
+  another local address and put what it read there into an address on the web.
 
 ## Code
 

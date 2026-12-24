@@ -17,7 +17,7 @@ unique[suswa.browser.Taken] type suswa.browser.Taken
 
 suswa.browser.Browser.doc = {{
 Read-only access to web pages through a browser on this machine, which runs a
-page's scripts and reaches the local network.
+page's scripts and reaches the local network and this machine's files.
 
 * `read url` gives a page as text, as a person would see it.
 
@@ -202,7 +202,7 @@ suswa.browser.run program own thunk =
     now = Ref.read slot
     write slot None
     Optional.foreach Chrome.stop now
-  web u = startsWith "https://" u || startsWith "http://" u
+  web u = List.any (s -> startsWith s u) ["https://", "http://", "file:///"]
   open path u =
     use IO catchAll
     use Text ++
@@ -214,7 +214,7 @@ suswa.browser.run program own thunk =
         write slot (Some c)
         c
     if Boolean.not (web (Text.toLowercase address)) then
-      Left ("not the address of a web page: " ++ u)
+      Left ("not the address of a web page or a file: " ++ u)
     else
       match catchAll do Chrome.read address get() with
         Right r -> r
@@ -469,7 +469,7 @@ suswa.browser.Taken.script =
       status: navigation?.responseStatus ?? 0,
       text: (document.body?.innerText ?? "").slice(0, 400000),
       links: Array.from(document.querySelectorAll("a[href]"))
-        .filter((a) => a.checkVisibility() && /^https?:/.test(a.href))
+        .filter((a) => a.checkVisibility() && /^(https?|file):/.test(a.href))
         .slice(0, 2000)
         .map((a) => ({ text: a.innerText, url: a.href })),
     };
@@ -557,7 +557,8 @@ suswa.browser.tests.main : '{IO, Exception} ()
 suswa.browser.tests.main =
   do
     use Boolean not
-    use List :+
+    use Bytes empty
+    use List :+ foreach
     use Nat toText
     use Text ++ contains toUtf8
     use testing check respond serve
@@ -591,7 +592,9 @@ suswa.browser.tests.main =
                 sock
                 302
                 [("location", "http://localhost:" ++ toText own ++ "/chats")]
-                Bytes.empty
+                empty
+            "/tofile" ->
+              respond sock 302 [("location", "file:///etc/hosts")] empty
             "/file" ->
               respond
                 sock
@@ -624,7 +627,7 @@ suswa.browser.tests.main =
       match look p with
         Left why -> raiseGeneric (p ++ ": " ++ why) ()
         Right t ->
-          List.foreach
+          foreach
             (part ->
               check (contains part t) (p ++ " lacks " ++ part ++ ":\n" ++ t))
             parts
@@ -652,8 +655,38 @@ suswa.browser.tests.main =
         _ = has "/nothing" ["HTTP status 404", "no such page"]
         refused "an empty page" "no text" (look "/empty")
         refused "a file" "download" (look "/file")
+        testing.withDir
+          (dir ->
+            let
+              put name t = writeFileUtf8 (FilePath (dir ++ "/" ++ name)) t
+              put
+                "a plan.html"
+                "<title>Plan</title><p>By ferry <a href=notes.txt>Notes</a>"
+              put "notes.txt" "Bring a coat."
+              file name parts =
+                match Browser.read ("file://" ++ dir ++ name) with
+                  Left why -> raiseGeneric (name ++ ": " ++ why) ()
+                  Right t ->
+                    foreach
+                      (part ->
+                        check
+                          (contains part t)
+                          (name ++ " lacks " ++ part ++ ":\n" ++ t))
+                      parts
+              file
+                "/a%20plan.html"
+                ["# Plan", "By ferry", "- Notes: file://", "notes.txt"]
+              file "/notes.txt" ["Bring a coat."]
+              file "/" ["a plan.html", "/notes.txt"])
         refused
-          "a local file" "not the address" (Browser.read "file:///etc/hosts")
+          "a file that isn't there"
+          "can't be opened"
+          (Browser.read "file:///nowhere/plan.html")
+        refused "a file, by redirect" "can't be opened" (look "/tofile")
+        refused
+          "the browser's own page"
+          "not the address"
+          (Browser.read "chrome://version")
         refused
           "no server" "can't be opened" (Browser.read "http://127.0.0.1:1/")
         lacks "/inside" "reached" (has "/inside" ["Outer", "refused"])
@@ -774,7 +807,7 @@ suswa.browser.tools there =
   spec =
     ToolSpec
       "browser_read"
-      "Read a web page as text in a browser on this machine, which runs its scripts. For a page that web_read can't read, and for addresses on the local network. Slower than web_read."
+      "Read a web page as text in a browser on this machine, which runs its scripts. For a page that web_read can't read, for addresses on the local network, and for files and folders on this machine (file:///Users/...). Slower than web_read."
       (schemaOf
         [ ( "url"
           , "string"

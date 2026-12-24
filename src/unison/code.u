@@ -271,11 +271,11 @@ suswa.code.instructions notes web browser =
   outside =
     match (web, browser) with
       (true, true) ->
-        "There are no files and no clock, and the network is only there through Web and Browser."
+        "There is no clock, the network is only there through Web and Browser, and files only through Browser."
       (true, false) ->
         "There are no files and no clock, and the network is only there through Web."
       (false, true) ->
-        "There are no files and no clock, and the network is only there through Browser."
+        "There is no clock, and the network and files are only there through Browser."
       _ -> "There are no files, no network and no clock."
   start =
     [ "You can write and run Unison programs with the run tool. It is your default way to do work: to calculate, count, sort or compare, to work with dates and text, and to look up several things and combine them. Don't calculate in your head. A program can do many steps in one call, so prefer one program over many calls, and let it pick out what you need instead of reading everything. It can only use the abilities below. "
@@ -344,7 +344,7 @@ suswa.code.internal.abilities notes web browser =
         ]
       else []
     , if browser then
-        [ [ "  Browser.page : Text ->{Browser, Exception} Text   (a web page as a browser on this machine shows it, with its scripts run, and then its links as lines - text: address. For a page that Web.page can't read or that lacks what it should have, and for addresses on the local network, such as http://localhost:3000. It takes a few seconds)"
+        [ [ "  Browser.page : Text ->{Browser, Exception} Text   (a web page as a browser on this machine shows it, with its scripts run, and then its links as lines - text: address. For a page that Web.page can't read or that lacks what it should have, and for addresses on the local network, such as http://localhost:3000. A file or folder on this machine is read by its whole path, such as file:///Users/ida/plan.html, with %20 for a space. It takes a few seconds)"
           , "  Browser.read : Text ->{Browser} Either Text Text   (like Browser.page, but it doesn't fail)"
           ]
         ]
