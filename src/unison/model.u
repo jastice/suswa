@@ -1890,7 +1890,7 @@ suswa.model.openai.internal.Partial.addCall calls piece =
       fn = getOrElse (object []) (field "function" piece)
       more = getOrElse "" (textField "arguments" fn)
       oldFn = getOrElse (object []) (field "function" old)
-      replace
+      List.replace
         index
         (setField "function" (extendField "arguments" more oldFn) old)
         calls

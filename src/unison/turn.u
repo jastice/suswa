@@ -704,6 +704,25 @@ suswa.turn.keyText s =
   k
 
 {{
+The lines under a line of the memory, each with its whole ID and its text.
+Empty for a message and for what was retracted or sealed.
+}}
+suswa.turn.linesUnder :
+  TurnConfig -> ChatId -> Text ->{Exception, MemStore, Relay} [(Text, Text)]
+suswa.turn.linesUnder cfg chat hex =
+  one c =
+    use Text ++
+    id = ChildRendering.node c
+    t = ChildRendering.text c
+    mark = shortId id ++ "|"
+    ( ObjectId.toHex id
+    , trim (if startsWith mark t then Text.drop (Text.size mark) t else t)
+    )
+  match turn.opened cfg chat hex with
+    Children cs _ -> List.map one cs
+    _             -> []
+
+{{
 Keep a note (the MCP tool `note`): append a note leaf ({noteLeaf}) and commit.
 It shows up in the next view. Needs the open turn (for the turn ID and time),
 and with `expect` that turn must be the open one ({requireTurn}); fails with a
@@ -745,6 +764,32 @@ suswa.turn.noteLeaf tid time text =
     (Meta.Meta
       mem.Role.Assistant Kind.Message (time * +1000) (Some (ToolCall t "note")))
     (LeafBody.Plain (Text.toUtf8 ("note: " ++ text)))
+
+{{
+Opens a line of the memory. Raises if the ID isn't in it.
+}}
+suswa.turn.opened :
+  TurnConfig -> ChatId -> Text ->{Exception, MemStore, Relay} ZoomResult
+suswa.turn.opened cfg chat hex =
+  use Text ++
+  st = Head.state (Head.load cfg chat)
+  fr = AgentState.frames st
+  snap = currentSnapshot cfg fr
+  id =
+    match findTree snap st hex with
+      Some i -> i
+      None ->
+        pack.internal.fail
+          ("turn: zoom: not an ID in the memory: \""
+            ++ hex
+            ++ "\". Pass the hex digits before the | of a line.")
+  r = orFail ("turn: zoom " ++ trim hex) (tree.zoom snap id)
+  jobs = match r with
+    Children _ js -> js
+    _             -> []
+  f = settle cfg false fr Map.empty jobs
+  postAll (posts f)
+  r
 
 {{
 The summary jobs a state still needs, derived from the state alone, so nothing
@@ -2844,23 +2889,4 @@ malformed ID or an unknown object, with a message that says what was expected.
 }}
 suswa.turn.zoom :
   TurnConfig -> ChatId -> Text ->{Exception, MemStore, Relay} Text
-suswa.turn.zoom cfg chat hex =
-  use Text ++
-  st = Head.state (Head.load cfg chat)
-  fr = AgentState.frames st
-  snap = currentSnapshot cfg fr
-  id =
-    match findTree snap st hex with
-      Some i -> i
-      None ->
-        pack.internal.fail
-          ("turn: zoom: not an ID in the memory: \""
-            ++ hex
-            ++ "\". Pass the hex digits before the | of a line.")
-  r = orFail ("turn: zoom " ++ trim hex) (tree.zoom snap id)
-  jobs = match r with
-    Children _ js -> js
-    _             -> []
-  f = settle cfg false fr Map.empty jobs
-  postAll (posts f)
-  renderZoom r
+suswa.turn.zoom cfg chat hex = renderZoom (turn.opened cfg chat hex)

@@ -5,16 +5,30 @@ unique[suswa.code.Codebase] ability suswa.code.Codebase where
   docs : Text ->{Codebase} Text
 
 unique[suswa.code.internal.Event] type suswa.code.internal.Event
-  = Checked Text (MVar (Either Text Text))
-  | Ended (Either Failure Text)
-  | Found Text (MVar [Text])
-  | Opened DocId Nat (MVar (Either Text Page))
-  | Searched (Optional Text) Text Nat (MVar (Either Text [Hit]))
-  | Viewed Text (MVar Text)
-  | Documented Text (MVar Text)
+  = Asked ('{IO, Exception, Memory, Codebase, Knowledge} ())
+  | Ended (Either Failure ())
+
+unique[suswa.code.internal.Piece] type suswa.code.internal.Piece
+  = { text : Text, whole : Boolean }
 
 unique[suswa.code.Limits] type suswa.code.Limits
   = Limits {millis: Nat, requests: Nat}
+
+unique[suswa.code.Memory] ability suswa.code.Memory where
+  lines : Text ->{Memory} Either Text [(Text, Text)]
+  note : Text ->{Memory} ()
+  zoom : Text ->{Memory} Either Text Text
+
+unique[suswa.code.Output] ability suswa.code.Output where
+  earlier : Nat ->{Output} Optional Text
+  say : a ->{Output} ()
+  whole : Text ->{Output} ()
+
+unique[suswa.code.repair.Token] type suswa.code.repair.Token
+  = Gap Text
+  | Quoted Text
+  | Sign Text
+  | Ident Text
 
 unique[suswa.code.Ucm] type suswa.code.Ucm
   = Ucm {codebase: Text, program: Text}
@@ -32,13 +46,48 @@ against.
 }}
 
 suswa.code.internal.Event.doc = {{
-What a running snippet asks of the turn it belongs to, with where the answer
-goes, or how the snippet ended.
+What a running program asks of the turn it belongs to, which does it in its own
+thread, or how the program ended.
+}}
+
+suswa.code.internal.Piece.doc = {{
+A part of what a program shows. A `whole` one isn't cut.
 }}
 
 suswa.code.Limits.doc = {{
 Limits of a running snippet: how long it may compute, not counting the time its
 requests take, and how many requests it may make.
+}}
+
+suswa.code.Memory.doc = {{
+The agent's memory of its chat, for programs.
+
+* `zoom id` opens a line of the memory, like the tool of that name.
+* `lines id` gives the lines under a line, each with its ID and its text. Empty
+  if the line stands for one message.
+* `note text` keeps a fact across turns.
+
+`Left` says what went wrong, such as an ID that isn't in the memory.
+}}
+
+suswa.code.Output.doc = {{
+What a program tells the model besides its result.
+
+* `say value` shows a value, as the result is shown. It is also shown if the
+  program fails later.
+* `whole text` shows a text that isn't cut where a long result is.
+* `earlier n` is the whole result of the turn's `n`-th program.
+}}
+
+suswa.code.repair.Token.doc = {{
+A piece of a source, for {{ docLink (docEmbedTermLink do repair) }}. The texts
+of all pieces together are the source.
+
+* `Ident`: a name or a number, also a qualified operator such as `List.++`.
+* `Sign`: an operator, a bracket or a comma.
+* `Quoted`: a text, a character, a comment or documentation. Nothing in it is
+  changed.
+* `Gap`: spaces, or one line break.
 }}
 
 suswa.code.Ucm.doc = {{
@@ -49,70 +98,126 @@ program. A version that is swapped in brings its own.
 }}
 
 {{
-Compiles the source of a snippet, whose `main` is what runs. `Left` with what
-is wrong with it.
+Compiles the source of a program. If it doesn't compile as it is, it is tried
+again with what is known from other languages rewritten ({repair.rewrite}), and
+then with the operators of `use` lines left to the types
+({repair.freeOperators}). For an operator that is still ambiguous, the likely
+one is taken ({repair.spaces}). `Right` with the program and what was changed
+in it, or `Left` with what is wrong with it.
 }}
 suswa.code.compile :
   Ucm
   -> Text
-  ->{IO, Exception} Either Text ('{Exception, Codebase, Knowledge} Text)
+  ->{IO, Exception} Either
+    Text ('{Exception, Memory, Codebase, Output, Knowledge} (), [Text])
 suswa.code.compile ucm source =
-  use Text ++
-  defines l = startsWith "main " l || startsWith "main:" l
-  if Boolean.not (List.any defines (Text.lines source)) then
-    Left
-      "The source has no definition called main. Write main : '{Knowledge, Codebase, Exception} Text"
-  else
-    whole = source ++ "\n\nsuswaEmitSnippet = suswa.code.internal.emit main\n"
+  use Boolean not
+  use List :+
+  use Nat >
+  use Text ++ join
+  asIs = internal.asProgram source
+  (rewritten, notes) = repair.rewrite asIs
+  free = repair.freeOperators rewritten
+  one text =
+    whole = text ++ "\n\nsuswaEmitProgram = suswa.code.internal.emit main\n"
     (result, answers) =
       internal.session
-        ucm compileSeconds whole ["load source.u", "run suswaEmitSnippet"]
+        ucm compileSeconds whole ["load source.u", "run suswaEmitProgram"]
     if Bytes.isEmpty result then
       match answers with
         first +: rest ->
           match internal.checked first with
-            Left why -> Left (why ++ adviceText source ++ hints ucm source why)
+            Left why -> Left why
             Right _ ->
               Left
                 ("It can't be run. "
-                  ++ Text.join "\n" rest
+                  ++ join "\n" rest
                   ++ "\nDon't write lines that start with --- or namespace.")
         [] -> Left "UCM said nothing"
-    else Right (code.internal.load result)
+    else Right result
+  freeNotes =
+    notes
+      :+ "Leave out use Text ++ and use Nat +: the types say which operator is meant, so ++ joins texts and lists in one program."
+  ambiguous : Text -> Optional Text
+  ambiguous why = match splitOnText " is ambiguous" why with
+    before +: (_ +: _) -> List.last (Text.words before)
+    _                  -> None
+  likely : Nat -> Text -> Text ->{IO, Exception} Optional Bytes
+  likely n text why = match ambiguous why with
+    Some op | n > 0 ->
+      choose = cases
+        []              -> None
+        space +: spaces ->
+          next = repair.qualify space op (errorLines why) text
+          if next === text then None
+          else
+            match one next with
+              Right bytes -> Some bytes
+              Left e      
+                | isSome (ambiguous e) -> likely (Nat.decrement n) next e
+                | otherwise            -> choose spaces
+      choose (repair.spaces op)
+    _       -> None
+  give bytes changes = Right (code.internal.load bytes, changes)
+  explain why =
+    changed =
+      if List.isEmpty notes then ""
+      else
+        "\n\nThis was already changed in it, and more is wrong:\n"
+          ++ join "\n" (List.map (n -> "- " ++ n) notes)
+    Left (why ++ changed ++ adviceText asIs ++ hints ucm rewritten why)
+  attempt text changes why next =
+    match one text with
+      Right bytes -> give bytes changes
+      Left e ->
+        match likely 5 text e with
+          Some bytes ->
+            give
+              bytes
+              (changes
+                :+ "The compiler couldn't tell which operator is meant, so the likely one was taken. A local function that calculates needs its type on the line before it, such as go : Nat -> Text -> Text.")
+          None ->
+            next
+              (if
+                text === free && not (free === rewritten)
+                  && not (Text.isEmpty why) then why
+              else e)
+  last why =
+    if free === rewritten then explain why
+    else attempt free freeNotes why explain
+  second why =
+    if rewritten === asIs then last why else attempt rewritten notes "" last
+  attempt asIs [] "" second
 
 {{
-Runs a snippet in a thread of its own and answers its requests here, with the
-caller's {type Codebase} and {type Knowledge}. If it goes over a limit, the
-thread is killed. That stops a loop that never ends, which `Threads.timeout`
-can't, and no request is ever cut off in the middle, because none runs in that
-thread.
+Runs a program in a thread of its own and does here what it asks for, with the
+caller's {type Codebase}, {type Knowledge} and {type Memory}. If it goes over a
+limit, the thread is killed. That stops a loop that never ends, which
+`Threads.timeout` can't, and no request is ever cut off in the middle, because
+none runs in that thread.
+
+`results` are those of the turn's earlier programs. Returns what the program
+said, and why it failed if it did.
 }}
 suswa.code.execute :
   code.Limits
-  -> '{Exception, Codebase, Knowledge} Text
-  ->{IO, Exception, Codebase, Knowledge} Text
-suswa.code.execute limits snippet =
-  use Exception raise
+  -> [Text]
+  -> '{Exception, Memory, Codebase, Output, Knowledge} ()
+  ->{IO, Exception, Memory, Codebase, Knowledge} ([Piece], Optional Failure)
+suswa.code.execute limits results program =
   use Nat >=
   use internal Event
   (Limits most) = limits
   events : MVar Event
   events = MVar.newEmpty()
-  thread = concurrent.fork do internal.perform events snippet
-  stop : Failure ->{IO, Exception, Codebase, Knowledge} Text
+  said : Ref {IO} [Piece]
+  said = IO.ref []
+  thread = concurrent.fork do internal.perform events said results program
+  stop : Failure ->{IO, Exception} Optional Failure
   stop e =
     concurrent.kill thread
-    raise e
+    Some e
   say why = stop (Generic.failure why ())
-  answer :
-    MVar a
-    -> '{IO, Exception, Codebase, Knowledge} a
-    ->{IO, Exception, Codebase, Knowledge} ()
-  answer to work = match catch work with
-    Right a -> MVar.put to a
-    Left e  ->
-      _ = stop e
-      ()
   wait : Nat ->{IO, Exception} Optional Event
   wait end = match MVar.tryTake events with
     Some e -> Some e
@@ -121,97 +226,108 @@ suswa.code.execute limits snippet =
       else
         concurrent.sleep (milliseconds +2)
         wait end
-  go : Nat -> Nat ->{IO, Exception, Codebase, Knowledge} Text
+  go :
+    Nat -> Nat ->{IO, Exception, Memory, Codebase, Knowledge} Optional Failure
   go left asked =
     use Nat + - / toText
     use Text ++
     start = nowMillis()
     event = wait (start + left)
     rest = left - (nowMillis() - start)
-    next to work =
-      if asked >= most@requests then
-        say
-          ("stopped: it made more than "
-            ++ toText most@requests
-            ++ " requests")
-      else
-        answer to work
-        go rest (asked + 1)
     match event with
       None ->
         say
           ("stopped: it computed for longer than "
             ++ toText (most@millis / 1000)
             ++ " s")
-      Some (Ended (Right t)) -> t
-      Some (Ended (Left e)) -> raise e
-      Some (Searched source query limit to) ->
-        next to do Knowledge.search source query limit
-      Some (Opened doc page to) -> next to do Knowledge.read doc page
-      Some (Found query to) -> next to do Codebase.find query
-      Some (Viewed names to) -> next to do Codebase.view names
-      Some (Documented name to) -> next to do docs name
-      Some (Checked source to) -> next to do Codebase.typecheck source
-  go most@millis 0
+      Some (Ended (Right _)) -> None
+      Some (Ended (Left e)) -> Some e
+      Some (Asked work) ->
+        if asked >= most@requests then
+          say
+            ("stopped: it made more than "
+              ++ toText most@requests
+              ++ " requests")
+        else
+          match catch work with
+            Right _ -> go rest (asked + 1)
+            Left e  -> stop e
+  failed = go most@millis 0
+  (Ref.read said, failed)
 
 {{
-What the model is told about writing code. The example is compiled by
-`bazel test //:local_code_test`.
+What the model is told about writing programs. `notes` says whether there are
+notes to search.
 }}
-suswa.code.instructions : Text
-suswa.code.instructions =
-  Text.join
-    "\n"
-    [ "You can write and run Unison programs with the run tool. It is your default way to do work: to calculate, count, sort or compare, to work with dates and text, and to look up several things and combine them. Don't calculate in your head. A program can do many steps in one call, so prefer one program over many calls. It can only use the abilities below. There are no files, no network and no clock."
+suswa.code.instructions : Boolean -> Text
+suswa.code.instructions notes =
+  fenced t = "```unison\n" Text.++ t Text.++ "\n```\n"
+  start =
+    [ "You can write and run Unison programs with the run tool. It is your default way to do work: to calculate, count, sort or compare, to work with dates and text, and to look up several things and combine them. Don't calculate in your head. A program can do many steps in one call, so prefer one program over many calls, and let it pick out what you need instead of reading everything. It can only use the abilities below. There are no files, no network and no clock."
     , ""
-    , "Unison isn't Haskell or Python. Two complete programs:"
+    , "A program is a few lines: local definitions, and at the end an expression, which is the result. The result can have any type. A list of texts is shown with a line for each. Unison isn't Haskell or Python. Complete programs:"
     , ""
-    , "```unison"
-    , "main : '{Knowledge, Exception} Text"
-    , "main = do"
-    , "  use Text ++"
-    , "  look query = match Knowledge.search None query 3 with"
-    , "    Right hits -> List.map (h -> Hit.heading h ++ \": \" ++ Hit.snippet h) hits"
-    , "    Left why -> [why]"
-    , "  found = List.flatMap look [\"passport\", \"visa\"]"
-    , "  total = Nat.sum (List.map Text.size found)"
-    , "  Text.join \"\\n\" found ++ \"\\nCharacters: \" ++ Nat.toText total"
-    , "```"
-    , ""
-    , "```unison"
-    , "isSquare : Nat -> Boolean"
-    , "isSquare n = List.any (r -> r * r === n) (List.range 0 (n + 1))"
-    , ""
-    , "main : '{Exception} Text"
-    , "main = do"
-    , "  squares = List.filter isSquare (List.range 1 100)"
-    , "  \"There are \" ++ Nat.toText (List.size squares) ++ \" squares, sum \" ++ Nat.toText (Nat.sum squares)"
-    , "```"
-    , ""
-    , "Rules:"
+    ]
+  rules =
+    [ "Rules:"
     , "- A lambda has no backslash: x -> x + 1, with two arguments acc x -> acc + x, and for a tuple cases (a, b) -> a + b."
-    , "- main = do, also if there is only one line, then indented lines. The last line is the result and must be a Text: use Nat.toText, Int.toText, Float.toText, and Text.join \"\\n\" for a list of texts."
-    , "- No let, in, where, return or <-. Write local definitions as lines before the result. if always has an else."
+    , "- No let, in, where, return or <-. if always has an else. Each definition is on one line, or goes on in indented lines."
+    , "- A function has one equation, without patterns. For cases: f = cases, then an indented line for each, such as 0, acc -> acc. A lambda is one line: give a longer function a name first."
+    , "- An operator stands between its arguments, on the same line: a ++ b joins two texts or two lists. Don't write use Text ++ or use Nat +: the compiler sees from the types which operator is meant. A local function that calculates needs its type on the line before it, such as go : Nat -> Text -> Text, or name the operator: a Nat.+ b."
     , "- A character is ?a, not 'a'. 5 is a Nat, +5 and -5 are Int, 5.0 is a Float. Convert with Nat.toFloat and Nat.toInt. Subtracting Nats stops at 0."
-    , "- Equality is ===, not is Boolean.not, a remainder is Nat.mod a b. If an operator is ambiguous, name its type: a Nat.+ b, a Text.++ b, a List.++ b."
+    , "- A text is put together with ++ from texts: use Nat.toText, Int.toText, Float.toText, and Text.join \", \" for a list of texts. show makes a text of any value."
+    , "- Equality is ===, not is Boolean.not. A function stands before its arguments: a remainder is Nat.mod a b."
     , "- match x with, then one indented case per line, without |: Some a -> ... and None -> ..."
-    , "- An operator can't be given one argument: x -> x === y, not (=== y). The parts of a tuple are Tuple.at1 t and Tuple.at2 t. Instead of show there is toDebugText."
-    , "- List.range from to leaves out the last number. x +: xs adds in front, xs :+ x at the end."
-    , "- Useful: List.map, List.filter, List.flatMap, List.foldLeft f start list, List.sort, List.sortBy, List.size, List.at index list, List.count, List.distinct, Nat.sum, Nat.pow, Float.pow, Float.sqrt, Float.roundTo digits x, Text.size, Text.split ?, text, Text.lines, Text.words, Text.contains part text, Text.toLowercase, Text.toCharList, Map.fromList, Map.get key map, LocalDate +2026 1 31, LocalDate.dayOfWeek d, and a LocalDate.- b for the days between two dates (an Int). List.at and Map.get give an Optional."
+    , "- List.range from to leaves out the last number. x +: xs adds in front, xs :+ x at the end. The third item is List.at 2 xs, not xs[2]."
+    , "- Useful: List.map, List.filter, List.flatMap, List.foldLeft f start list, List.sort, List.sortBy, List.size, List.at index list, List.count, List.distinct, iterateN 10 f start (List.iterate never ends), Nat.sum, Float.sum, Nat.pow, Float.pow, Float.sqrt, Float.roundTo digits x, Text.size, Text.splitOnText \", \" text, Text.lines, Text.words, Text.contains part text, Text.toLowercase, Text.toCharList, Map.fromList, Map.get key map, LocalDate +2026 1 31, LocalDate.dayOfWeek d, and a LocalDate.- b for the days between two dates (an Int). List.at and Map.get give an Optional."
     , "- If you don't know a name, look for it with Codebase.find in a program of its own. If a program doesn't compile, read the error, fix it and call run again."
     , ""
     , "The abilities:"
-    , "  Knowledge.search : Optional Text -> Text -> Nat ->{Knowledge} Either Text [Hit]   (source or None, query, limit)"
-    , "  Knowledge.read : DocId -> Nat ->{Knowledge} Either Text Page   (page number, from 1)"
-    , "  Hit.id : Hit -> DocId, Hit.heading and Hit.snippet : Hit -> Text, Hit.page : Hit -> Nat, Page.text : Page -> Text, Page.pages : Page -> Nat"
-    , "  Codebase.find : Text ->{Codebase} [Text]   (by name, or by type: Codebase.find \": [a] -> Nat\")"
-    , "  Codebase.view and Codebase.docs : Text ->{Codebase} Text   (source or documentation of a name)"
-    , "  Codebase.typecheck : Text ->{Codebase} Either Text Text"
+    ]
+  Text.join
+    "\n"
+    (start
+      List.++ List.map fenced (internal.examples notes)
+      List.++ rules
+      List.++ List.join (abilities notes))
+
+{{
+What a program may do, for the model: for each ability the lines about its
+operations. {type Knowledge} is only there if there are notes to search.
+}}
+suswa.code.internal.abilities : Boolean -> [[Text]]
+suswa.code.internal.abilities notes =
+  List.join
+    [ [ [ "  Output.say : a ->{Output} ()   (shows a value besides the result, also if the program fails later)"
+        , "  Output.whole : Text ->{Output} ()   (shows a long text that you have to read. Other results are cut at 20000 characters)"
+        , "  Output.earlier : Nat ->{Output} Optional Text   (the whole result of this turn's first program, second, ...)"
+        ]
+      , [ "  Memory.zoom : Text ->{Memory} Either Text Text   (opens a line of the memory by its id, like the zoom tool)"
+        , "  Memory.lines : Text ->{Memory} Either Text [(Text, Text)]   (the id and text of each line under a line)"
+        , "  Memory.messages : Text ->{Memory, Exception} [Text]   (all messages under a line, whole)"
+        , "  Memory.note : Text ->{Memory} ()   (keeps a fact, like the note tool)"
+        ]
+      ]
+    , if notes then
+        [ [ "  Knowledge.find : Text ->{Knowledge, Exception} [Hit]   (the best notes for some keywords)"
+          , "  Knowledge.document : DocId ->{Knowledge, Exception} Text   (a whole note)"
+          , "  Knowledge.search : Optional Text -> Text -> Nat ->{Knowledge} Either Text [Hit]   (source or None, keywords, limit)"
+          , "  Knowledge.read : DocId -> Nat ->{Knowledge} Either Text Page   (one page, from 1)"
+          , "  Hit.id : Hit -> DocId, Hit.heading and Hit.snippet : Hit -> Text, Hit.page : Hit -> Nat, DocId.toText : DocId -> Text, Page.text : Page -> Text, Page.pages : Page -> Nat. An ID from an earlier answer is written DocId \"source:folder/Note.md\""
+          ]
+        ]
+      else []
+    , [ [ "  Codebase.find : Text ->{Codebase} [Text]   (by name, or by type: Codebase.find \": [a] -> Nat\")"
+        , "  Codebase.view and Codebase.docs : Text ->{Codebase} Text   (source or documentation of a name)"
+        , "  Codebase.typecheck : Text ->{Codebase} Either Text Text"
+        ]
+      ]
     ]
 
 {{
-What to say about habits from other languages in a source that doesn't compile.
-UCM's error doesn't name them.
+What to say about habits from other languages that {{
+docLink (docEmbedTermLink do repair.rewrite) }} can't rewrite. UCM's error
+doesn't name them.
 }}
 suswa.code.internal.advice : Text -> [Text]
 suswa.code.internal.advice source =
@@ -220,35 +336,19 @@ suswa.code.internal.advice source =
   lines = List.map withoutTexts (Text.lines source)
   uses parts =
     any (l -> any (p -> Text.contains p (" " ++ l ++ " ")) parts) lines
-  quoted l =
-    use List drop zip
-    cs = toCharList l
-    any
-      (cases (a, (_, c)) -> a === ?\' && c === ?\')
-      (zip cs (zip (drop 1 cs) (drop 2 cs)))
   List.filterMap
     (cases (yes, t) -> if yes then Some t else None)
-    [ ( uses ["\\"]
-      , "A lambda has no backslash: write x -> x + 1, or acc x -> acc + x."
-      )
-    , ( any quoted lines
-      , "A character is written ?a, not 'a'. A space is ?\\s."
-      )
-    , ( uses [" let ", " in ", " where "]
+    [ ( uses [" let ", " in ", " where "]
       , "There is no let, in or where. Write local definitions as lines before the result."
       )
-    , (uses [" :: "], "A type is given with one colon.")
-    , ( uses ["(=== ", "(== ", "(+ ", "(* ", "(> ", "(< "]
-      , "An operator can't be given one argument: write x -> x === y, not (=== y)."
-      )
-    , ( uses [" | _", " | Some", " | None", " | ("]
-      , "Each case of a match goes on an indented line of its own, without |."
-      )
-    , ( uses [" show ", "(show ", " fst ", "(fst ", " snd ", "(snd "]
-      , "There is no show, fst or snd: use toDebugText for a value of any type, and Tuple.at1 and Tuple.at2."
-      )
-    , ( uses [" return ", " <- "]
-      , "There is no return and no <-. A line in a do block is x = f y."
+    , (uses [" <- "], "There is no <-. A line in a do block is x = f y.")
+    , ( any
+          (l ->
+            any
+              (w -> startsWith (w ++ " ") (trim l))
+              ["class", "instance", "def", "for", "while"])
+          lines
+      , "There are no classes and no loops: use functions such as List.map, List.foldLeft and List.filter, or recursion."
       )
     ]
 
@@ -288,6 +388,48 @@ suswa.code.internal.argument t =
       else Text.join " " words
 
 {{
+A source as a program with a `main`. A source without one is the body of
+`main`, except for its types and abilities. A `main` that isn't delayed is.
+}}
+suswa.code.internal.asProgram : Text -> Text
+suswa.code.internal.asProgram source =
+  use Boolean not
+  use List :+ any
+  use Text contains join
+  lines = Text.lines source
+  isMain l =
+    startsWith "main " l || startsWith "main:" l || startsWith "main=" l
+  if any isMain lines then
+    use Text ++
+    one l =
+      match splitOnText "main = " l with
+        ["", body]| not
+          (any (p -> startsWith p body) ["do", "'", "cases", "_"])  ->
+          "main = do " ++ body
+        _ -> if trim l === "main =" then "main = do" else l
+    plain l =
+      isMain l && contains ":" l
+        && not (any (p -> contains p l) ["'", "->", "="])
+    join "\n" (List.map one (List.filter (l -> not (plain l)) lines))
+  else
+    isTop l =
+      any
+        (w -> startsWith (w Text.++ " ") l || startsWith (w Text.++ "[") l)
+        ["type", "ability", "structural", "unique"]
+    go : Boolean -> [Text] -> [Text] -> [Text] -> ([Text], [Text])
+    go top tops body = cases
+      [] -> (tops, body)
+      l +: rest ->
+        use Text ++
+        blank = Text.isEmpty (trim l)
+        inner = blank || startsWith " " l
+        isType = if inner then top else isTop l
+        if isType then go true (tops :+ l) body rest
+        else go false tops (body :+ (if blank then "" else "  " ++ l)) rest
+    (tops, body) = go false [] [] lines
+    join "\n" (tops List.++ ["main = do"] List.++ body)
+
+{{
 UCM's answer to `load`: `Right` with the signatures, or `Left` with the errors.
 }}
 suswa.code.internal.checked : Text -> Either Text Text
@@ -322,28 +464,35 @@ suswa.code.internal.compileSeconds : Nat
 suswa.code.internal.compileSeconds = 30
 
 {{
-What a snippet and the service that runs it have to agree on. {Value.load}
+What a program and the service that runs it have to agree on. {Value.load}
 doesn't check types, and the codebase can be from another build.
 }}
 suswa.code.internal.contract : [Link.Type]
 suswa.code.internal.contract =
   [ typeLink Codebase
   , typeLink Knowledge
+  , typeLink Memory
+  , typeLink Output
   , typeLink Hit
   , typeLink Page
   , typeLink DocId
   ]
 
 {{
-Runs in the compiler's session: writes the snippet with the code of all it uses
-to the file `result`. The type of its argument is what a snippet may do. An
-ability that isn't in it is a type error.
+Runs in the compiler's session: writes the program with the code of all it uses
+to the file `result`. The type of its argument is what a program may do. An
+ability that isn't in it is a type error. Its result can have any type, and is
+said last.
 }}
 suswa.code.internal.emit :
-  '{Exception, Codebase, Knowledge} Text -> '{IO, Exception} ()
-suswa.code.internal.emit snippet = do
+  '{Exception, Memory, Codebase, Output, Knowledge} a -> '{IO, Exception} ()
+suswa.code.internal.emit main = do
   use Value value
-  v = value snippet
+  program : '{Exception, Memory, Codebase, Output, Knowledge} ()
+  program = do
+    a = main()
+    if toDebugText a === "()" then () else Output.say a
+  v = value program
   pack = cases (l, c) -> (l, Code.serialize 3 c)
   codes = List.map pack (closure (Value.dependencies v))
   whole = value (internal.contract, codes, Value.serialize 5 v)
@@ -364,6 +513,39 @@ suswa.code.internal.errorLines why =
   distinct
     (List.filterMap
       (l -> Optional.orElse (placed l) (shown l)) (Text.lines why))
+
+{{
+Complete programs, for the model. They are run by
+`bazel test //:local_code_test`. The first is only there if there are notes to
+search.
+}}
+suswa.code.internal.examples : Boolean -> [Text]
+suswa.code.internal.examples notes =
+  use List ++
+  search =
+    """
+    look words = List.map (h -> Hit.heading h ++ ": " ++ Hit.snippet h) (Knowledge.find words)
+    found = List.flatMap look ["passport", "visa"]
+    total = Nat.sum (List.map Text.size found)
+    ["Characters: " ++ Nat.toText total] ++ found
+    """
+  calculate =
+    """
+    isSquare : Nat -> Boolean
+    isSquare n = List.any (r -> r * r === n) (List.range 0 (n + 1))
+    
+    squares = List.filter isSquare (List.range 1 100)
+    "There are " ++ Nat.toText (List.size squares) ++ " squares, sum " ++ Nat.toText (Nat.sum squares)
+    """
+  count =
+    """
+    words = Text.words "to be or not to be"
+    count w = (w, List.count (x -> x === w) words)
+    counted = List.map count (List.distinct words)
+    line = cases (w, n) -> w ++ " " ++ Nat.toText n
+    List.map line (List.sortBy (cases (w, n) -> (Int.negate (Nat.toInt n), w)) counted)
+    """
+  (if notes then [search] else []) ++ [calculate, count]
 
 {{
 The definitions in UCM's answer to `find.all`, a line for each. Long signatures
@@ -413,8 +595,12 @@ suswa.code.internal.hints ucm source why =
             []        -> false
           odd =
             [".tests.", ".doc :", ".examples.", ".internal.", ".deprecated"]
+          ours e =
+            startsWith "lib.unison_base" e || startsWith "suswa.code." e
+              || startsWith "suswa.knowledge." e
           plain e =
-            contains " : " e && Boolean.not (List.any (o -> contains o e) odd)
+            contains " : " e && ours e
+              && Boolean.not (List.any (o -> contains o e) odd)
           all = filter plain (found answer)
           best = filter isIt all
           take 4 (if isEmpty best then all else best)
@@ -427,18 +613,33 @@ suswa.code.internal.hints ucm source why =
       _ -> ""
 
 {{
+Adds a piece to what a program said. Raises if that is too much.
+}}
+suswa.code.internal.keep : Ref {IO} [Piece] -> Piece ->{IO, Exception} ()
+suswa.code.internal.keep said piece =
+  use List :+
+  use Nat >
+  all = Ref.read said :+ piece
+  if
+    List.size all > 20000
+      || Nat.sum (List.map (p -> Text.size (Piece.text p)) all) > 2000000 then
+    raiseGeneric "stopped: it said more than 2,000,000 characters" ()
+  else Ref.write said all
+
+{{
 Loads what {{ docLink (docEmbedTermLink do internal.emit) }} wrote into this
 process.
 
-The type of a snippet isn't enough to trust it, because
+The type of a program isn't enough to trust it, because
 `unsafe.coerceAbilities` gets around it, and code in the compiler's session
 could have written the file itself. So before anything of it runs, each
-definition's hash has to be that of its code, and nothing that the snippet uses
+definition's hash has to be that of its code, and nothing that the program uses
 may be one of the runtime's operations with side effects, such as {type IO} and
-calls of C functions.
+calls of C functions. The runtime counts writing a value as text among them,
+which is allowed.
 }}
 suswa.code.internal.load :
-  Bytes ->{IO, Exception} '{Exception, Codebase, Knowledge} Text
+  Bytes ->{IO, Exception} '{Exception, Memory, Codebase, Output, Knowledge} ()
 suswa.code.internal.load bytes =
   use Link Term
   use List map
@@ -466,14 +667,43 @@ suswa.code.internal.load bytes =
     [] -> ()
     ls -> no ("code is missing: " ++ names ls)
   v = Value.deserialize value
-  match validateSandboxed [] v with
+  match validateSandboxed [termLink toDebugText.impl] v with
     Right [] -> ()
     Right ls ->
       no
-        ("refused, because it uses operations that a snippet may not: "
+        ("refused, because it uses operations that a program may not: "
           ++ names ls)
     Left ls -> no ("code is missing: " ++ names ls)
   loaded (load v)
+
+{{
+Puts back the names of the constructors of common types. Names are in the
+codebase only, so a compiled program writes `Some 1` with a hash for `Some`.
+Types that a program defines itself keep the hash.
+}}
+suswa.code.internal.named : Text -> Text
+suswa.code.internal.named text =
+  mark shown = Text.takeWhile (c -> Boolean.not (isWhitespace c)) shown
+  noNat : Optional Nat
+  noNat = None
+  left : Either Nat Nat
+  left = Left 0
+  right : Either Nat Nat
+  right = Right 0
+  known =
+    [ (toDebugText (Some 0), "Some")
+    , (toDebugText noNat, "None")
+    , (toDebugText left, "Left")
+    , (toDebugText right, "Right")
+    , (toDebugText (Map.fromList [(0, 0)]), "Map.fromList")
+    , (toDebugText (Set.fromList [0]), "Set")
+    , (toDebugText (LocalDate +2026 1 1), "LocalDate")
+    , (toDebugText (DocId ""), "DocId")
+    , (toDebugText (Hit (DocId "") "" 1 ""), "Hit")
+    , (toDebugText (Page (DocId "") 1 1 ""), "Page")
+    ]
+  put t = cases (shown, name) -> replaceAll (mark shown) name t
+  if Text.contains "#" text then List.foldLeft put text known else text
 
 {{
 The names used on some lines of a source, without the ones it defines, types
@@ -482,24 +712,39 @@ and keywords.
 suswa.code.internal.namesAt : Text -> [Nat] -> [Text]
 suswa.code.internal.namesAt source numbers =
   use Boolean not
-  use List filter flatMap
-  use Nat >
-  isPart c = isAlphaNum c || c === ?. || c === ?_ || c === ?\'
-  words l =
-    filter
-      (w -> Text.size w > 2)
-      (Text.split ?\s (Text.map (c -> (if isPart c then c else ?\s)) l))
+  use List ++ :+ filter filterMap flatMap take
+  use Nat <
+  use Token Ident
   lines = Text.lines source
-  first l = Text.takeWhile isPart l
-  own = List.map first lines
+  tokensOf l =
+    filter
+      (cases
+        Gap _ -> false
+        _     -> true) (repair.tokens l)
+  name = cases
+    Ident w -> Some w
+    _       -> None
+  bound : [Text] -> [repair.Token] -> [Text]
+  bound open = cases
+    Sign "->" +: rest -> open ++ bound [] rest
+    Sign s +: rest    | List.contains s ["(", "=", "|"] -> bound [] rest
+    Ident w +: rest   -> bound (open :+ w) rest
+    _ +: rest         -> bound open rest
+    []                -> []
+  own =
+    flatMap
+      (l -> let
+        ts = tokensOf l
+        take 1 (filterMap name ts) ++ bound [] ts) lines
   keywords =
-    [ "main"
-    , "use"
+    [ "use"
     , "match"
     , "with"
     , "cases"
+    , "if"
     , "then"
     , "else"
+    , "do"
     , "handle"
     , "where"
     , "type"
@@ -507,40 +752,59 @@ suswa.code.internal.namesAt source numbers =
     , "true"
     , "false"
     , "let"
+    , "in"
     , "termLink"
     , "typeLink"
     ]
   isType w =
-    not (Text.contains "." w) && List.any isUpper (List.take 1 (toCharList w))
+    not (Text.contains "." w) && List.any isUpper (take 1 (toCharList w))
   known w =
-    isType w || List.contains w own || List.contains w keywords
+    isType w || Text.size w < 3
+      || not (Text.contains "." w) && List.contains w own
+      || List.contains w keywords
       || isSome (Nat.fromText w)
   at n = Optional.toList (List.at (Nat.decrement n) lines)
   distinct
     (filter
       (w -> not (known w))
-      (flatMap (l -> words (withoutTexts l)) (flatMap at numbers)))
+      (filterMap name (flatMap tokensOf (flatMap at numbers))))
 
 {{
-The snippet's thread: runs it, passes its requests on, and reports its end.
+The program's thread: runs it, has its turn do what it asks for, and reports
+its end. What it says goes into `said`.
 }}
 suswa.code.internal.perform :
-  MVar internal.Event -> '{Exception, Codebase, Knowledge} Text ->{IO} ()
-suswa.code.internal.perform events snippet =
-  run : '{IO, Exception} Text
+  MVar internal.Event
+  -> Ref {IO} [Piece]
+  -> [Text]
+  -> '{Exception, Memory, Codebase, Output, Knowledge} ()
+  ->{IO} ()
+suswa.code.internal.perform events said results program =
+  run : '{IO, Exception} ()
   run =
     do
-      handle handle snippet() with codebase events
-      with perform.knowledge events
+      handle
+        handle
+          handle handle program() with perform.output said results
+          with codebase events
+        with perform.knowledge events
+      with perform.memory events
   r = IO.catchAll run
   _ = put.impl events (Ended r)
   ()
 
+{{
+Has the turn's thread do something, and waits for what it gives. If it fails,
+the turn ends the program.
+}}
 suswa.code.internal.perform.ask :
-  MVar internal.Event -> (MVar a -> internal.Event) ->{IO, Exception} a
-suswa.code.internal.perform.ask events event =
+  MVar internal.Event
+  -> '{IO, Exception, Memory, Codebase, Knowledge} a
+  ->{IO, Exception} a
+suswa.code.internal.perform.ask events work =
+  use MVar put
   to = MVar.newEmpty()
-  MVar.put events (event to)
+  put events (Asked do put to work())
   MVar.take to
 
 suswa.code.internal.perform.codebase :
@@ -548,16 +812,16 @@ suswa.code.internal.perform.codebase :
 suswa.code.internal.perform.codebase events = cases
   { a }                              -> a
   { Codebase.find q -> resume }      ->
-    r = perform.ask events (Found q)
+    r = perform.ask events do Codebase.find q
     handle resume r with suswa.code.internal.perform.codebase events
   { Codebase.view q -> resume }      ->
-    r = perform.ask events (Viewed q)
+    r = perform.ask events do Codebase.view q
     handle resume r with suswa.code.internal.perform.codebase events
   { docs q -> resume }               ->
-    r = perform.ask events (Documented q)
+    r = perform.ask events do docs q
     handle resume r with suswa.code.internal.perform.codebase events
   { Codebase.typecheck q -> resume } ->
-    r = perform.ask events (Checked q)
+    r = perform.ask events do Codebase.typecheck q
     handle resume r with suswa.code.internal.perform.codebase events
 
 suswa.code.internal.perform.knowledge :
@@ -565,11 +829,46 @@ suswa.code.internal.perform.knowledge :
 suswa.code.internal.perform.knowledge events = cases
   { a }                                -> a
   { Knowledge.search s q n -> resume } ->
-    r = perform.ask events (Searched s q n)
+    r = perform.ask events do Knowledge.search s q n
     handle resume r with suswa.code.internal.perform.knowledge events
   { Knowledge.read d n -> resume }     ->
-    r = perform.ask events (Opened d n)
+    r = perform.ask events do Knowledge.read d n
     handle resume r with suswa.code.internal.perform.knowledge events
+
+suswa.code.internal.perform.memory :
+  MVar internal.Event -> abilities.Request {Memory} a ->{IO, Exception} a
+suswa.code.internal.perform.memory events = cases
+  { a }                         -> a
+  { Memory.zoom id -> resume }  ->
+    r = perform.ask events do Memory.zoom id
+    handle resume r with suswa.code.internal.perform.memory events
+  { Memory.lines id -> resume } ->
+    r = perform.ask events do Memory.lines id
+    handle resume r with suswa.code.internal.perform.memory events
+  { Memory.note t -> resume }   ->
+    r = perform.ask events do Memory.note t
+    handle resume r with suswa.code.internal.perform.memory events
+
+{{
+Keeps what a program says, at most 2,000,000 characters of it, and gives it the
+results of the turn's earlier programs. This needs nothing of the turn.
+}}
+suswa.code.internal.perform.output :
+  Ref {IO} [Piece]
+  -> [Text]
+  -> abilities.Request {Output} a
+  ->{IO, Exception} a
+suswa.code.internal.perform.output said results = cases
+  { a }                          -> a
+  { Output.say a -> resume }     ->
+    internal.keep said (Piece (code.show a) false)
+    handle resume() with suswa.code.internal.perform.output said results
+  { Output.whole t -> resume }   ->
+    internal.keep said (Piece t true)
+    handle resume() with suswa.code.internal.perform.output said results
+  { Output.earlier n -> resume } ->
+    r = if n === 0 then None else List.at (Nat.decrement n) results
+    handle resume r with suswa.code.internal.perform.output said results
 
 {{
 The bash script that runs a UCM session on a copy of the codebase. Its
@@ -667,6 +966,42 @@ suswa.code.internal.session ucm seconds source commands =
         ()
 
 {{
+What the model gets of what a program said: `most` characters in all, not
+counting the {{ docLink (docEmbedTermLink do Piece.whole) }} pieces, of which
+it gets 200,000. If something is missing, it says so, and that the program's
+result can be had with its `number`.
+}}
+suswa.code.internal.shown : Nat -> Nat -> [Piece] -> Text
+suswa.code.internal.shown most number pieces =
+  use List :+ map
+  use Nat - > sum toText
+  use Piece text whole
+  use Text ++ size
+  go : Nat -> Nat -> [Text] -> [Piece] -> [Text]
+  go left leftWhole acc = cases
+    [] -> acc
+    p +: rest ->
+      room = if whole p then leftWhole else left
+      t = Text.take room (text p)
+      next = if Text.isEmpty t && size (text p) > 0 then acc else acc :+ t
+      if whole p then go left (leftWhole - size t) next rest
+      else go (left - size t) leftWhole next rest
+  got = go most 200000 [] pieces
+  total = sum (map (p -> size (text p)) pieces)
+  given = sum (map size got)
+  shown = Text.join "\n" got
+  if total > given then
+    shown
+      ++ "\n[result cut: these are "
+      ++ toText given
+      ++ " of its "
+      ++ toText total
+      ++ " characters. In a later program of this turn, Output.earlier "
+      ++ toText number
+      ++ " is all of it, as an Optional Text.]"
+  else shown
+
+{{
 Text without the empty lines and the spaces that UCM puts around its answers.
 }}
 suswa.code.internal.tidy : Text -> Text
@@ -691,20 +1026,991 @@ suswa.code.internal.withoutTexts line =
 suswa.code.Limits.default : code.Limits
 suswa.code.Limits.default = Limits {millis: 20000, requests: 200}
 
+{{
+All messages under a line of the memory, whole and oldest first. Raises if the
+ID isn't in the memory.
+}}
+suswa.code.Memory.messages : Text ->{Exception, Memory} [Text]
+suswa.code.Memory.messages id =
+  get = cases
+    Right a  -> a
+    Left why -> pack.internal.fail why
+  match get (Memory.lines id) with
+    [] -> [get (Memory.zoom id)]
+    ls -> List.flatMap (cases (i, _) -> suswa.code.Memory.messages i) ls
+
+{{
+Answers {type Memory} with the memory of a chat, in a turn. A failure to open a
+line is a value, but a note that can't be kept raises.
+}}
+suswa.code.Memory.run :
+  TurnConfig
+  -> ChatId
+  -> TurnId
+  -> '{g, Exception, Memory, MemStore, Relay} a
+  ->{g, Exception, MemStore, Relay} a
+suswa.code.Memory.run cfg chat t thunk =
+  handle thunk() with Memory.run.handler cfg chat t
+
+suswa.code.Memory.run.handler :
+  TurnConfig
+  -> ChatId
+  -> TurnId
+  -> abilities.Request {Memory} a
+  ->{Exception, MemStore, Relay} a
+suswa.code.Memory.run.handler cfg chat t = cases
+  { a }                          -> a
+  { Memory.zoom id -> resume }   ->
+    r = Either.mapLeft Failure.message (catch do turn.zoom cfg chat id)
+    handle resume r with suswa.code.Memory.run.handler cfg chat t
+  { Memory.lines id -> resume }  ->
+    r = Either.mapLeft Failure.message (catch do linesUnder cfg chat id)
+    handle resume r with suswa.code.Memory.run.handler cfg chat t
+  { Memory.note text -> resume } ->
+    requireText "note" text
+    _ = turn.note cfg chat (Some t) text
+    handle resume() with suswa.code.Memory.run.handler cfg chat t
+
+suswa.code.names.doc : Doc
+suswa.code.names.doc =
+  {{
+  Names that models expect in Unison's base library but that it doesn't have.
+  They are here so that a program that uses them compiles.
+  }}
+
+suswa.code.names.Float.toString : Float -> Text
+suswa.code.names.Float.toString = Float.toText
+
+suswa.code.names.fst : (a, b) -> a
+suswa.code.names.fst = Tuple.at1
+
+suswa.code.names.List.concat : [[a]] -> [a]
+suswa.code.names.List.concat = List.join
+
+suswa.code.names.List.elem : a -> [a] -> Boolean
+suswa.code.names.List.elem = List.contains
+
+suswa.code.names.List.foldl : (b ->{g} a ->{g} b) -> b -> [a] ->{g} b
+suswa.code.names.List.foldl = List.foldLeft
+
+suswa.code.names.List.foldr : (a ->{g} b ->{g} b) -> b -> [a] ->{g} b
+suswa.code.names.List.foldr = List.foldRight
+
+suswa.code.names.List.length : [a] -> Nat
+suswa.code.names.List.length = List.size
+
+suswa.code.names.List.mapMaybe : (a ->{g} Optional b) -> [a] ->{g} [b]
+suswa.code.names.List.mapMaybe = List.filterMap
+
+suswa.code.names.List.nub : [a] -> [a]
+suswa.code.names.List.nub = distinct
+
+suswa.code.names.List.sortByDescending : (a ->{g} b) -> [a] ->{g} [a]
+suswa.code.names.List.sortByDescending f xs = List.reverse (sortBy f xs)
+
+suswa.code.names.Map.findWithDefault : v -> k -> Map k v -> v
+suswa.code.names.Map.findWithDefault = Map.getOrElse
+
+suswa.code.names.Map.insertWith :
+  (v ->{g} v ->{g} v) -> k -> v -> Map k v ->{g} Map k v
+suswa.code.names.Map.insertWith f k v m =
+  Map.insert
+    k (match Map.get k m with
+      Some old -> f v old
+      None     -> v) m
+
+suswa.code.names.Nat.toString : Nat -> Text
+suswa.code.names.Nat.toString = Nat.toText
+
+suswa.code.names.snd : (a, b) -> b
+suswa.code.names.snd = Tuple.at2
+
+suswa.code.names.sums.doc : Doc
+suswa.code.names.sums.doc =
+  {{ `List.sum` for each kind of number. The types say which one is meant. }}
+
+suswa.code.names.sums.float.List.sum : [Float] -> Float
+suswa.code.names.sums.float.List.sum = Float.sum
+
+suswa.code.names.sums.int.List.sum : [Int] -> Int
+suswa.code.names.sums.int.List.sum = Int.sum
+
+suswa.code.names.sums.nat.List.sum : [Nat] -> Nat
+suswa.code.names.sums.nat.List.sum = Nat.sum
+
+suswa.code.names.Text.concat : [Text] -> Text
+suswa.code.names.Text.concat = Text.join ""
+
+suswa.code.names.Text.dropLeft : Nat -> Text -> Text
+suswa.code.names.Text.dropLeft = Text.drop
+
+suswa.code.names.Text.length : Text -> Nat
+suswa.code.names.Text.length = Text.size
+
+suswa.code.names.Text.replace : Text -> Text -> Text -> Text
+suswa.code.names.Text.replace = replaceAll
+
+suswa.code.names.Text.strip : Text -> Text
+suswa.code.names.Text.strip = trim
+
+suswa.code.names.Text.toLower : Text -> Text
+suswa.code.names.Text.toLower = Text.toLowercase
+
+suswa.code.names.Text.toUpper : Text -> Text
+suswa.code.names.Text.toUpper = Text.toUppercase
+
+{{
+The sources to compile in turn, until one compiles, each with what was changed:
+the source as it is, with {{ docLink (docEmbedTermLink do repair.rewrite) }},
+and with {{ docLink (docEmbedTermLink do repair.freeOperators) }} too.
+}}
+suswa.code.repair : Text -> [(Text, [Text])]
+suswa.code.repair text =
+  use List :+
+  (rewritten, notes) = repair.rewrite text
+  free = repair.freeOperators rewritten
+  first = [(text, [])]
+  second = if rewritten === text then first else first :+ (rewritten, notes)
+  if free === rewritten then second
+  else
+    second
+      :+ ( free
+      , notes
+          :+ "Without use Text ++ or use Nat +, the types say which operator is meant, so ++ can join lists and texts in one program."
+      )
+
+{{
+Functions that are written as several equations, or with a pattern for an
+argument, as one with `cases`.
+}}
+suswa.code.repair.equations : Text -> Text
+suswa.code.repair.equations text =
+  use Boolean not
+  use List +: :+ any map span
+  use Nat >
+  use Text join
+  use Token Ident
+  use repair Token source
+  indentOf l = Text.takeWhile (c -> c === ?\s) l
+  isBlank l = Text.isEmpty (trim l)
+  noGap = List.filter cases
+    Gap _ -> false
+    _     -> true
+  isLower w =
+    not (any isUpper (List.take 1 (toCharList w))) && isNone (Nat.fromText w)
+      && not (Text.contains "." w)
+  keywords = ["use", "if", "match", "type", "ability", "let", "do", "cases"]
+  atoms : [[Token]] -> [Token] -> [[Token]]
+  atoms acc = cases
+    []             -> acc
+    Sign s +: rest | List.contains s ["(", "["] ->
+      (g, r) = internal.group (Sign s +: rest)
+      atoms (acc :+ g) r
+    Gap _ +: rest  -> atoms acc rest
+    t +: rest      -> atoms (acc :+ [t]) rest
+  head : Text -> Optional (Text, [[Token]], Text)
+  head l =
+    match 
+      List.dropWhile
+        (cases
+          Gap _ -> true
+          _     -> false) (repair.tokens l)
+     with
+      Ident name +: rest| isLower name && not (List.contains name keywords)  ->
+        (left, right) = span (t -> t !== Sign "=") rest
+        use List isEmpty
+        odd =
+          any
+            (cases
+              Sign s ->
+                not
+                  (List.contains s ["(", ")", "[", "]", ",", "+:", ":+", ":"])
+              _ -> false)
+            left
+        patterns = atoms [] left
+        if
+          odd || isEmpty right || isEmpty patterns
+            || List.head (noGap left) === Some (Sign ":") then None
+        else Some (name, patterns, trim (source (List.drop 1 right)))
+      _ -> None
+  isVariable = cases
+    [Ident w] -> isLower w
+    _         -> false
+  take : Text -> Text -> [Text] -> ([[Text]], [Text])
+  take indent name lines =
+    match lines with
+      l +: rest| indentOf l === indent  ->
+        match head l with
+          Some (n, _, _)| n === name  ->
+            (more, left) =
+              span
+                (x -> isBlank x || Text.size (indentOf x) > Text.size indent)
+                rest
+            (others, end) = take indent name left
+            (l +: more +: others, end)
+          _ -> ([], lines)
+      _ -> ([], lines)
+  cons = map cases
+    Sign ":" -> Sign "+:"
+    t        -> t
+  write indent = cases
+    l +: more ->
+      match head l with
+        Some (_, patterns, body) ->
+          use Text ++
+          args = join ", " (map (p -> source (cons p)) patterns)
+          indent ++ "  " ++ args ++ " -> " ++ body
+            +: map (x -> (if isBlank x then x else "  " ++ x)) more
+        None -> l +: more
+    [] -> []
+  go = cases
+    [] -> []
+    l +: rest ->
+      match head l with
+        None -> l +: go rest
+        Some (name, _, _) ->
+          indent = indentOf l
+          (clauses, end) = take indent name (l +: rest)
+          patterns =
+            List.flatMap
+              (c -> (match Optional.flatMap head (List.head c) with
+                Some (_, ps, _) -> ps
+                None            -> [])) clauses
+          if List.size clauses > 1 || any (p -> not (isVariable p)) patterns then
+            indent Text.++ name Text.++ " = cases"
+              +: List.flatMap (write indent) clauses
+              List.++ go end
+          else l +: go rest
+  join "\n" (go (Text.split ?\n text))
+
+{{
+Takes the operators out of the `use` lines. Without `use Text ++` the compiler
+finds the right `++` from the types of its arguments, so lists and texts can be
+joined next to each other.
+}}
+suswa.code.repair.freeOperators : Text -> Text
+suswa.code.repair.freeOperators text =
+  use Text join split
+  one l =
+    use Boolean not
+    use List filter size
+    words = filter (w -> not (Text.isEmpty w)) (split ?\s l)
+    match words with
+      "use" +: (space +: names) ->
+        isOperator w = List.all isSign (toCharList w)
+        kept = filter (w -> not (isOperator w)) names
+        if size kept === size names then Some l
+        else
+          if List.isEmpty kept then None
+          else
+            Some
+              (Text.takeWhile isWhitespace l
+                Text.++ join " " (["use", space] List.++ kept))
+      _ -> Some l
+  join "\n" (List.filterMap one (split ?\n text))
+
+{{
+Whether the tokens end with a value that isn't an argument: a name, a number or
+something in brackets at the start of an expression. For a function that
+`compares`, which is hardly ever an argument itself, it may be an argument.
+}}
+suswa.code.repair.internal.afterValue : Boolean -> [repair.Token] -> Boolean
+suswa.code.repair.internal.afterValue compares = cases
+  rest :+ Gap g| g !== "\n"  ->
+    suswa.code.repair.internal.afterValue compares rest
+  rest :+ Token.Ident w
+    | compares && Boolean.not (opens (Some (Token.Ident w)))  -> true
+    | otherwise                                               ->
+      Boolean.not
+        (Text.contains "." w && List.any isUpper (List.take 1 (toCharList w)))
+        && opens (internal.before rest)
+        && Boolean.not (opens (Some (Token.Ident w)))
+  _ :+ Sign ")" -> true
+  _ -> false
+
+{{
+How many arguments follow, up to an operator, a comma, a closing bracket or the
+end of the line.
+}}
+suswa.code.repair.internal.arguments : [repair.Token] -> Nat
+suswa.code.repair.internal.arguments ts =
+  use List +: contains
+  use Nat +
+  use Token Ident
+  go n = cases
+    Gap g +: rest
+      | g === "\n"  -> n
+      | otherwise   -> go n rest
+    Ident w +: rest
+      | isQualified w                              -> n
+      | contains w ["then", "else", "with", "do"]  -> n
+      | otherwise                                  -> go (n + 1) rest
+    Quoted _ +: rest -> go (n + 1) rest
+    Sign s +: rest
+      | contains s ["(", "["]  ->
+        go (n + 1) (Tuple.at2 (internal.group (Sign s +: rest)))
+      | otherwise              -> n
+    [] -> n
+  go 0 ts
+
+{{
+The last token that isn't a space. `None` at the start of a line.
+}}
+suswa.code.repair.internal.before : [repair.Token] -> Optional repair.Token
+suswa.code.repair.internal.before done = match List.unsnoc done with
+  Some (rest, Gap g) 
+    | g === "\n" -> None
+    | otherwise  -> suswa.code.repair.internal.before rest
+  Some (_, t)        -> Some t
+  None               -> None
+
+{{
+The operators that stand between two arguments. `-` isn't one of them here,
+because `(- 1)` can mean two things.
+}}
+suswa.code.repair.internal.binary : Text -> Boolean
+suswa.code.repair.internal.binary t =
+  List.contains
+    t
+    [ "++"
+    , "==="
+    , "!=="
+    , "=="
+    , "!="
+    , "/="
+    , "+"
+    , "*"
+    , "/"
+    , "%"
+    , "^"
+    , "<"
+    , ">"
+    , "<="
+    , ">="
+    , "&&"
+    , "||"
+    , "|>"
+    , "<|"
+    , "+:"
+    , ":+"
+    ]
+
+{{
+Up to the end of a text that is open, with its closing quote.
+}}
+suswa.code.repair.internal.closing : [Char] -> [Char]
+suswa.code.repair.internal.closing =
+  use List :+
+  go acc = cases
+    ?\\ +: (c +: rest) -> go (acc :+ ?\\ :+ c) rest
+    ?\" +: _           -> acc :+ ?\"
+    c +: rest          -> go (acc :+ c) rest
+    []                 -> acc
+  go []
+
+{{
+Splits after the bracket that closes the one at the start.
+}}
+suswa.code.repair.internal.group :
+  [repair.Token] -> ([repair.Token], [repair.Token])
+suswa.code.repair.internal.group ts =
+  use List :+ contains
+  use Nat + -
+  go depth acc = cases
+    [] -> (acc, [])
+    t +: rest ->
+      s = match t with
+        Sign x -> x
+        _      -> ""
+      depth2 =
+        if contains s ["(", "[", "{"] then depth + 1
+        else if contains s [")", "]", "}"] then depth - 1 else depth
+      if depth2 === 0 then (acc :+ t, rest) else go depth2 (acc :+ t) rest
+  go 0 [] ts
+
+{{
+Whether the arrow that comes next is that of a lambda: only its arguments stand
+between a bracket and it.
+}}
+suswa.code.repair.internal.inLambda : [repair.Token] -> Boolean
+suswa.code.repair.internal.inLambda done =
+  go = cases
+    rest :+ Token.Ident w -> w !== "cases" && go rest
+    rest :+ Gap g         -> g !== "\n" && go rest
+    _ :+ Sign "("         -> true
+    _                     -> false
+  go done
+
+suswa.code.repair.internal.isName : Char -> Boolean
+suswa.code.repair.internal.isName c = isAlphaNum c || c === ?_
+
+{{
+Whether a word is an operator with its namespace, such as `List.++`.
+}}
+suswa.code.repair.internal.isQualified : Text -> Boolean
+suswa.code.repair.internal.isQualified t =
+  List.any isSign (List.takeEnd 1 (toCharList t)) && Text.contains "." t
+    && Boolean.not (endsWith "!" t)
+
+suswa.code.repair.internal.isSign : Char -> Boolean
+suswa.code.repair.internal.isSign c =
+  List.contains c (toCharList "!$%^&*-=+<>~/|:.@")
+
+{{
+Whether a text begins at a quote that `rest` follows: then the rest of the line
+has an odd number of quotes.
+}}
+suswa.code.repair.internal.oddQuotes : [Char] -> Boolean
+suswa.code.repair.internal.oddQuotes rest =
+  line = List.takeWhile (c -> c !== ?\n) rest
+  Nat.isOdd (List.count (c -> c === ?\") line)
+
+{{
+Whether an expression can start after this token.
+}}
+suswa.code.repair.internal.opens : Optional repair.Token -> Boolean
+suswa.code.repair.internal.opens = cases
+  None -> true
+  Some (Sign s) -> Boolean.not (List.contains s [")", "]", "}"])
+  Some (Token.Ident w) ->
+    List.contains w ["then", "else", "if", "do", "match", "with", "return"]
+      || isQualified w
+  Some _ -> false
+
+{{
+The operator that does the same as a function of two arguments, for one that is
+written between them.
+}}
+suswa.code.repair.internal.operatorOf : Text -> Optional Text
+suswa.code.repair.internal.operatorOf w =
+  use List contains
+  use Optional map
+  use Text ++
+  known =
+    [ ("mod", "%")
+    , ("div", "/")
+    , ("pow", "^")
+    , ("lt", "<")
+    , ("gt", ">")
+    , ("lteq", "<=")
+    , ("gteq", ">=")
+    ]
+  op name = map Tuple.at2 (List.find (cases (k, _) -> k === name) known)
+  match Text.split ?. w with
+    [name]| contains name ["mod", "div"]  -> map (o -> "Nat." ++ o) (op name)
+    [space, name]| contains space ["Nat", "Int"]  ->
+      map (o -> space ++ "." ++ o) (op name)
+    _ -> None
+
+{{
+The rewritings that need no more than the tokens around a place.
+}}
+suswa.code.repair.internal.tokenwise : Text -> (Text, [Text])
+suswa.code.repair.internal.tokenwise text =
+  use Boolean not
+  use List +: :+ any contains dropWhile head isEmpty reverse
+  use Nat > >= decrement
+  use Text drop size
+  use Token Ident
+  use internal binary group
+  use repair Token
+  gap = Gap " "
+  skip = dropWhile cases
+    Gap g -> g !== "\n"
+    _     -> false
+  isGap = cases
+    Gap g -> g !== "\n"
+    _     -> false
+  trimEnd ts = reverse (dropWhile isGap (reverse ts))
+  isCase w = w === "_" || any isUpper (List.take 1 (toCharList w))
+  isText rest = match skip rest with
+    Quoted q +: _ -> startsWith "\"" q
+    _             -> false
+  inCase rest = match skip rest with
+    Ident _ +: r -> head (skip r) === Some (Sign "->")
+    _            -> false
+  fields =
+    [ ("heading", "Hit.heading")
+    , ("snippet", "Hit.snippet")
+    , ("page", "Hit.page")
+    , ("text", "Page.text")
+    , ("pages", "Page.pages")
+    , ("1", "Tuple.at1")
+    , ("2", "Tuple.at2")
+    , ("_1", "Tuple.at1")
+    , ("_2", "Tuple.at2")
+    ]
+  go : [Token] -> [Text] -> [Token] -> ([Token], [Text])
+  go done notes = cases
+    [] -> (done, notes)
+    t +: rest ->
+      last = internal.before done
+      starts = isNone last
+      plain = do go (done :+ t) notes rest
+      say new why more = go (done List.++ new) (notes :+ why) more
+      sectionOf op =
+        say
+          [Ident "it", gap, Sign "->", gap, Ident "it", gap, op]
+          "An operator can't be given one argument: (=== y) is x -> x === y."
+          rest
+      continues =
+        starts && not (isEmpty done) && (match List.last (trimEnd done) with
+          Some (Gap _) -> true
+          _            -> false)
+      join op =
+        match List.unsnoc (trimEnd done) with
+          Some (line, Gap _)| (match List.last (trimEnd line) with
+            Some (Quoted q) -> not (startsWith "--" q)
+            Some (Gap _)    -> false
+            None            -> false
+            _               -> true)  ->
+            go
+              (trimEnd line List.++ [gap, op])
+              (notes
+                :+ "A line can't start with an operator or a closing bracket: put it at the end of the line before.")
+              rest
+          _ -> plain()
+      match t with
+        Sign "\\" ->
+          (params, body) =
+            List.span
+              (cases
+                Sign "->" -> false
+                Gap "\n"  -> false
+                _         -> true) rest
+          match body with
+            Sign "->" +: _ ->
+              use List ++
+              atoms : [[Token]] -> [Token] -> [[Token]]
+              atoms acc ps = match skip ps with
+                []               -> acc
+                Sign "(" +: more ->
+                  (g, r) = group (Sign "(" +: more)
+                  atoms (acc :+ g) r
+                p +: more        -> atoms (acc :+ [p]) more
+              ps = atoms [] params
+              isTuple p = head p === Some (Sign "(")
+              new =
+                if any isTuple ps then
+                  [Ident "cases", gap]
+                    ++ intercalate [Sign ",", gap] ps
+                    ++ [gap]
+                else intercalate [gap] ps ++ [gap]
+              say
+                new
+                "A lambda has no backslash: x -> x + 1, acc x -> acc + x, and cases (a, b) -> a + b for a tuple."
+                body
+            _ -> plain()
+        Sign "("| opens last && last === Some (Sign "(")  ->
+          (g, r) = group (t +: rest)
+          use List ++
+          line = reverse (List.takeWhile (x -> x !== Gap "\n") (reverse done))
+          match skip r with
+            Sign "->" +: _| contains (Sign ",") g
+              && not (contains (Sign ":") line)  ->
+              say
+                ([Ident "cases", gap] ++ g)
+                "A lambda that takes a tuple apart needs cases: cases (a, b) -> a + b."
+                r
+            _ -> plain()
+        Sign "|"| starts  ->
+          match skip rest with
+            Ident w +: _| isCase w  ->
+              say
+                []
+                "Each case of a match goes on an indented line of its own, without |."
+                (skip rest)
+            _ -> plain()
+        Sign "->"| inLambda done && head (skip rest) === Some (Gap "\n")  ->
+          say
+            [t, gap, Ident "let"]
+            "A lambda whose body has several lines needs let after the arrow: (x -> let, then the lines. Its closing bracket goes at the end of the last line."
+            rest
+        Sign ")"| continues  -> join t
+        Sign "." ->
+          say
+            [Sign "<<"] "Functions are composed with <<, not with a dot." rest
+        Sign "::" -> say [Sign ":"] "A type is given with one colon." rest
+        Sign s| binary s && continues  -> join t
+        Sign "==" -> say [] "Equality is ===." (Sign "===" +: rest)
+        Sign s
+          | contains s ["!=", "/=", "=/="]                                                      ->
+            say [] "Inequality is !==." (Sign "!==" +: rest)
+          | binary s && last === Some (Sign "(")
+            && not (head (skip rest) === Some (Sign ")"))  ->
+            sectionOf t
+        Quoted q
+          | startsWith "?\"" q && size q > 2   ->
+            say
+              [Quoted (drop 1 q)]
+              "A text is written \"a\", without ?. To split at a text, use Text.splitOnText \", \" text."
+              rest
+          | startsWith "?'" q && size q === 4  ->
+            go done notes (Quoted (drop 1 q) +: rest)
+          | startsWith "'" q                   ->
+            use Text ++
+            inner = Text.take (decrement (decrement (size q))) (drop 1 q)
+            say
+              [Quoted ("?" ++ (if inner === " " then "\\s" else inner))]
+              "A character is written ?a, not 'a'. A space is ?\\s."
+              rest
+        Sign "`" ->
+          match rest with
+            Ident w +: (Sign "`" +: more) -> go done notes (Ident w +: more)
+            _                             -> plain()
+        Sign s| contains s [":", ":+"] && last === Some (Sign ")")
+          && inCase rest  ->
+          say
+            [Sign "+:"]
+            "The first item of a list and the rest are x +: rest."
+            rest
+        Ident w
+          | contains w ["case", "of"] && not (isEmpty done)  ->
+            go
+              (done :+ Ident (if w === "case" then "match" else "with"))
+              (notes :+ "It is match x with, not case x of.")
+              rest
+          | starts && w === "in"                             ->
+            say [] "There is no in. The last line is the result." (skip rest)
+        Ident "Text.split"| isText rest  ->
+          say
+            [Ident "Text.splitOnText"]
+            "Text.split takes a character. For a text it is Text.splitOnText."
+            rest
+        Ident w
+          | contains w ["Knowledge.read", "Knowledge.document"]
+            && isText rest                                                         ->
+            (id, more) =
+              match skip rest with
+                q +: r -> ([q], r)
+                r      -> ([], r)
+            go
+              (done
+                List.++ [t, gap, Sign "(", Ident "DocId", gap]
+                List.++ id
+                List.++ [Sign ")"])
+              (notes
+                :+ "The ID of a note is written DocId \"source:folder/Note.md\".")
+              more
+          | isSome (operatorOf w)
+            && afterValue
+              (contains w ["Nat.lteq", "Nat.gteq", "Nat.lt", "Nat.gt"]) done
+            && arguments rest >= 1  ->
+            say
+              [Ident (Optional.getOrElse w (operatorOf w))]
+              "A function stands before its arguments: Nat.mod a b, not a Nat.mod b. Only operators stand between them, such as a Nat.% b."
+              rest
+          | isQualified w
+            && continues                                                                                                 ->
+            join t
+          | isQualified w && opens last
+            && arguments rest >= 2                                                                         ->
+            say
+              [Sign "(", t, Sign ")"]
+              "An operator goes between its arguments: a List.++ b. In front of them it needs brackets: (List.++) a b."
+              rest
+          | isQualified w && last === Some (Sign "(")
+            && arguments rest === 1                                                          ->
+            sectionOf t
+          | starts && w === "let"
+            && (match rest with
+              Gap g +: _ -> g !== "\n"
+              _          -> false)                                                                                                       ->
+            say
+              []
+              "There is no let. A local definition is a line x = 1."
+              (skip rest)
+          | w === "return"
+            && opens last                                                                                               ->
+            say
+              [] "There is no return. The last line is the result." (skip rest)
+          | otherwise                                                                                                                  ->
+            match Text.split ?. w with
+              [value, field]| not (isCase value)
+                && isNone (Nat.fromText value)  ->
+                match List.find (cases (k, _) -> k === field) fields with
+                  Some (_, f) ->
+                    say
+                      [Sign "(", Ident f, gap, Ident value, Sign ")"]
+                      "There is no h.heading or pair.1: write Hit.heading h and Tuple.at1 pair."
+                      rest
+                  None -> plain()
+              _ -> plain()
+        _ -> plain()
+  (new, why) = go [] [] (repair.tokens text)
+  (repair.source new, distinct why)
+
+{{
+Up to the first place where `end` stands, with it.
+}}
+suswa.code.repair.internal.upTo : [Char] -> [Char] -> [Char]
+suswa.code.repair.internal.upTo end cs =
+  use List ++ :+
+  n = List.size end
+  go acc rest =
+    if List.take n rest === end then acc ++ end
+    else
+      match rest with
+        c +: more -> go (acc :+ c) more
+        []        -> acc
+  go [] cs
+
+{{
+The name or number at the start: its parts are joined by dots, and the last one
+may be an operator.
+}}
+suswa.code.repair.internal.word : [Char] -> [Char]
+suswa.code.repair.internal.word cs =
+  use Boolean not
+  use List ++ +: takeWhile
+  part = takeWhile (c -> isName c || c === ?\') cs
+  match List.drop (List.size part) cs with
+    ?. +: (c +: rest) ->
+      more = c +: rest
+      if isName c then part ++ [?.] ++ suswa.code.repair.internal.word more
+      else
+        if isSign c && not (c === ?.) then
+          part ++ [?.] ++ takeWhile isSign more
+        else part
+    ?! +: _| not (List.isEmpty part)  -> part ++ [?!]
+    _ -> part
+
+{{
+Names the version of an operator in a namespace on some lines.
+}}
+suswa.code.repair.qualify : Text -> Text -> [Nat] -> Text -> Text
+suswa.code.repair.qualify space op numbers text =
+  use List +:
+  change = cases
+    Sign s +: (Gap g +: rest)| s === op  ->
+      [Token.Ident (space Text.++ "." Text.++ s), Gap g] List.++ change rest
+    t +: rest -> t +: change rest
+    [] -> []
+  one = cases
+    (l, i) ->
+      if List.contains (Nat.increment i) numbers then
+        repair.source (change (repair.tokens l))
+      else l
+  Text.join "\n" (List.map one (List.indexed (Text.split ?\n text)))
+
+{{
+A source rewritten where it uses the grammar of another language, and what was
+changed, for the model. Each rewriting only touches what doesn't compile as
+Unison, or does so rarely that a source should be tried as it is first.
+}}
+suswa.code.repair.rewrite : Text -> (Text, [Text])
+suswa.code.repair.rewrite source =
+  use List +:
+  text = repair.equations source
+  (new, notes) = tokenwise text
+  if text === source then (new, notes)
+  else
+    ( new
+    , "A function has one equation. Instead of patterns in it: f = cases, then an indented line for each case, such as 0, acc -> acc."
+        +: notes
+    )
+
+{{
+The tokens as a source again.
+}}
+suswa.code.repair.source : [repair.Token] -> Text
+suswa.code.repair.source ts = Text.join "" (List.map Token.text ts)
+
+{{
+Where the operators are that a program most likely means by a name, for a
+compiler that can't tell.
+}}
+suswa.code.repair.spaces : Text -> [Text]
+suswa.code.repair.spaces op =
+  if op === "++" then ["Text", "List"]
+  else if List.contains op ["+:", ":+"] then ["List"] else ["Nat", "Float"]
+
+test> suswa.code.repair.tests.equations = 
+  test.verify do
+    to old new = test.ensureEqual (repair.equations old) new
+    same t = to t t
+    to
+      "main = do\n  fib : Nat -> Nat\n  fib 0 = 0\n  fib 1 = 1\n  fib n =\n    m = n - 1\n    fib m + fib (n - 2)\n  fib 5"
+      "main = do\n  fib : Nat -> Nat\n  fib = cases\n    0 -> 0\n    1 -> 1\n    n -> \n      m = n - 1\n      fib m + fib (n - 2)\n  fib 5"
+    to
+      "sum [] acc = acc\nsum (x:xs) acc = sum xs (acc + x)"
+      "sum = cases\n  [], acc -> acc\n  (x+:xs), acc -> sum xs (acc + x)"
+    to "first (a, b) = a" "first = cases\n  (a, b) -> a"
+    same
+      "f a b = a\ng x = f x x\ny = 1\nz : Nat -> Nat\nif a then b === 1 else c"
+    same "f n | n > 1 = 2\nx = List.map (y -> y) [1]"
+
+test> suswa.code.repair.tests.freeOperators = 
+  test.verify do
+    use List size
+    use test ensureEqual
+    ensureEqual
+      (repair.freeOperators
+        "main = do\n  use Text ++ join\n  use Nat +\n  use List\n  x")
+      "main = do\n  use Text join\n  use List\n  x"
+    ensureEqual (size (repair "x = 1")) 1
+    ensureEqual (size (repair "use Text ++\nx = \\y -> y")) 3
+
+test> suswa.code.repair.tests.qualify = 
+  test.verify do
+    use repair qualify
+    use test ensureEqual
+    ensureEqual
+      (qualify "Nat" "-" [2] "a - b\nf (a - b) \" - \" -5 -> c - d")
+      "a - b\nf (a Nat.- b) \" - \" -5 -> c Nat.- d"
+    ensureEqual (qualify "List" ":+" [1] "a :+ b") "a List.:+ b"
+
+test> suswa.code.repair.tests.rewrite = 
+  test.verify do
+    use repair rewrite
+    use test ensureEqual
+    to old new = ensureEqual (Tuple.at1 (rewrite old)) new
+    same t = ensureEqual (rewrite t) (t, [])
+    labeled "lambdas" do
+      to "f (\\x -> x)" "f (x -> x)"
+      to "f (\\acc _ -> acc)" "f (acc _ -> acc)"
+      to "f (\\(a, b) -> a)" "f (cases (a, b) -> a)"
+      to "f (\\acc (a, b) -> a)" "f (cases acc, (a, b) -> a)"
+      to "f ((a, b) -> a)" "f (cases (a, b) -> a)"
+    labeled "operators in front" do
+      to "x = List.++ [\"a\"] [\"b\"]" "x = (List.++) [\"a\"] [\"b\"]"
+      to "f (List.++ [a ++ b] c)" "f ((List.++) [a ++ b] c)"
+      to
+        "Text.++ (f h) \"|\" Text.++ (g h)"
+        "(Text.++) (f h) \"|\" Text.++ (g h)"
+      to "f (=== w) ws" "f (it -> it === w) ws"
+      to "f (== w) ws" "f (it -> it === w) ws"
+      to "f (Nat.* 2) ws" "f (it -> it Nat.* 2) ws"
+    labeled "functions between their arguments" do
+      to "x -> n Nat.mod d !== 0" "x -> n Nat.% d !== 0"
+      to "f (a `mod` 2)" "f (a Nat.% 2)"
+      to "if (f x) Nat.lteq y then" "if (f x) Nat.<= y then"
+      to "if f x Nat.lteq y then" "if f x Nat.<= y then"
+      same "f = List.foldLeft Nat.mod x (Nat.mod a b)"
+    labeled "lines" do
+      to "x = a\n  ++ b\n  List.++ c\n" "x = a ++ b List.++ c\n"
+      to
+        "match x with\n  | Some a -> a\n  | _ -> b"
+        "match x with\n  Some a -> a\n  _ -> b"
+      to "  let x = 1\n  return x" "  x = 1\n  x"
+      to "  let x = 1\n  in x" "  x = 1\n  x"
+      to "  (a, b) : rest -> a" "  (a, b) +: rest -> a"
+      same "f : (Nat, Nat) -> Nat\ng : (a) -> b"
+    labeled "a lambda with several lines" do
+      to
+        "f (p ->\n    q = p\n    q\n  ) xs\nz"
+        "f (p -> let\n    q = p\n    q ) xs\nz"
+      same "f (cases\n  a ->\n    a\n  b -> b) xs"
+    labeled "arguments" do
+      to "Text.split \", \" t" "Text.splitOnText \", \" t"
+      same "Text.split ?, t"
+      to "Knowledge.read \"a:b\" 1" "Knowledge.read (DocId \"a:b\") 1"
+    labeled "small things" do
+      to "f ?\":\" p" "f \":\" p"
+      same "f ?\" p"
+      to "f ?':' p" "f ?: p"
+      same "f ?' p"
+      to "f 'a' ' '" "f ?a ?\\s"
+      to "a == b && c != d" "a === b && c !== d"
+      to "f :: Nat" "f : Nat"
+      to "h.heading ++ x" "(Hit.heading h) ++ x"
+      to "f (p -> p.1 + 1.5)" "f (p -> (Tuple.at1 p) + 1.5)"
+      to
+        "x = case y of\n  0 -> \"case of\""
+        "x = match y with\n  0 -> \"case of\""
+      to "g (Text.size . f)" "g (Text.size << f)"
+    labeled "what is Unison stays" do
+      same "f : (a -> b) -> ((a, b) -> c) -> '{Exception} Text"
+      same
+        "main = do\n  use Text ++\n  a List.++ b ++ \"\\\\x -> 'a' (=== y)\"\n"
+      same "x = (List.++) a b\ny = (++) a b\nz = +5 - x\nw = -5"
+      same "match x with\n  n | n > 1 -> a\n    | otherwise -> b"
+      same "f' = List.map (cases (a, b) -> a) xs -- | Some 'a'"
+
+test> suswa.code.repair.tests.tokens = 
+  test.verify do
+    use Token Ident
+    use repair tokens
+    use test ensureEqual
+    same t = ensureEqual (repair.source (tokens t)) t
+    same
+      "main = do\n  x = \"a \\\" b\" ++ 'c' -- (d\n  {{ doc \\x }} List.++ [1.5, f' x, ?\", ?\\n]"
+    same "\"\"\"\n raw \" text\n\"\"\" Text.++ y!\n\"open"
+    ensureEqual
+      (tokens "a.b List.++ \"(\"")
+      [Ident "a.b", Gap " ", Ident "List.++", Gap " ", Quoted "\"(\""]
+
+{{
+The text of a token.
+}}
+suswa.code.repair.Token.text : repair.Token -> Text
+suswa.code.repair.Token.text = cases
+  Gap t         -> t
+  Quoted t      -> t
+  Sign t        -> t
+  Token.Ident t -> t
+
+{{
+Splits a source into its {type repair.Token}s. It knows no grammar, and never
+fails: a text that isn't closed goes to the end.
+}}
+suswa.code.repair.tokens : Text -> [repair.Token]
+suswa.code.repair.tokens source =
+  use repair Token
+  txt = fromCharList
+  go : [Token] -> [Char] -> [Token]
+  go acc cs =
+    use Boolean not
+    use List ++ +: :+ takeWhile
+    take : (Text -> Token) -> [Char] -> [Token]
+    take kind part =
+      go (acc :+ kind (txt part)) (List.drop (List.size part) cs)
+    match cs with
+      [] -> acc
+      ?\n +: _ -> take Gap [?\n]
+      c +: _| isWhitespace c  ->
+        take Gap (takeWhile (x -> isWhitespace x && not (x === ?\n)) cs)
+      ?\" +: (?\" +: (?\" +: rest)) ->
+        take Quoted ([?\", ?\", ?\"] ++ upTo [?\", ?\", ?\"] rest)
+      ?\" +: rest -> take Quoted (?\" +: closing rest)
+      ?{ +: (?{ +: rest) -> take Quoted ([?{, ?{] ++ upTo [?}, ?}] rest)
+      ?- +: (?- +: _) -> take Quoted (takeWhile (x -> not (x === ?\n)) cs)
+      ?? +: (?\\ +: (c +: _)) -> take Quoted [??, ?\\, c]
+      ?? +: (?\' +: (c +: (?\' +: _))) -> take Quoted [??, ?\', c, ?\']
+      ?? +: (?\" +: rest)| oddQuotes rest  ->
+        take Quoted ([??, ?\"] ++ closing rest)
+      ?? +: (c +: _)| not (isWhitespace c)  -> take Quoted [??, c]
+      ?\' +: (c +: (?\' +: _))| not (c === ?\\)  -> take Quoted [?\', c, ?\']
+      ?\' +: (?\\ +: (c +: (?\' +: _))) -> take Quoted [?\', ?\\, c, ?\']
+      ?\\ +: _ -> take Sign [?\\]
+      c +: _
+        | isName c   -> take Token.Ident (internal.word cs)
+        | isSign c   -> take Sign (takeWhile isSign cs)
+        | otherwise  -> take Sign [c]
+  go [] (toCharList source)
+
+{{
+A value for the model to read: a text as it is, a list of texts with a line for
+each, and anything else as Unison writes it.
+}}
+suswa.code.show : a -> Text
+suswa.code.show a =
+  t = toDebugText a
+  if startsWith "\"" t then unsafeExtract (Any a)
+  else
+    if startsWith "[\"" t then Text.join "\n" (unsafeExtract (Any a))
+    else internal.named t
+
 test> suswa.code.tests.advice = 
   test.verify do
     use test ensureEqual
     size t = List.size (internal.advice t)
     ensureEqual
-      (size "main = do\n  List.map (x -> x + 1) [1] |> f' \"let \\\\ in 'a'\"")
-      0
-    ensureEqual (size "f = List.map (\\x -> x) [1]") 1
-    ensureEqual (size "f = c === 'e'") 1
+      (size "main = do\n  List.map (x -> x + 1) [1] |> f' \"let in\"") 0
     ensureEqual (size "f = let x = 1 in x") 1
-    ensureEqual (size "f :: Nat") 1
-    ensureEqual (size "f = List.count (=== w) ws") 1
-    ensureEqual (size "f = match x with Some n -> n | None -> 0") 1
-    ensureEqual (size "f = show (fst p)") 1
+    ensureEqual (size "  x <- f") 1
+    ensureEqual (size "  for x of xs:") 1
+    ensureEqual (size "  x -- for now") 0
 
 test> suswa.code.tests.answers = 
   test.verify do
@@ -738,6 +2044,19 @@ test> suswa.code.tests.argument =
     ensureEqual
       (List.map ok ["", "  ", "a\nrun b", "a\rb", "`x`", "--all x", "a --b"])
       (List.fill 7 None)
+
+test> suswa.code.tests.asProgram = 
+  test.verify do
+    to old new = test.ensureEqual (internal.asProgram old) new
+    to "x = 1\nx + 1" "main = do\n  x = 1\n  x + 1"
+    to
+      "type T = A\n  | B\n\nf : T -> Nat\nf _ = 1\nf A"
+      "type T = A\n  | B\n\nmain = do\n  f : T -> Nat\n  f _ = 1\n  f A"
+    to
+      "main : '{Exception} Text\nmain = do\n  \"a\""
+      "main : '{Exception} Text\nmain = do\n  \"a\""
+    to "main : Text\nmain = \"a\"" "main = do \"a\""
+    to "main =\n  x = 1\n  x" "main = do\n  x = 1\n  x"
 
 test> suswa.code.tests.checked = 
   test.verify do
@@ -775,41 +2094,114 @@ test> suswa.code.tests.errorNames = test.verify do
   ensureEqual (namesAt "f : '{Exception} Text -> Map.Map" [1]) ["Map.Map"]
 
 suswa.code.tests.io.execute : '{IO} [Result]
-suswa.code.tests.io.execute = do
+suswa.code.tests.io.execute =
+  do
+    test.verify do
+      use Codebase find
+      use Nat + - <
+      use Output earlier say
+      use Text ++
+      use test ensureEqual
+      limits = Limits {millis: 500, requests: 5}
+      result program = outcome limits program
+      says part = cases
+        Left e  -> ensure (Text.contains part e)
+        Right t -> test.raiseFailure ("it ended with " ++ t) ()
+      ensureEqual (result do say "hi") (Right "hi")
+      ensureEqual
+        (result do
+          say 5
+          Output.whole "x") (Right "5\nx")
+      ensureEqual (result do say (find "a")) (Right "a\na")
+      ensureEqual (result do say (docs (Text.join "" (find "b")))) (Right "bb")
+      ensureEqual
+        (result do say (earlier 0, earlier 1, earlier 2))
+        (Right "(None, Some \"before\", None)")
+      ensureEqual
+        (result do
+          Memory.note "n"
+          say (Memory.lines "id")
+          say (Memory.messages "id")) (Right "Right []\nwhole id")
+      says
+        "first\nmine" (result do
+          say "first"
+          raiseGeneric "mine" ())
+      says "no such name" (result do say (Codebase.view "x"))
+      ensure (Either.isLeft (result do bug "broken"))
+      spin : Nat -> Nat
+      spin n = if n === 0 then 0 else spin (n + 1)
+      t0 = nowMillis()
+      says "computed for longer" (result do say (spin 1))
+      ensure (nowMillis() - t0 < 5000)
+      many : Nat ->{Codebase} ()
+      many n =
+        _ = docs "x"
+        many (n + 1)
+      says "more than 5 requests" (result do many 0)
+      talk : Nat ->{Output} ()
+      talk n =
+        say (Text.repeat 1000000 "x")
+        talk (n + 1)
+      says
+        "it said more than"
+        (outcome (Limits {millis: 5000, requests: 5}) do talk 0)
+
+suswa.code.tests.memory.doc = {{
+A program's view of the memory: the lines under a line, all messages under it,
+a note, and an ID that isn't there.
+}}
+
+test> suswa.code.tests.memory = 
   test.verify do
-    use Codebase find
-    use Nat + - <
-    use Text ++ join
-    use test ensureEqual
-    limits = Limits {millis: 500, requests: 5}
-    result = outcome limits
-    says part = cases
-      Left e  -> ensure (Text.contains part e)
-      Right t -> test.raiseFailure ("it ended with " ++ t) ()
-    ensureEqual (result do "hi") (Right "hi")
-    ensureEqual (result do join "," (find "a")) (Right "a,a")
-    ensureEqual (result do docs (join "" (find "b"))) (Right "bb")
-    says "mine" (result do raiseGeneric "mine" ())
-    says "no such name" (result do Codebase.view "x")
-    ensure (Either.isLeft (result do bug "broken"))
-    spin : Nat -> Nat
-    spin n = if n === 0 then 0 else spin (n + 1)
-    t0 = nowMillis()
-    says "computed for longer" (result do Nat.toText (spin 1))
-    ensure (nowMillis() - t0 < 5000)
-    many : Nat ->{Codebase} Text
-    many n =
-      _ = docs "x"
-      many (n + 1)
-    says "more than 5 requests" (result do many 0)
+    use List size
+    use Nat >=
+    use Text contains
+    use test ensureEqual raiseFailure
+    use testing chat
+    cfg = treeConfig.modify (budget.set 4096) smallConfig
+    (relay, mem) = longChat cfg Set.empty 50
+    views = List.reverse (List.map Close.view (closes relay))
+    node = match List.head (List.flatMap lineIds views) with
+      Some n -> n
+      None   -> raiseFailure "no line in any view" ()
+    turnNow = turnOf "t50" [testing.msg 51 "where is the key?"]
+    relay2 = withTurn chat turnNow relay
+    scenario _ =
+      use Memory lines
+      _ = turn.begin cfg chat
+      r = catch do
+        Memory.run cfg chat (Turn.turnId turnNow) do
+          Memory.note "the key is under the mat"
+          (Memory.zoom node, lines node, Memory.messages node, lines "zz")
+      (r, leafTexts cfg)
+    (((r, texts), _), _) = testing.run relay2 mem scenario
+    match r with
+      Left e -> raiseFailure (Failure.message e) ()
+      Right (Right whole, Right under, all, Left why) ->
+        ensureEqual (size under) 2
+        ensure (List.all (cases (i, _) -> contains i whole) under)
+        ensure (List.all (cases (_, t) -> Boolean.not (Text.isEmpty t)) under)
+        ensure (size all >= 2)
+        ensure (List.any (contains "message 0") all)
+        ensure (List.all (startsWith "[") all)
+        ensure (contains "not an ID in the memory" why)
+      Right x -> raiseFailure "wrong kind of answer" x
+    ensureEqual (List.last texts) (Some "note: the key is under the mat")
 
 {{
-What becomes of a snippet, with stand-ins for what it can ask.
+What becomes of a program, with stand-ins for what it can ask: what it said,
+and if it failed the reason after that.
 }}
 suswa.code.tests.outcome :
-  code.Limits -> '{Exception, Codebase, Knowledge} Text ->{IO} Either Text Text
-suswa.code.tests.outcome limits snippet =
-  answering : abilities.Request {Codebase} a ->{IO, Exception} a
+  code.Limits
+  -> '{Exception, Memory, Codebase, Output, Knowledge} ()
+  ->{IO} Either Text Text
+suswa.code.tests.outcome limits program =
+  use Failure message
+  use List :+
+  use Text ++ join
+  use abilities Request
+  answering : Request {Codebase} a ->{IO, Exception} a
   answering = cases
     { a } -> a
     { Codebase.find q -> resume } ->
@@ -821,33 +2213,106 @@ suswa.code.tests.outcome limits snippet =
     { docs q -> resume } -> handle resume q with answering
     { Codebase.typecheck q -> resume } ->
       handle resume (Right q) with answering
-  run = do knowledge.none do handle code.execute limits snippet with answering
-  Either.mapLeft Failure.message (IO.catchAll run)
+  remembering : Request {Memory} a ->{IO, Exception} a
+  remembering = cases
+    { a } -> a
+    { Memory.lines _ -> resume } -> handle resume (Right []) with remembering
+    { Memory.zoom i -> resume } ->
+      handle resume (Right ("whole " ++ i)) with remembering
+    { Memory.note _ -> resume } -> handle resume() with remembering
+  run =
+    do
+      knowledge.none do
+        handle handle code.execute limits ["before"] program with answering
+        with remembering
+  match IO.catchAll run with
+    Left e               -> Left (message e)
+    Right (said, failed) ->
+      texts = List.map Piece.text said
+      match failed with
+        None   -> Right (join "\n" texts)
+        Some e -> Left (join "\n" (texts :+ message e))
+
+test> suswa.code.tests.show = test.verify do
+  use code show
+  use test ensureEqual
+  ensureEqual (show "a \"b\"\nc") "a \"b\"\nc"
+  ensureEqual (show ["a", "\"b"]) "a\n\"b"
+  ensureEqual (show [("a", 1)]) "[(\"a\", 1)]"
+  ensureEqual (show (Some +5)) "Some +5"
+  noTexts : [Text]
+  noTexts = []
+  ensureEqual (show noTexts) "[]"
+
+test> suswa.code.tests.shownPieces = test.verify do
+  use test ensureEqual
+  shown = internal.shown 5 3
+  ensureEqual (shown [Piece "ab" false, Piece "cde" false]) "ab\ncde"
+  ensureEqual (shown [Piece "1234567" true, Piece "ab" false]) "1234567\nab"
+  cut = shown [Piece "abcd" false, Piece "efgh" false, Piece "ij" false]
+  ensure (startsWith "abcd\ne\n[result cut: these are 5 of its 10" cut)
+  ensure (Text.contains "Output.earlier 3" cut)
+  ensureEqual (shown []) ""
 
 {{
-The tool that runs code. It counts as one that {Reads}, because what a snippet
-can ask for changes nothing.
+The tool that runs programs. It counts as one that {Reads}, because what a
+program can ask for changes nothing but the agent's own memory. `results` has
+the results of the turn's programs so far.
 }}
-suswa.code.tool : Ucm -> tools.Tool {g, IO, Exception, Knowledge}
-suswa.code.tool ucm =
-  use Text ++
-  go : Json ->{g, IO, Exception, Knowledge} Text
+suswa.code.tool :
+  Ucm
+  -> Ref {IO} [Text]
+  -> TurnConfig
+  -> ChatId
+  -> TurnId
+  -> tools.Tool {g, IO, Exception, MemStore, Relay, Knowledge}
+suswa.code.tool ucm results cfg chat t =
+  use Ref read
+  use Text ++ take
+  use pack.internal fail
+  most = 20000
+  finish : [Text] -> [Piece] -> Optional Failure ->{IO, Exception} Text
+  finish changes said failed =
+    use List :+ map
+    use Text join
+    earlier = read results
+    number = Nat.increment (List.size earlier)
+    Ref.write results (earlier :+ join "\n" (map Piece.text said))
+    changed =
+      if List.isEmpty changes then ""
+      else
+        "[Changed so that it compiles:\n"
+          ++ join "\n" (map (n -> "- " ++ n) changes)
+          ++ "]\n\n"
+    shown = internal.shown most number said
+    match failed with
+      None -> changed ++ shown
+      Some e ->
+        before =
+          if Text.isEmpty shown then ""
+          else "It said this and then failed:\n" ++ shown ++ "\n\n"
+        fail (changed ++ before ++ take most (Failure.message e))
+  go : Json ->{g, IO, Exception, MemStore, Relay, Knowledge} Text
   go input =
     match compile ucm (textArg "source" input) with
       Left why ->
-        pack.internal.fail ("It doesn't compile, so nothing ran.\n\n" ++ why)
-      Right snippet -> Ucm.run ucm do code.execute Limits.default snippet
-  tools.Tool.Tool {effect: Reads, most: Some 20000, run: go, spec: toolSpec}
+        fail (take most ("It doesn't compile, so nothing ran.\n\n" ++ why))
+      Right (program, changes) ->
+        (said, failed) =
+          Memory.run cfg chat t do
+            Ucm.run ucm do code.execute Limits.default (read results) program
+        finish changes said failed
+  tools.Tool.Tool {effect: Reads, most: None, run: go, spec: toolSpec}
 
 suswa.code.toolSpec : ToolSpec
 suswa.code.toolSpec =
   ToolSpec
     "run"
-    "Compile and run a Unison program and return its text. Its main has the type '{Knowledge, Codebase, Exception} Text. The result, or the compiler's errors, come back to you."
+    "Compile and run a Unison program and return its result. What it may do are the abilities Exception, Output, Memory, Knowledge and Codebase. The result, or the compiler's errors, come back to you."
     (schemaOf
       [ ( "source"
         , "string"
-        , "The complete Unison source, with a definition called main"
+        , "Lines of Unison: local definitions, and at the end an expression, which is the result"
         , true
         )
       ])

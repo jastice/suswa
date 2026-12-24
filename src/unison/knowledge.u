@@ -57,6 +57,36 @@ and in the `source` argument, and what is in it.
 }}
 
 {{
+A document's ID as the model writes it, such as `life:travel/Kenya.md`.
+}}
+suswa.knowledge.DocId.toText : DocId -> Text
+suswa.knowledge.DocId.toText = cases DocId t -> t
+
+{{
+A whole document, all its pages. Raises if it can't be read.
+}}
+suswa.knowledge.Knowledge.document : DocId ->{Exception, Knowledge} Text
+suswa.knowledge.Knowledge.document id =
+  use List :+
+  use Nat + >=
+  go n got = match Knowledge.read id n with
+    Left why -> pack.internal.fail why
+    Right p  ->
+      all = got :+ Page.text p
+      if n >= Page.pages p then Text.join "\n" all else go (n + 1) all
+  go 1 []
+
+{{
+The best notes for some keywords, from the default source. Raises if it can't
+be searched.
+}}
+suswa.knowledge.Knowledge.find : Text ->{Exception, Knowledge} [Hit]
+suswa.knowledge.Knowledge.find keywords =
+  match Knowledge.search None keywords 8 with
+    Right hits -> hits
+    Left why   -> pack.internal.fail why
+
+{{
 No sources: every request gets an error.
 }}
 suswa.knowledge.none : '{g, Knowledge} a ->{g} a
