@@ -144,6 +144,22 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .reply li > :is(ul, ol) { margin: 3px 0; }
 .reply dt { font-weight: 600; } .reply dd { margin: 0 0 6px 1.2em; }
 .reply a { color: var(--accent); text-underline-offset: 2px; }
+.cited {
+  max-width: 100%; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); text-align: left;
+  text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; cursor: pointer;
+}
+.reply code:has(> .cited:only-child) { padding: 0; background: none; }
+.reply .tag { color: var(--accent); font-size: .92em; }
+.reply .callout { --kind: var(--accent); margin: 0 0 12px; padding: 9px 14px; border-left: 3px solid var(--kind); border-radius: 0 8px 8px 0; background: var(--code); }
+.reply .callout:is([data-kind="warning"], [data-kind="caution"], [data-kind="attention"], [data-kind="question"], [data-kind="help"], [data-kind="faq"]) { --kind: var(--rim); }
+.reply .callout:is([data-kind="danger"], [data-kind="error"], [data-kind="bug"], [data-kind="fail"], [data-kind="failure"], [data-kind="missing"]) { --kind: var(--bad); }
+.reply .callout-title { margin: 0; font-weight: 600; color: var(--kind); }
+.reply .callout-title:not(:last-child) { margin-bottom: 4px; }
+.reply summary.callout-title { cursor: pointer; }
+.reply .callout > :last-child { margin-bottom: 0; }
+.reply .properties { font-size: 14px; color: var(--soft); }
+.reply .properties summary { cursor: pointer; }
+.reply .properties pre { margin: 6px 0 0; font: .92em/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .reply .host { color: var(--soft); font-size: .85em; text-decoration: none; display: inline-block; white-space: pre; }
 .reply .image { color: var(--soft); font-size: .9em; }
 .reply hr { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
@@ -166,6 +182,14 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 /* HTML quoted from a source: set apart, so it doesn't pass for the assistant's own words. */
 .excerpt { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--source); font-size: .95em; }
 .excerpt > :first-child { margin-top: 0; } .excerpt > :last-child { margin-bottom: 0; }
+/* A passage of a note, read from the note itself. */
+.passage { padding: 9px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--source); }
+.reply .with { margin: 0 0 12px; }
+.passage > summary { font-weight: 600; font-size: .95em; cursor: pointer; }
+.passage[open] > summary { margin-bottom: 8px; }
+.passage > :last-child { margin-bottom: 0; }
+.passage .reply { margin: 0; font-size: .95em; }
+.passage .quiet, #reader .quiet { margin: 8px 0 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
 .excerpt figure { margin: 0 0 12px; } .excerpt figcaption { color: var(--soft); font-size: .92em; }
 
 #compose {
@@ -191,3 +215,30 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 }
 @media (prefers-reduced-motion: reduce) { .shot.busy { animation: none; } }
 #send { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: 12px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
+
+/* A note beside the chat, or over it where there is no room for both. */
+#reader {
+  position: fixed; inset: 0; z-index: 2; display: flex; flex-direction: column; min-width: 0;
+  padding-top: env(safe-area-inset-top); background: var(--page);
+}
+#reader:focus { outline: none; }
+#reader-head { display: flex; align-items: center; gap: 8px; padding: 8px 16px 7px; border-bottom: 1px solid var(--line); }
+#reader-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#reader-head button {
+  flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
+  background: none; color: var(--soft); cursor: pointer;
+}
+#reader-head button:is(:hover, :focus-visible) { background: var(--code); color: var(--ink); }
+#reader-body { flex: 1; min-height: 0; padding: 12px 16px calc(28px + env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
+#reader .quiet { margin: 0 0 14px; }
+#reader .quiet a { color: var(--accent); }
+@media (pointer: coarse) { #reader-head button { width: 44px; height: 44px; } }
+@media (min-width: 960px) {
+  body:has(> #reader) {
+    --pane: min(42vw, 640px); --col: min(720px, 100vw - var(--pane) - 32px);
+    --side: calc((100vw - var(--pane) - var(--col)) / 2);
+    grid-template-columns: minmax(0, 1fr) var(--pane);
+  }
+  body:has(> #reader) > :not(#reader) { grid-column: 1; }
+  #reader { position: static; grid-column: 2; grid-row: 1 / -1; border-left: 1px solid var(--line); }
+}

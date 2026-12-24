@@ -3,6 +3,7 @@ unique[suswa.web.Call] type suswa.web.Call a where
   Invited : Text -> Call Invitation
   Join : Text -> Made -> Call ()
   Keep : ImageKind -> Bytes -> Call Text
+  Note : Text -> Text -> Call NoteView
   Prompt : Text -> Call Given
   Read : Optional Text -> Call ChatView
   Retry : Call ()
@@ -16,6 +17,7 @@ unique[suswa.web.ChatView] type suswa.web.ChatView
         open: Optional OpenView,
         problem: Optional Text,
         turns: [ClosedTurn],
+        vaults: [Text],
         waiting: [InMessage]}
 
 unique[suswa.web.Given] type suswa.web.Given
@@ -66,7 +68,8 @@ unique[suswa.web.html.Parser] ability suswa.web.html.Parser where
   parse : Text ->{Parser} [Html]
 
 unique[suswa.web.html.Safe] type suswa.web.html.Safe
-  = Said Text
+  = Cited Boolean Place Text
+  | Said Text
   | Tag {attributes: [(Text, Text)], inside: [Safe], math: Boolean, name: Text}
 
 unique[suswa.web.HttpCall] type suswa.web.HttpCall
@@ -86,6 +89,12 @@ unique[suswa.web.markdown.Piece] type suswa.web.markdown.Piece
   = Markup Text
   | Run {closes: Boolean, mark: Char, opens: Boolean, size: Nat}
 
+unique[suswa.web.note.Place] type suswa.web.note.Place
+  = Place {from: Text, heading: Text, note: Text}
+
+unique[suswa.web.NoteView] type suswa.web.NoteView
+  = NoteView {id: Text, text: Text}
+
 unique[suswa.web.OpenView] type suswa.web.OpenView
   = OpenView
       { attempts: Nat,
@@ -100,6 +109,8 @@ unique[suswa.web.Outgoing] type suswa.web.Outgoing
 
 unique[suswa.web.page.Act] type suswa.web.page.Act
   = FocusMessage
+  | FocusNote
+  | ShowHeading
   | DropInvite
   | Reload
   | ScrollToAnswer
@@ -137,6 +148,7 @@ unique[suswa.web.page.Event] type suswa.web.page.Event
   = Added [Picked]
   | Dragging Boolean
   | Scrolled Boolean
+  | EscapePressed
   | SendPressed
 
 unique[suswa.web.page.Format] type suswa.web.page.Format
@@ -188,11 +200,13 @@ unique[suswa.web.page.PageState] type suswa.web.page.PageState
         outbox: [Letter],
         problem: Optional Text,
         prompt: Optional Text,
+        reading: [Place],
         retrying: Boolean,
         sendWhenStored: Boolean,
         shots: [Shot],
         since: Nat,
         turns: [ClosedTurn],
+        vaults: [Text],
         waiting: [InMessage]}
 
 unique[suswa.web.page.Picked] type suswa.web.page.Picked
@@ -218,6 +232,7 @@ unique[suswa.web.page.tests.Stand] type suswa.web.page.tests.Stand
         given: Either Trouble Given,
         kept: [(Text, Text)],
         listening: Optional (Suspended page.Event),
+        note: Either Trouble NoteView,
         now: Nat,
         pause: Nat,
         redrawn: Either Text (ImageKind, Bytes),
@@ -242,6 +257,8 @@ What the page asks of the service, with the type of the answer:
 
 * `Read`: the chat, with the last 50 turns, or with those after a turn.
 * `Prompt`: what the model was given in a turn.
+* `Note`: a note from the person's vaults, by its ID, or by what a link in
+  another note says ({type note.Place}).
 * `Send`: add a message. The answer comes once it is on disk.
 * `Retry`: start a turn again that was given up.
 * `Keep`: store an image. The answer is its name.
@@ -270,8 +287,9 @@ request.
 suswa.web.ChatView.doc = {{
 A chat as the page shows it: the last closed turns, oldest first, the messages
 that wait for an answer, the turn that is being worked on, and why the last
-attempt was given up. `account` is the name of who has signed in with a
-passkey, and `None` on the Mac itself, where nobody has to.
+attempt was given up. `vaults` are the names of those whose notes the page may
+show. `account` is the name of who has signed in with a passkey, and `None` on
+the Mac itself, where nobody has to.
 }}
 
 suswa.web.Given.doc = {{
@@ -327,7 +345,9 @@ HTML as the browser does.
 suswa.web.html.Safe.doc = {{
 What may be shown: text, and elements that {{
 docLink (docEmbedTermLink do html.clean) }} built from its lists of names and
-attributes. Nothing else makes these.
+attributes. Nothing else makes these. `Cited` is a link to a note, or a passage
+of it if the `Boolean` says so, with the words to show ({note.cite},
+{{ docLink (docEmbedTermLink do note.clean) }}).
 }}
 
 suswa.web.HttpCall.doc = {{
@@ -356,6 +376,18 @@ A part of a line that is being read: finished HTML, or a run of `*`, `_` or `~`
 that may open or close emphasis.
 }}
 
+suswa.web.note.Place.doc = {{
+Where a link to a note leads. `note` is an ID, such as `life:travel/Kenya.md`,
+if `from` is empty. Otherwise it is what a link in the note with the ID `from`
+says, such as `Kenya`, and the service finds out which note that is. `heading`
+is that of a section, `^` and a block's name, or empty.
+}}
+
+suswa.web.NoteView.doc = {{
+A note as the page shows it: its ID (`life:travel/Kenya.md`) and its Markdown,
+as it is in the file.
+}}
+
 suswa.web.OpenView.doc = {{
 The turn that is being worked on: its ID, how many of the waiting messages are
 in it, for how many milliseconds it has been open, how often it was started,
@@ -371,7 +403,9 @@ once more after an answer that didn't come.
 suswa.web.page.Act.doc = {{
 What the page does to the browser rather than to what it shows. `Reveal` brings
 an element into view, by its ID. {{ docLink (docEmbedTermLink do scrollTarget)
-}} says how far the scrolling ones go.
+}} says how far the scrolling ones go. `FocusNote` gives the open note the
+keyboard, and `ShowHeading` goes to the heading that was asked for, or to the
+start.
 }}
 
 suswa.web.page.browser.Around.doc = {{
@@ -402,7 +436,7 @@ of an invitation, or sign out.
 suswa.web.page.Event.doc = {{
 What happens to the page as a whole: files are dropped or pasted, a file is
 held over it, it was scrolled (whether it is at the end now), or the key that
-sends a message was pressed.
+sends a message or closes a note was pressed.
 }}
 
 suswa.web.page.Format.doc = {{
@@ -465,6 +499,8 @@ All that the page knows:
 * `following`: whether to follow what comes in. The reader's scrolling decides:
   away from the end stops it, back to the end starts it again.
 * `prompt`: the turn whose prompt is open.
+* `vaults`: the vaults whose notes can be opened, and `reading` the notes that
+  are open, the last one first.
 
 The text being written isn't in here: the browser has it, and the page asks for
 it when it is sent.
@@ -555,9 +591,12 @@ suswa.web.Call.answer :
 suswa.web.Call.answer run = cases
   HttpCall r ->
     use Call Read
+    use Decoder text
     use Either toOptional
     use Nat <= >
+    use Tuple at1 at2
     use fromUtf8 impl
+    use object at!
     no status why = Left (Refusal {status: status, why: why})
     missing = no 404 "not found"
     done : Either Refusal b ->{g} Either Refusal Bytes
@@ -593,7 +632,11 @@ suswa.web.Call.answer run = cases
       match read with
         None   -> no 400 "this isn't what the call needs"
         Some b -> go b
-    token = do object.at! "invite" Decoder.text
+    link = do
+      from = at! "from" text
+      name = at! "note" text
+      (from, name)
+    token = do at! "invite" text
     keep kind body =
       match fromMediaType kind with
         None -> no 415 "send image/png or image/jpeg"
@@ -614,6 +657,12 @@ suswa.web.Call.answer run = cases
             chat c (n -> json kind body do send body n)
           ["chats", c, "retry"] ->
             chat c (n -> json kind body do done (run n Retry))
+          ["chats", c, "notes"] ->
+            chat
+              c
+              (n ->
+                json kind body do
+                  parsed link body (l -> done (run n (Note (at1 l) (at2 l)))))
           ["images"] -> keep kind body
           ["auth", "challenge"] -> json kind body do done (run 0 Challenge)
           ["auth", "sign-in"] ->
@@ -626,10 +675,7 @@ suswa.web.Call.answer run = cases
               m = made()
               (t, m)
             json kind body do
-              parsed
-                both
-                body
-                (b -> done (run 0 (Call.Join (Tuple.at1 b) (Tuple.at2 b))))
+              parsed both body (b -> done (run 0 (Call.Join (at1 b) (at2 b))))
           ["auth", "sign-out"] -> json kind body do done (run 0 SignOut)
           _ -> missing
 
@@ -664,6 +710,7 @@ suswa.web.Call.path chat call =
     Read None     -> ["chats", n]
     Read (Some t) -> ["chats", n, "after", t]
     Prompt t      -> ["chats", n, "prompts", t]
+    Note _ _      -> ["chats", n, "notes"]
     Send _        -> ["chats", n, "messages"]
     Retry         -> ["chats", n, "retry"]
     Call.Keep _ _ -> ["images"]
@@ -689,6 +736,7 @@ suswa.web.Call.sent call =
   use List +:
   json j = Some ("application/json", Text.toUtf8 (Json.toText j))
   match call with
+    Note from name -> json (object [("from", text from), ("note", text name)])
     Send m -> json (Outgoing.json m)
     Retry -> json (object [])
     Call.Keep kind bytes -> Some (mediaType kind, bytes)
@@ -716,6 +764,7 @@ test> suswa.web.Call.tests.requests =
               open: None,
               problem: Some (Nat.toText n),
               turns: [],
+              vaults: [],
               waiting: []})
       Read (Some t) ->
         Right
@@ -724,8 +773,10 @@ test> suswa.web.Call.tests.requests =
               open: None,
               problem: Some t,
               turns: [],
+              vaults: [],
               waiting: []})
       Prompt _ -> Left (Refusal {status: 404, why: "not found"})
+      Note from name -> Right (NoteView {id: from, text: name})
       Send _ -> Right()
       Retry -> Right()
       Keep _ b -> Right (Bytes.toHex b)
@@ -748,10 +799,17 @@ test> suswa.web.Call.tests.requests =
       ensureEqual (ask (Call.request 7 call)) (Right (Call.encode expected))
     chat p =
       ChatView
-        {account: None, open: None, problem: Some p, turns: [], waiting: []}
+        { account: None,
+          open: None,
+          problem: Some p,
+          turns: [],
+          vaults: [],
+          waiting: []}
     answers (Read None) (chat "7")
     answers (Read (Some "t1")) (chat "t1")
     answers (Send (Outgoing {key: "k", text: "Grüße 🙂\n\"x\""})) ()
+    answers
+      (Note "l:ä.md" "b \"c\"") (NoteView {id: "l:ä.md", text: "b \"c\""})
     answers Retry ()
     answers (Keep Png 0xs00ff) "00ff"
     answers Challenge "c"
@@ -778,6 +836,8 @@ test> suswa.web.Call.tests.requests =
     refused 413 (messages json (repeat 1000001 " "))
     refused 415 (post ["images"] "image/svg+xml" "<svg/>")
     refused 404 (post ["chats", "7"] json "{}")
+    refused 400 (post ["chats", "7", "notes"] json "{\"note\":\"x\"}")
+    refused 404 {path: ["chats", "7", "notes"], sent: None}
     refused 400 (post ["auth", "sign-in"] json "{\"id\":\"0g\"}")
     refused 400 (post ["auth", "join"] json "{\"invite\":\"t\"}")
     refused 415 (post ["auth", "challenge"] "text/plain" "{}")
@@ -1122,7 +1182,7 @@ The panel "What the model was given" for a turn. `images` is where the pictures
 are.
 }}
 suswa.web.given.view :
-  Text -> Text -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  Text -> Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.given.view images turn =
   do
     use Host written
@@ -1131,38 +1191,38 @@ suswa.web.given.view images turn =
     use Text ++
     use el div
     (answer, update) = useState do None
-    load : '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+    load : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
     load = do
       got = Suspend.await (Host.ask (Prompt turn))
       update (_ -> Some got)
     useEffect load
     number = written Count
-    quiet : Text ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
+    quiet : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
     quiet t = p [class "quiet"] do text t
     section :
       Text
       -> Text
-      -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
-      ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
+      -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+      ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
     section name note body = details [] do
       el.summary [] do
         text name
         el.span [class "quiet"] do text note
       body()
-    picture : Text ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
+    picture : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
     picture name =
       img
         [ attribute "src" (images ++ name)
         , attribute "alt" "Picture the model was given"
         ]
-    shown : Part ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
+    shown : Part ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
     shown = cases
       Words t      -> text t
       Picture name -> picture name
-    part : [Part] ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
+    part : [Part] ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
     part parts = div [class "part"] do foreach shown parts
     written' :
-      Text -> [[Part]] ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
+      Text -> [[Part]] ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
     written' name blocks =
       if List.isEmpty blocks then ()
       else
@@ -1248,23 +1308,25 @@ A reply as it is shown: Markdown, with HTML from the knowledge bases in it.
 Two steps. {toHtml} turns the Markdown into HTML and leaves the HTML it finds
 as it is. The browser reads that without running or loading anything in it
 ({type html.Parser}), and {{ docLink (docEmbedTermLink do html.copy) }} builds
-what is shown from it.
+what is shown from it. `lead` says which addresses lead to a note.
 }}
-suswa.web.html.clean : Text ->{Parser} [Safe]
-suswa.web.html.clean text = html.copy true false (Parser.parse (toHtml text))
+suswa.web.html.clean : (Text -> Optional Place) -> Text ->{Parser} [Safe]
+suswa.web.html.clean lead text =
+  html.copy lead true false (Parser.parse (toHtml text))
 
 {{
 Copy what may be shown from HTML that isn't trusted. Only the elements and
 attributes on the lists get through ({markdown.kept}, {math},
 {{ docLink (docEmbedTermLink do allows) }}). Images become their alternative
 text, relative links become text, and a link says which host it leads to unless
-its text does.
+its text does. A link that `lead` knows is one to a note.
 
 `excerpts` is for the blocks of HTML that {markdown.blocks} put aside: each is
 read on its own and put in a box. One can't have others in it.
 }}
-suswa.web.html.copy : Boolean -> Boolean -> [Html] ->{Parser} [Safe]
-suswa.web.html.copy excerpts inTable nodes =
+suswa.web.html.copy :
+  (Text -> Optional Place) -> Boolean -> Boolean -> [Html] ->{Parser} [Safe]
+suswa.web.html.copy lead excerpts inTable nodes =
   use Boolean not
   use List :+
   use Optional map
@@ -1285,7 +1347,7 @@ suswa.web.html.copy excerpts inTable nodes =
         if excerpts && name === "div" then
           attribute "data-excerpt" e@attributes
         else None
-      through _ = out List.++ copy excerpts inTable e@inside
+      through _ = out List.++ copy lead excerpts inTable e@inside
       if Set.contains name dropped then out
       else
         if name === "img" then
@@ -1298,7 +1360,7 @@ suswa.web.html.copy excerpts inTable nodes =
         else
           match excerpt with
             Some raw ->
-              inside = copy false false (Parser.parse raw)
+              inside = copy (_ -> None) false false (Parser.parse raw)
               if trim (textOf inside) === "" then out
               else out :+ tag "div" [("class", "excerpt")] inside
             None ->
@@ -1310,7 +1372,7 @@ suswa.web.html.copy excerpts inTable nodes =
                   match e@link with
                     Some (Link.Link l)| List.contains
                       l@scheme ["http", "https", "mailto"]  ->
-                      inside = copy excerpts inTable e@inside
+                      inside = copy lead excerpts inTable e@inside
                       place =
                         if Text.contains l@host (textOf inside) then []
                         else [span "host" (" (" Text.++ l@host Text.++ ")")]
@@ -1323,13 +1385,22 @@ suswa.web.html.copy excerpts inTable nodes =
                             , ("rel", "noopener noreferrer nofollow")
                             ])
                           (inside List.++ place)
-                    _ -> through()
+                    _ ->
+                      match Optional.flatMap
+                        lead (attribute "href" e@attributes) with
+                        Some to ->
+                          out
+                            :+ Cited
+                              false
+                              to
+                              (textOf (copy lead excerpts inTable e@inside))
+                        None -> through()
                 else
                   copied =
                     Tag
                       { attributes: kept name e@attributes,
                         inside: copy
-                          excerpts (inTable || name === "table") e@inside,
+                          lead excerpts (inTable || name === "table") e@inside,
                         math: e@math,
                         name: name}
                   if name === "table" && not inTable then
@@ -1352,6 +1423,7 @@ test> suswa.web.html.tests.clean =
       with cases
         { Parser.parse t -> resume } -> run do resume [Plain t]
         { a }                        -> a
+    lead = linkTo ""
     el name attributes inside =
       Element
         { attributes: attributes,
@@ -1368,7 +1440,7 @@ test> suswa.web.html.tests.clean =
           name: "a"}
     tag name attributes inside =
       Tag {attributes: attributes, inside: inside, math: false, name: name}
-    is html safe = ensureEqual (run do copy true false html) safe
+    is html safe = ensureEqual (run do copy lead true false html) safe
     is
       [el "P" [("style", "x"), ("dir", "ltr"), ("onclick", "x")] [Plain "a"]]
       [tag "p" [("dir", "ltr")] [Said "a"]]
@@ -1404,6 +1476,9 @@ test> suswa.web.html.tests.clean =
       ]
       [Said "x", Said "y"]
     is
+      [el "a" [("href", "b.md")] [Plain "z"]]
+      [Cited false (Place.Place {from: "", heading: "", note: "b.md"}) "z"]
+    is
       [ el
           "table"
           []
@@ -1424,7 +1499,7 @@ test> suswa.web.html.tests.clean =
     is [el "div" [("data-excerpt", " ")] []] []
     ensureEqual
       (run do
-        copy false false [el "div" [("data-excerpt", "raw")] [Plain "in"]])
+        copy lead false false [el "div" [("data-excerpt", "raw")] [Plain "in"]])
       [tag "div" [] [Said "in"]]
     is
       [ Element
@@ -1445,22 +1520,26 @@ suswa.web.html.textOf nodes =
   use Text ++
   step acc = cases
     Safe.Said t -> acc ++ t
+    Cited _ _ t -> acc ++ t
     Safe.Tag e  -> acc ++ suswa.web.html.textOf e@inside
   List.foldLeft step "" nodes
 
 {{
-Show what {{ docLink (docEmbedTermLink do html.clean) }} made.
+Show what {{ docLink (docEmbedTermLink do html.clean) }} made. `cited` shows a
+link to a note, or a passage of it.
 }}
-suswa.web.html.view : [Safe] -> '{Render g} ()
-suswa.web.html.view nodes =
+suswa.web.html.view :
+  (Boolean -> Place -> Text ->{g, Render g} ()) -> [Safe] -> '{g, Render g} ()
+suswa.web.html.view cited nodes =
   do
     one = cases
       Safe.Said t -> Render.text t
+      Cited embed to words -> cited embed to words
       Safe.Tag e ->
         attrs = List.map (cases (k, v) -> attribute k v) e@attributes
         space = if e@math then MathML else HTML
         Render.fragment space None do
-          Render.element e@name attrs (suswa.web.html.view e@inside)
+          Render.element e@name attrs (suswa.web.html.view cited e@inside)
     List.foreach one nodes
 
 suswa.web.ImageKind.fromMediaType : Text -> Optional ImageKind
@@ -2679,6 +2758,813 @@ suswa.web.markdown.unwrapped =
   markdown.names
     "img picture font center big tt strike nav form fieldset legend label html body address hgroup data output meter progress search menu"
 
+{{
+The address that opens a note in Obsidian.
+}}
+suswa.web.note.address : Text -> Text
+suswa.web.note.address id =
+  use Nat <
+  use Text ++
+  plain c = Char.toNat c < 128 && isAlphaNum c || List.contains c [?-, ?_, ?.]
+  coded t =
+    Text.join
+      ""
+      (List.map
+        (c -> (if plain c then Char.toText c else special c)) (toCharList t))
+  (vault, path) = halves ":" id
+  "obsidian://open?vault=" ++ coded vault ++ "&file=" ++ coded path
+
+{{
+The name of the block that a line ends: `b1` for `Some text ^b1`.
+}}
+suswa.web.note.blockName : Text -> Optional Text
+suswa.web.note.blockName line =
+  last = Optional.getOrElse "" (List.last (Text.split ?\s (trimEnd line)))
+  name = Text.drop 1 last
+  ok c = isAlphaNum c || c === ?-
+  if startsWith "^" last && name !== "" && Text.takeWhile ok name === name then
+    Some name
+  else None
+
+{{
+A callout, given what is in the quote: its kind, whether it is open if it can
+be folded, its title, and the rest.
+}}
+suswa.web.note.callout :
+  [Safe] -> Optional (Text, Optional Boolean, [Safe], [Safe])
+suswa.web.note.callout nodes =
+  use Boolean not
+  use List +: isEmpty
+  use Safe Said Tag
+  isBreak = cases
+    Tag e -> e@name === "br"
+    _     -> false
+  ok c = isAlphaNum c || c === ?- || c === ?_
+  isSpace = cases
+    Said t -> markdown.isBlank t
+    _      -> false
+  match List.dropWhile isSpace nodes with
+    Tag e +: others| e@name === "p"  ->
+      match e@inside with
+        Said t +: rest| startsWith "[!" t  ->
+          (kind, after) = halves "]" (Text.drop 2 t)
+          if kind === "" || Text.takeWhile ok kind !== kind
+            || not (Text.contains "]" t) then None
+          else
+            fold = match Text.head after with
+              Some ?+ -> Some true
+              Some ?- -> Some false
+              _       -> None
+            said = trimStart (if isSome fold then Text.drop 1 after else after)
+            (more, body) = List.span (n -> not (isBreak n)) rest
+            title = if said === "" then more else Said said +: more
+            named =
+              if isEmpty title then
+                [ Said
+                    (Text.toUppercase (Text.take 1 kind)
+                      Text.++ Text.drop 1 kind)
+                ]
+              else title
+            first =
+              if isEmpty body then [] else [Tag e@{inside: List.drop 1 body}]
+            Some (Text.toLowercase kind, fold, named, first List.++ others)
+        _ -> None
+    _ -> None
+
+{{
+A reply with links to the notes that it names, and the passages that it shows
+of them: an ID such as `life:travel/Kenya.md`, also as code, `[[ID#Heading]]`,
+and `![[ID#Heading]]` for a passage. What was quoted from elsewhere stays as it
+is.
+}}
+suswa.web.note.cite : [Text] -> [Safe] -> [Safe]
+suswa.web.note.cite vaults nodes =
+  use List any flatMap
+  use Safe Said Tag
+  use Text ++
+  use note ids
+  known t = any (v -> startsWith (v ++ ":") t) vaults
+  make embed inner =
+    match note.place "" inner with
+      Some (to@(Place.Place p), words)| known p@note  ->
+        Some (Cited embed to words)
+      _ -> None
+  one = cases
+    Said t -> links make (ids vaults) t
+    Tag e ->
+      if isApart (Tag e) then
+        match (e@name, e@inside) with
+          ("code", [Said t]) -> [Tag e@{inside: ids vaults t}]
+          _                  -> [Tag e]
+      else
+        inside = flatMap one e@inside
+        embeds =
+          any
+            (cases
+              Cited true _ _ -> true
+              _              -> false) inside
+        if embeds && e@name === "p" then
+          [ Tag
+              e@{name: "div", attributes: [("class", "with")], inside: inside}
+          ]
+        else [Tag e@{inside: inside}]
+    s -> [s]
+  if List.isEmpty vaults then nodes else flatMap one nodes
+
+{{
+What is shown of lines of a note with the ID `id`: Markdown as in a reply
+({html.clean}), and what Obsidian adds to it.
+}}
+suswa.web.note.clean : Text -> [Text] ->{Parser} [Safe]
+suswa.web.note.clean id lines =
+  text = markdown.joined "\n" (note.visible lines)
+  note.dress id (html.clean (linkTo id) text)
+
+{{
+What Obsidian adds to Markdown, in the note with the ID `id`: links to notes,
+callouts, tags and `==highlights==`. Files that aren't notes are named, and an
+embedded note is a link.
+}}
+suswa.web.note.dress : Text -> [Safe] -> [Safe]
+suswa.web.note.dress id nodes =
+  use List +: flatMap
+  use Safe Said Tag
+  tag name attributes inside =
+    Tag {attributes: attributes, inside: inside, math: false, name: name}
+  make _ inner =
+    match note.place id inner with
+      None -> None
+      Some (to@(Place.Place p), words) ->
+        if isFile p@note then
+          Some
+            (tag
+              "span"
+              [("class", "image")]
+              [Said ("[File: " Text.++ note.name p@note Text.++ "]")])
+        else Some (Cited false to words)
+  one = cases
+    Said t -> links make note.marks t
+    Tag e ->
+      if isApart (Tag e) then [Tag e]
+      else
+        use List ++
+        found = if e@name === "blockquote" then callout e@inside else None
+        match found with
+          None -> [Tag e@{inside: flatMap one e@inside}]
+          Some (kind, fold, title, body) ->
+            shown = flatMap one title
+            inside = flatMap one body
+            attributes = [("class", "callout"), ("data-kind", kind)]
+            match fold with
+              None ->
+                [ tag
+                    "div"
+                    attributes
+                    (tag "p" [("class", "callout-title")] shown +: inside)
+                ]
+              Some isOpen ->
+                more = if isOpen then [("open", "")] else []
+                [ tag
+                    "details"
+                    (attributes ++ more)
+                    (tag "summary" [("class", "callout-title")] shown
+                      +: inside)
+                ]
+    s -> [s]
+  flatMap one nodes
+
+{{
+The lines of Markdown, each with whether it is code: in a fenced block, or one
+of its fences.
+}}
+suswa.web.note.fenced : [Text] -> [(Boolean, Text)]
+suswa.web.note.fenced lines =
+  use List :+
+  step = cases
+    (Some marks, out), l ->
+      (if block.closes marks l then None else Some marks, out :+ (true, l))
+    (None, out), l ->
+      match fence l with
+        Some (_, marks, _) -> (Some marks, out :+ (true, l))
+        None               -> (None, out :+ (false, l))
+  Tuple.at2 (List.foldLeft (s l -> step s l) (None, []) lines)
+
+{{
+The first lines, up to about `size` characters, and whether that is all.
+}}
+suswa.web.note.firstLines : Nat -> [Text] -> ([Text], Boolean)
+suswa.web.note.firstLines size lines =
+  use List :+
+  use Nat + >
+  go n out = cases
+    [] -> (out, true)
+    l +: rest ->
+      n' = n + Text.size l + 1
+      if n' > size then
+        if List.isEmpty out then ([Text.take size l], false) else (out, false)
+      else go n' (out :+ l) rest
+  go 0 [] lines
+
+{{
+What is before the first `mark` in a text, and what is after it.
+}}
+suswa.web.note.halves : Text -> Text -> (Text, Text)
+suswa.web.note.halves mark text =
+  Optional.getOrElse (text, "") (inline.until mark text)
+
+{{
+A text with the IDs of notes in it made links. Only what starts with the name
+of one of the `vaults` is an ID.
+}}
+suswa.web.note.ids : [Text] -> Text -> [Safe]
+suswa.web.note.ids vaults text =
+  use List :+
+  use Safe Said
+  use Text size
+  said t out = if t === "" then out else out :+ Said t
+  within vault t =
+    use Text ++
+    mark = vault ++ ":"
+    go before out t =
+      match inline.until mark t with
+        None -> said (before ++ t) out
+        Some (head, after) ->
+          known = before ++ head
+          joined =
+            Optional.fold
+              (do false) (r -> isWord (Tuple.at2 r)) (Text.unsnoc known)
+          match (if joined then None else pathIn after) with
+            None -> go (known ++ mark) out after
+            Some path ->
+              id = mark ++ path
+              to = Place.Place {from: "", heading: "", note: id}
+              go
+                ""
+                (said known out :+ Cited false to id)
+                (Text.drop (size path) after)
+    go "" [] t
+  step nodes vault =
+    List.flatMap
+      (cases
+        Said t -> within vault t
+        s      -> [s]) nodes
+  longest = List.reverse (sortBy size vaults)
+  List.foldLeft step [Said text] longest
+
+{{
+Whether text in an element isn't looked at for links and the like: links, code,
+formulas and what was quoted from elsewhere.
+}}
+suswa.web.note.isApart : Safe -> Boolean
+suswa.web.note.isApart = cases
+  Safe.Tag e ->
+    e@math || List.contains e@name ["a", "pre", "code"]
+      || List.contains ("class", "excerpt") e@attributes
+  _ -> false
+
+{{
+Whether a link in a note leads to a file that isn't a note, by its ending.
+}}
+suswa.web.note.isFile : Text -> Boolean
+suswa.web.note.isFile target =
+  match Text.split ?. (Text.toLowercase target) with
+    _ :+ ending ->
+      List.contains
+        ending
+        (Text.split
+          ?\s
+          "png jpg jpeg gif svg webp bmp avif pdf mp3 wav m4a ogg flac mp4 mov mkv webm canvas base")
+    _ -> false
+
+{{
+A text with its `[[links]]` and `![[embeds]]`. `make` gets whether it is an
+embed, and what is between the brackets. If it makes nothing of that, it stays
+text. `plain` is for the text around them.
+}}
+suswa.web.note.links :
+  (Boolean ->{g2} Text ->{g1} Optional Safe)
+  -> (Text ->{g} [Safe])
+  -> Text
+  ->{g, g1, g2} [Safe]
+suswa.web.note.links make plain text =
+  use List :+
+  use Text drop
+  said t out = if t === "" then out else out List.++ plain t
+  go before out t = match inline.until "[[" t with
+    None               -> said (before Text.++ t) out
+    Some (head, after) ->
+      use Text ++
+      inner = Text.takeWhile (c -> c !== ?[ && c !== ?] && c !== ?\n) after
+      rest = drop (Text.size inner) after
+      embed = endsWith "!" head
+      made = if startsWith "]]" rest then make embed inner else None
+      match made with
+        None   -> go (before ++ head ++ "[[" ++ inner) out rest
+        Some s ->
+          head' = if embed then Text.dropEnd 1 head else head
+          go "" (said (before ++ head') out :+ s) (drop 2 rest)
+  go "" [] text
+
+{{
+Where an address leads that has no scheme, or a vault's name for one: to a
+note, if it ends in `.md`. `from` is the note that it is in.
+}}
+suswa.web.note.linkTo : Text -> Text -> Optional Place
+suswa.web.note.linkTo from address =
+  read t =
+    Optional.getOrElse t (Either.toOptional (unquotePercentEncoded.impl t))
+  (path, heading) = halves "#" address
+  if endsWith ".md" path then
+    Some (Place.Place {from: from, heading: read heading, note: read path})
+  else None
+
+{{
+Give the first heading that is `heading` the ID `note-at`, for the browser to
+go there.
+}}
+suswa.web.note.markHeading : Text -> [Safe] -> [Safe]
+suswa.web.note.markHeading heading nodes =
+  use List ++ +: :+
+  use Safe Tag
+  isIt = cases
+    Tag e ->
+      List.contains e@name ["h1", "h2", "h3", "h4", "h5", "h6"]
+        && sameHeading (html.textOf e@inside) heading
+    _ -> false
+  if heading === "" then nodes
+  else
+    match List.span (n -> Boolean.not (isIt n)) nodes with
+      (before, Tag e +: after) ->
+        before
+          ++ (Tag e@{attributes: e@attributes :+ ("id", "note-at")} +: after)
+      _ -> nodes
+
+{{
+A text of a note with its `==highlights==` and `#tags`.
+}}
+suswa.web.note.marks : Text -> [Safe]
+suswa.web.note.marks text =
+  use List :+
+  use Safe Said
+  use Text takeWhile
+  use inline until
+  tag name attributes t =
+    Safe.Tag
+      {attributes: attributes, inside: [Said t], math: false, name: name}
+  said t out = if t === "" then out else out :+ Said t
+  ok c = isWord c || c === ?- || c === ?/
+  isTag t = takeWhile isDigit t !== t
+  tags before out = cases
+    [] -> said before out
+    piece +: rest ->
+      use Text ++
+      name = takeWhile ok piece
+      free =
+        Optional.fold
+          (do true) (r -> isWhitespace (Tuple.at2 r)) (Text.unsnoc before)
+      if free && isTag name then
+        tags
+          (Text.drop (Text.size name) piece)
+          (said before out :+ tag "span" [("class", "tag")] ("#" ++ name))
+          rest
+      else tags (before ++ "#" ++ piece) out rest
+  tagged t = match Text.split ?# t with
+    first +: rest -> tags first [] rest
+    []            -> []
+  go before out t =
+    match until "==" t with
+      None -> out List.++ tagged (before Text.++ t)
+      Some (head, after) ->
+        match until "==" after with
+          None -> out List.++ tagged (before Text.++ t)
+          Some (inner, rest) ->
+            if trim inner === inner && inner !== "" then
+              go
+                ""
+                (out List.++ tagged (before Text.++ head)
+                  :+ tag "mark" [] inner)
+                rest
+            else go (before Text.++ head Text.++ "==") out after
+  go "" [] text
+
+{{
+The name of a note, without its vault, folder and `.md`.
+}}
+suswa.web.note.name : Text -> Text
+suswa.web.note.name id =
+  path = match inline.until ":" id with
+    Some (_, rest) -> rest
+    None           -> id
+  file = trim (Optional.getOrElse "" (List.last (Text.split ?/ path)))
+  if endsWith ".md" file then Text.dropEnd 3 file else file
+
+{{
+Where an address in Markdown leads, if it is the ID of a note in one of the
+`vaults`.
+}}
+suswa.web.note.ofAddress : [Text] -> Text -> Optional Place
+suswa.web.note.ofAddress vaults address =
+  use Text ++
+  known t = List.any (v -> startsWith (v ++ ":") t) vaults
+  match linkTo "" address with
+    Some to@(Place.Place p) | known p@note -> Some to
+    _                       -> None
+
+{{
+A note's frontmatter, without the lines around it, and the rest of the note.
+}}
+suswa.web.note.parts : Text -> ([Text], [Text])
+suswa.web.note.parts text =
+  ends l = List.contains (trimEnd l) ["---", "..."]
+  lines = Text.split ?\n (replaceAll "\r\n" "\n" text)
+  match lines with
+    first +: rest | trimEnd first === "---" ->
+      match List.span (l -> Boolean.not (ends l)) rest with
+        (front, _ +: body) -> (front, body)
+        _                  -> ([], lines)
+    _             -> ([], lines)
+
+{{
+The path that starts a text, up to the first `.md` that ends a word. `None` if
+there is none on its first line.
+}}
+suswa.web.note.pathIn : Text -> Optional Text
+suswa.web.note.pathIn text =
+  use Nat +
+  use Text drop take
+  apart c = List.contains c (toCharList "\n:|[]<>\"*?`\\")
+  line = Text.takeWhile (c -> Boolean.not (apart c)) (take 300 text)
+  go : Nat -> Optional Text
+  go at =
+    match Text.indexOf ".md" (drop at line) with
+      None -> None
+      Some i ->
+        end = at + i + 3
+        if Optional.fold (do false) isWord (Text.head (drop end text)) then
+          go end
+        else Some (take end line)
+  if startsWith " " line || startsWith ".md" line then None else go 0
+
+{{
+The parts of a link to a note, `Note#Heading|words`: where it leads, and the
+words to show. `from` is the note that it is in, or empty. A link without a
+note leads to a place in the same one.
+}}
+suswa.web.note.place : Text -> Text -> Optional (Place, Text)
+suswa.web.note.place from inner =
+  use Place Place
+  use Text ++
+  (target, words) = halves "|" inner
+  (name, section) = halves "#" target
+  heading = trim (Optional.getOrElse "" (List.last (Text.split ?# section)))
+  shown =
+    if trim words !== "" then trim words
+    else
+      base = note.name name
+      if heading === "" then base
+      else if base === "" then heading else base ++ " > " ++ heading
+  if trim name === "" then
+    if from === "" || heading === "" then None
+    else Some (Place {from: "", heading: heading, note: from}, shown)
+  else Some (Place {from: from, heading: heading, note: trim name}, shown)
+
+{{
+A note's frontmatter, folded.
+}}
+suswa.web.note.properties : [Text] -> [Safe]
+suswa.web.note.properties front =
+  use Safe Said
+  tag name attributes inside =
+    Safe.Tag {attributes: attributes, inside: inside, math: false, name: name}
+  if List.all markdown.isBlank front then []
+  else
+    [ tag
+        "details"
+        [("class", "properties")]
+        [ tag "summary" [] [Said "Properties"]
+        , tag "pre" [] [Said (markdown.joined "\n" front)]
+        ]
+    ]
+
+{{
+Whether two headings are the same, as far as a link tells: letters and digits
+count, their case and what is between them doesn't.
+}}
+suswa.web.note.sameHeading : Text -> Text -> Boolean
+suswa.web.note.sameHeading a b =
+  words t =
+    Text.split
+      ?\s
+      (Text.map (c -> (if isAlphaNum c then c else ?\s)) (Text.toLowercase t))
+      |> List.filter (w -> w !== "")
+  if List.isEmpty (words a) then trim a === trim b else words a === words b
+
+{{
+A section of a note, given the lines of the note: from its heading to the next
+one that isn't below it, or the block with that name (`^name`). Without a
+heading it is the whole note. `None` if there is no such section.
+}}
+suswa.web.note.sectionOf : Text -> [Text] -> Optional [Text]
+suswa.web.note.sectionOf heading lines =
+  use Boolean not
+  use List +: :+
+  use Nat <=
+  use Optional fold
+  use Tuple at1
+  marked = fenced lines
+  level = cases
+    (true, _)  -> None
+    (false, l) -> block.heading l
+  begins l = match level l with
+    Some (_, t) -> sameHeading t heading
+    None        -> false
+  if heading === "" then Some lines
+  else
+    if startsWith "^" heading then
+      name = Text.drop 1 heading
+      go before = cases
+        [] -> None
+        l +: rest ->
+          if markdown.isBlank l then go [] rest
+          else
+            if blockName l === Some name then Some (before :+ l)
+            else go (before :+ l) rest
+      go [] lines
+    else
+      match List.dropWhile (l -> not (begins l)) marked with
+        first +: rest ->
+          top = fold (do 1) at1 (level first)
+          inside l = fold (do true) (h -> not (at1 h <= top)) (level l)
+          Some (List.map Tuple.at2 (first +: List.takeWhile inside rest))
+        []            -> None
+
+test> suswa.web.note.tests.address = 
+  test.verify do
+    test.ensureEqual
+      (note.address "my life:a/Käse & x.md")
+      "obsidian://open?vault=my%20life&file=a%2fK%c3%a4se%20%26%20x.md"
+
+test> suswa.web.note.tests.cite = 
+  test.verify do
+    use Safe Said
+    use note cite
+    use test ensureEqual
+    tag name attributes inside =
+      Safe.Tag
+        {attributes: attributes, inside: inside, math: false, name: name}
+    to heading id = Place.Place {from: "", heading: heading, note: id}
+    id t = Cited false (to "" t) t
+    vaults = ["notes", "life", "work notes"]
+    is t expected = labeled t do ensureEqual (cite vaults [Said t]) expected
+    is
+      "See life:travel/My trip, 1.md, and (work notes:b.md)."
+      [ Said "See "
+      , id "life:travel/My trip, 1.md"
+      , Said ", and ("
+      , id "work notes:b.md"
+      , Said ")."
+      ]
+    is "life:a.mdx.md" [id "life:a.mdx.md"]
+    List.foreach
+      (t -> is t [Said t])
+      [ "wildlife:a.md"
+      , "life: a.md"
+      , "life:a.mdx"
+      , "life:a and b"
+      , "https://a.example/b.md"
+      , "secret:a.md"
+      , "[[secret:a.md]]"
+      , "[[Kenya]]"
+      , "life:\na.md"
+      ]
+    is "[[life:a.md" [Said "[[", id "life:a.md"]
+    is
+      "![[life:a.md#Visa]] and [[life:a|that]]"
+      [ Cited true (to "Visa" "life:a.md") "a > Visa"
+      , Said " and "
+      , Cited false (to "" "life:a") "that"
+      ]
+    same nodes = ensureEqual (cite vaults nodes) nodes
+    same [tag "pre" [] [tag "code" [] [Said "life:a.md"]]]
+    same [tag "div" [("class", "excerpt")] [Said "life:a.md"]]
+    ensureEqual
+      (cite vaults [tag "code" [] [Said "life:a.md"]])
+      [tag "code" [] [id "life:a.md"]]
+    ensureEqual
+      (cite vaults [tag "p" [] [Said "![[life:a.md]]"]])
+      [tag "div" [("class", "with")] [Cited true (to "" "life:a.md") "a"]]
+    ensureEqual (cite [] [Said "life:a.md"]) [Said "life:a.md"]
+    ensureEqual
+      (ofAddress vaults "life:My%20trip.md#Visa")
+      (Some (to "Visa" "life:My trip.md"))
+    ensureEqual (ofAddress vaults "javascript:a.md") None
+
+test> suswa.web.note.tests.dress = 
+  test.verify do
+    use List ++
+    use Safe Said
+    use test ensureEqual
+    tag name attributes inside =
+      Safe.Tag
+        {attributes: attributes, inside: inside, math: false, name: name}
+    p = tag "p" []
+    br = tag "br" [] []
+    link heading note words =
+      Cited
+        false
+        (Place.Place {from: "l:a.md", heading: heading, note: note})
+        words
+    is nodes expected = ensureEqual (note.dress "l:a.md" nodes) expected
+    text t expected = labeled t do is [Said t] expected
+    text
+      "a [[Kenya#Visa|visa]], ![[Plan]] and ![[x/map.png|300]]"
+      [ Said "a "
+      , link "Visa" "Kenya" "visa"
+      , Said ", "
+      , link "" "Plan" "Plan"
+      , Said " and "
+      , tag "span" [("class", "image")] [Said "[File: map.png]"]
+      ]
+    text
+      "#to-do/x C# #1 ==big deal== a == b"
+      [ tag "span" [("class", "tag")] [Said "#to-do/x"]
+      , Said " C# #1 "
+      , tag "mark" [] [Said "big deal"]
+      , Said " a == b"
+      ]
+    is [tag "code" [] [Said "[[x]] #y"]] [tag "code" [] [Said "[[x]] #y"]]
+    callout more = [("class", "callout"), ("data-kind", "warning")] ++ more
+    title = [("class", "callout-title")]
+    is
+      [ tag
+          "blockquote"
+          []
+          [ p
+              [ Said "[!Warning] Mind "
+              , tag "em" [] [Said "it"]
+              , br
+              , Said "[[b]]"
+              ]
+          , p [Said "c"]
+          ]
+      ]
+      [ tag
+          "div"
+          (callout [])
+          [ tag "p" title [Said "Mind ", tag "em" [] [Said "it"]]
+          , p [link "" "b" "b"]
+          , p [Said "c"]
+          ]
+      ]
+    is
+      [tag "blockquote" [] [p [Said "[!warning]-", br, Said "b"]]]
+      [ tag
+          "details"
+          (callout [])
+          [tag "summary" title [Said "Warning"], p [Said "b"]]
+      ]
+    is
+      [tag "blockquote" [] [p [Said "[!x y] b"]]]
+      [tag "blockquote" [] [p [Said "[!x y] b"]]]
+    h = tag "h2" [] [Said "The visa"]
+    ensureEqual
+      (markHeading "the Visa" [p [], h, h])
+      [p [], tag "h2" [("id", "note-at")] [Said "The visa"], h]
+
+test> suswa.web.note.tests.place = 
+  test.verify do
+    p from heading note =
+      Place.Place {from: from, heading: heading, note: note}
+    is from inner expected = 
+      labeled inner do test.ensureEqual (note.place from inner) expected
+    is "l:a.md" "Kenya" (Some (p "l:a.md" "" "Kenya", "Kenya"))
+    is
+      "l:a.md"
+      "travel/Kenya#Trip#Visa"
+      (Some (p "l:a.md" "Visa" "travel/Kenya", "Kenya > Visa"))
+    is
+      "l:a.md"
+      "Kenya#Visa| the visa "
+      (Some (p "l:a.md" "Visa" "Kenya", "the visa"))
+    is "l:a.md" "#^b1" (Some (p "" "^b1" "l:a.md", "^b1"))
+    is
+      ""
+      "l:x/Kenya.md#Visa"
+      (Some (p "" "Visa" "l:x/Kenya.md", "Kenya > Visa"))
+    is "" "#Visa" None
+    is "l:a.md" " " None
+
+test> suswa.web.note.tests.sections = 
+  test.verify do
+    use note parts visible
+    use test ensureEqual
+    text =
+      """
+      ---
+      tags: a
+      ---
+      Intro ^b0
+      
+      # One
+      a
+      ## Two **b**
+      ```
+      # no %%x%%
+      ```
+      x %%hid
+      den
+      %% y
+      
+      first
+      last ^b1
+      # Three
+      end
+      """
+    (front, body) = parts text
+    ensureEqual front ["tags: a"]
+    ensureEqual (List.head body) (Some "Intro ^b0")
+    ensureEqual (parts "---\nno end") ([], ["---", "no end"])
+    ensureEqual
+      (sectionOf "two b" body)
+      (Some
+        [ "## Two **b**"
+        , "```"
+        , "# no %%x%%"
+        , "```"
+        , "x %%hid"
+        , "den"
+        , "%% y"
+        , ""
+        , "first"
+        , "last ^b1"
+        ])
+    ensureEqual (Optional.map List.size (sectionOf "One" body)) (Some 12)
+    ensureEqual (sectionOf "^b1" body) (Some ["first", "last ^b1"])
+    ensureEqual (sectionOf "no %%x%%" body) None
+    ensureEqual (sectionOf "^none" body) None
+    ensureEqual (sectionOf "" ["a"]) (Some ["a"])
+    ensureEqual
+      (visible body)
+      [ "Intro"
+      , ""
+      , "# One"
+      , "a"
+      , "## Two **b**"
+      , "```"
+      , "# no %%x%%"
+      , "```"
+      , "x "
+      , " y"
+      , ""
+      , "first"
+      , "last"
+      , "# Three"
+      , "end"
+      ]
+    ensureEqual (visible ["50 %% of", "x^2"]) ["50 %% of", "x^2"]
+    ensureEqual (firstLines 6 ["ab", "cd", "ef"]) (["ab", "cd"], false)
+    ensureEqual (firstLines 9 ["ab", "cd", "ef"]) (["ab", "cd", "ef"], true)
+    ensureEqual (firstLines 2 ["abc"]) (["ab"], false)
+
+{{
+A line without the name of its block.
+}}
+suswa.web.note.unnamed : Text -> Text
+suswa.web.note.unnamed line = match blockName line with
+  Some name -> trimEnd (Text.dropEnd (Text.size name Nat.+ 1) (trimEnd line))
+  None      -> line
+
+{{
+The lines of a note without what Obsidian doesn't show: `%%comments%%`, and the
+names of blocks (`^name` at the end of a line).
+}}
+suswa.web.note.visible : [Text] -> [Text]
+suswa.web.note.visible lines =
+  use Boolean not
+  use List :+ foldLeft map size
+  use Nat %
+  use Text ++
+  marked = fenced lines
+  cuts = cases
+    (code, l) ->
+      if code || Text.contains "`" l then [l] else splitOnText "%%" l
+  marks = Nat.sum (map (l -> Nat.decrement (size (cuts l))) marked)
+  strip hidden pieces =
+    foldLeft
+      (cases (h, t) -> p -> (not h, if h then t else t ++ p))
+      (hidden, "")
+      pieces
+  step = cases
+    (hidden, out), (code, l) ->
+      pieces = cuts (code, l)
+      if hidden && size pieces === 1 then (hidden, out)
+      else
+        (after, t) = strip hidden pieces
+        (not after, out :+ (if code then l else unnamed t))
+  if marks === 0 || marks % 2 === 1 then
+    map (cases (code, l) -> if code then l else unnamed l) marked
+  else Tuple.at2 (foldLeft (s l -> step s l) (false, []) marked)
+
 suswa.web.Outgoing.decoder : '{Decoder} Outgoing
 suswa.web.Outgoing.decoder = do
   use Decoder text
@@ -2696,12 +3582,12 @@ suswa.web.Outgoing.json = cases
 Who has signed in, and the way out.
 }}
 suswa.web.page.accountView :
-  PageState -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  PageState -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.accountView page =
   do
     use Text ++
     (PageState p) = page
-    leave : '{Update, Host, Held, Parser} ()
+    leave : '{Update, Held, Host, Parser} ()
     leave =
       do page.change cases PageState p -> PageState p@{errand: Some Leaving}
     match p@account with
@@ -2857,7 +3743,8 @@ Do something once the page shows its last change.
 }}
 suswa.web.page.browser.act : Act ->{JS} ()
 suswa.web.page.browser.act what =
-  use JSValue number
+  use Boolean not
+  use JSValue number object
   use browser element
   top e = asFloat! (e :: "getBoundingClientRect" :$ [] :: "top")
   scroll toAnswer =
@@ -2886,16 +3773,26 @@ suswa.web.page.browser.act what =
           , string ""
           , string (asText! (location :: "pathname"))
           ]
+      FocusNote ->
+        panel = element "reader"
+        when (not (isNull panel)) do
+          panel :: "focus"
+            :$> [object [("preventScroll", JSValue.boolean true)]]
+      ShowHeading ->
+        heading = element "note-at"
+        body = element "reader-body"
+        if not (isNull heading) then
+          heading :: "scrollIntoView" :$> [object [("block", string "start")]]
+        else when (not (isNull body)) do body :: "scrollTop" := number 0.0
       Reload -> global "location" :: "reload" :$> []
       Reveal name ->
         element name :: "scrollIntoView"
-          :$> [JSValue.object [("block", string "nearest")]]
+          :$> [object [("block", string "nearest")]]
       ScrollToAnswer -> scroll true
       ScrollToEnd -> scroll false
       ShowPrompt ->
         box = element "context"
-        when (Boolean.not (asBoolean! (box :: "open"))) do
-          box :: "showModal" :$> []
+        when (not (asBoolean! (box :: "open"))) do box :: "showModal" :$> []
   global "setTimeout" :$> [function_ go, number 0.0]
 
 {{
@@ -2916,7 +3813,8 @@ suswa.web.page.browser.ask base call =
         , ("headers", object [("Content-Type", string kind)])
         , ("body", arrayBuffer body)
         ]
-  seconds = if r@path === ["images"] then 60.0 else 20.0
+  slow = List.contains (List.last r@path) [Some "images", Some "notes"]
+  seconds = if slow then 60.0 else 20.0
   limit =
     global "AbortSignal" :: "timeout" :$ [JSValue.number (seconds * 1000.0)]
   options = [("signal", limit), ("redirect", string "error")] List.++ sent
@@ -2998,6 +3896,7 @@ page to open a dropped file, and make a new line for Return.
 suswa.web.page.browser.listen : '{JS} Around
 suswa.web.page.browser.listen =
   do
+    use Boolean not
     use Float - <
     use JS ref
     use JSValue asText boolean
@@ -3058,19 +3957,20 @@ suswa.web.page.browser.listen =
               composing)
             do
             stop event
-            tell SendPressed)
-    on
-      document
-      "paste"
-      (event ->
-        let
-          data = event :: "clipboardData"
+            tell SendPressed
+          open = document :: "querySelector" :$ [string "dialog[open]"]
+          reader = document :: "getElementById" :$ [string "reader"]
           when
-            (Boolean.not (isNull data)
-            && pastesFiles (texts (data :: "types")))
-            do
-            stop event
-            pick data)
+            (asText! (event :: "key") === "Escape" && not composing
+            && isNull open
+            && not (isNull reader))
+            do tell EscapePressed)
+    on
+      document "paste" (event -> let
+        data = event :: "clipboardData"
+        when (not (isNull data) && pastesFiles (texts (data :: "types"))) do
+          stop event
+          pick data)
     on
       window "dragover" (event ->
         when (hasFiles event) do
@@ -3378,7 +4278,7 @@ Change the page. What has to outlive it is kept, and if the reader follows what
 comes in, it scrolls ({PageState.follow}). Nothing happens if nothing changes.
 }}
 suswa.web.page.change :
-  (PageState -> PageState) ->{Update, Host, Held, Parser} ()
+  (PageState -> PageState) ->{Update, Held, Host, Parser} ()
 suswa.web.page.change f =
   use Host act keep
   before = page.current()
@@ -3398,7 +4298,7 @@ suswa.web.page.change f =
 What is in the chat.
 }}
 suswa.web.page.chatView :
-  Text -> PageState -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  Text -> PageState -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.chatView images page =
   do
     use List foreach
@@ -3413,7 +4313,7 @@ suswa.web.page.chatView images page =
       lift (messageView images (Some (InMessage.date m)) (InMessage.text m))
     turn before live t =
       (ClosedTurn c) = t
-      region c@name (turnView images before live t)
+      region c@name (turnView images p@vaults before live t)
     turns before = cases
       []        -> before
       t +: rest ->
@@ -3473,14 +4373,14 @@ suswa.web.page.chatView images page =
 Where a message is written.
 }}
 suswa.web.page.composeView :
-  Text -> PageState -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  Text -> PageState -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.composeView images page =
   do
     use List +:
     use attr id
     use el div
     (PageState p) = page
-    typed : Text ->{Update, Host, Held, Parser} ()
+    typed : Text ->{Update, Held, Host, Parser} ()
     typed words = Host.keep "suswa.draft" (Json.toText (Json.text words))
     form
       [ id "compose"
@@ -3509,7 +4409,7 @@ suswa.web.page.composeView images page =
 What the page says about its connection.
 }}
 suswa.web.page.connectionView :
-  page.Connection -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  page.Connection -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.connectionView connection =
   do
     p [attr.id "link", attribute "role" "status"] do
@@ -3521,7 +4421,7 @@ suswa.web.page.connectionView connection =
           Render.text ("The service refused this device: " Text.++ why)
         Outdated ->
           use Render text
-          reload : '{Update, Host, Held, Parser} ()
+          reload : '{Update, Held, Host, Parser} ()
           reload = do Host.act Reload
           text "The service has a newer version than this page. "
           button [class "text", type' "button", onClick reload] do
@@ -3543,7 +4443,7 @@ The heading over the first turn of a day. `before` is when the turn before it
 closed, and `start` when this one was sent, in Unix milliseconds.
 }}
 suswa.web.page.dayView :
-  Optional Nat -> Nat -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  Optional Nat -> Nat -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.dayView before start =
   do
     use Format Year
@@ -3567,25 +4467,25 @@ suswa.web.page.dayView before start =
 What the page shows to who hasn't signed in, or comes with an invitation.
 }}
 suswa.web.page.doorView :
-  PageState -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  PageState -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.doorView page =
   do
     use Render text
     use attr id
     use page change
     (PageState p) = page
-    start : Errand -> '{Update, Host, Held, Parser} ()
+    start : Errand -> '{Update, Held, Host, Parser} ()
     start errand =
       do
         change cases
           PageState p -> PageState p@{errand: Some errand, doorNote: ""}
-    leave : '{Update, Host, Held, Parser} ()
+    leave : '{Update, Held, Host, Parser} ()
     leave = do
       change cases PageState p -> PageState p@{invite: None, doorNote: ""}
       Host.act DropInvite
     busy = isSome p@errand
     choose :
-      Text -> Errand -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+      Text -> Errand -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
     choose label errand =
       do
         button
@@ -3623,7 +4523,7 @@ suswa.web.page.doorView page =
 {{
 Take a message back that the service refused, to edit it.
 }}
-suswa.web.page.edit : Outgoing ->{Update, Host, Held, Parser} ()
+suswa.web.page.edit : Outgoing ->{Update, Held, Host, Parser} ()
 suswa.web.page.edit message =
   (Outgoing m) = message
   (words, _) = readMessage m@text
@@ -3637,7 +4537,7 @@ Ask the service for the chat. With `anew`, not only for the turns after the
 ones that the page has.
 }}
 suswa.web.page.fetch :
-  Boolean ->{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+  Boolean ->{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
 suswa.web.page.fetch anew =
   use Nat >=
   use page change
@@ -3660,7 +4560,7 @@ Send the messages of the outbox, oldest first. Returns what stopped it, if
 anything did: then the rest is sent later.
 }}
 suswa.web.page.flush :
-  '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} Optional Trouble
+  '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} Optional Trouble
 suswa.web.page.flush = do match nextLetter page.current() with
   None         -> None
   Some message ->
@@ -3676,15 +4576,16 @@ suswa.web.page.flush = do match nextLetter page.current() with
 {{
 What the page does about an event.
 }}
-suswa.web.page.handleEvent : page.Event ->{Update, Host, Held, Parser} ()
+suswa.web.page.handleEvent : page.Event ->{Update, Held, Host, Parser} ()
 suswa.web.page.handleEvent = cases
-  Added files  ->
+  Added files ->
     when (Boolean.not (isLocked page.current())) do
       page.change (PageState.add files)
       Host.act FocusMessage
-  Dragging on  -> page.change cases PageState p -> PageState p@{dragging: on}
+  Dragging on -> page.change cases PageState p -> PageState p@{dragging: on}
   Scrolled end -> page.change cases PageState p -> PageState p@{following: end}
-  SendPressed  -> page.send()
+  EscapePressed -> stopReading()
+  SendPressed -> page.send()
 
 {{
 {type Held}, starting with a page.
@@ -3738,7 +4639,7 @@ suswa.web.page.icon size path stroke =
 Do an errand at the door, and look at the service again.
 }}
 suswa.web.page.knock :
-  Errand -> '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+  Errand -> '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
 suswa.web.page.knock errand =
   do
     use Host ask
@@ -3781,7 +4682,7 @@ suswa.web.page.letterView :
   Text
   -> Boolean
   -> Letter
-  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.letterView images online letter =
   do
     use Render text
@@ -3792,7 +4693,7 @@ suswa.web.page.letterView images online letter =
     match l@delivery with
       Rejected why ->
         p [class "under bad"] do
-          change : '{Update, Host, Held, Parser} ()
+          change : '{Update, Held, Host, Parser} ()
           change = do edit l@message
           text ("Not sent: " ++ why ++ ". ")
           button [class "text", type' "button", onClick change] do text "Edit"
@@ -3831,7 +4732,7 @@ suswa.web.page.messageView :
   Text
   -> Optional Nat
   -> Text
-  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.messageView images at text =
   do
     use List +:
@@ -3850,6 +4751,45 @@ suswa.web.page.messageView images at text =
       when (Boolean.not (List.isEmpty names)) do
         div [class "pics"] do List.foreach one names
       when (words !== "") do div [class "words"] do Render.text words
+
+{{
+A note, or with `part` only the start of the section that is asked for.
+}}
+suswa.web.page.noteView :
+  Boolean -> Place -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.noteView part place =
+  do
+    use Nat +
+    use Render text
+    (tries, setTries) = useState do 0
+    again : '{Update, Held, Host, Parser} ()
+    again = do setTries (n -> n + 1)
+    quiet : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    quiet t = p [class "quiet"] do text t
+    region tries do
+      (Place.Place at) = place
+      (answer, update) = useState do None
+      load : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+      load = do
+        got = Suspend.await (Host.ask (Note at@from at@note))
+        update (_ -> Some got)
+        if part then () else Host.act ShowHeading
+      useEffect load
+      match answer with
+        None -> quiet "Loading the note"
+        Some (Left Trouble.Missing) -> quiet "There is no such note."
+        Some (Left OtherVersion) ->
+          quiet
+            "The service has a newer version than this page. Reload the page."
+        Some (Left _) ->
+          p [class "quiet"] do
+            text
+              "The note can't be read. Obsidian may still be opening the vault. "
+            button [class "text", type' "button", onClick again] do
+              text "Try again"
+        Some (Right found) ->
+          if part then sectionView place found ()
+          else wholeView at@heading found ()
 
 {{
 Add files to the message being written, those that are images and as many as
@@ -3921,7 +4861,9 @@ suswa.web.page.PageState.fail trouble = cases
           open: None,
           problem: None,
           prompt: None,
+          reading: [],
           turns: [],
+          vaults: [],
           waiting: []}
     else PageState p@{connection: connection}
 
@@ -3985,6 +4927,19 @@ or came with an invitation.
 suswa.web.page.PageState.isLocked : PageState -> Boolean
 suswa.web.page.PageState.isLocked = cases
   PageState p -> p@connection === Connection.SignedOut || isSome p@invite
+
+{{
+Whether a turn is the newest one: being worked on, or closed last.
+}}
+suswa.web.page.PageState.isNewest : Text -> PageState -> Boolean
+suswa.web.page.PageState.isNewest turn = cases
+  PageState p ->
+    match p@open with
+      Some (OpenView o) -> o@turn === turn
+      None              ->
+        match List.last p@turns with
+          Some (ClosedTurn t) -> t@name === turn
+          None                -> false
 
 {{
 The outbox as the browser keeps it: the messages that the service hasn't
@@ -4069,11 +5024,13 @@ suswa.web.page.PageState.new outbox shots =
       outbox: outbox,
       problem: None,
       prompt: None,
+      reading: [],
       retrying: false,
       sendWhenStored: false,
       shots: shots,
       since: 0,
       turns: [],
+      vaults: [],
       waiting: []}
 
 {{
@@ -4124,6 +5081,7 @@ suswa.web.page.PageState.receive anew now delivered chat page =
       account: c@account,
       waiting: c@waiting,
       open: c@open,
+      vaults: c@vaults,
       problem: c@problem,
       since: now,
       loaded: true,
@@ -4191,6 +5149,15 @@ suswa.web.page.PageState.takeBack message = cases
         shots: List.map Stored names ++ @shots}
 
 {{
+Open a note, on top of those that are open already.
+}}
+suswa.web.page.PageState.turnTo : Place -> PageState -> PageState
+suswa.web.page.PageState.turnTo place = cases
+  PageState p ->
+    if List.head p@reading === Some place then PageState p
+    else PageState p@{reading: List.take 50 (place List.+: @reading)}
+
+{{
 The messages that wait for an answer. An answer of the service can be older
 than the turns that the page has.
 }}
@@ -4203,10 +5170,46 @@ suswa.web.page.PageState.unanswered = cases
       (m -> Boolean.not (List.contains (updateId m) answered)) p@waiting
 
 {{
+A passage of a note in the reply of `turn`. It is read from the note when it is
+opened. In the newest reply it is open from the start; in older ones it isn't,
+because each one asks Obsidian.
+}}
+suswa.web.page.passageView :
+  Text
+  -> Place
+  -> Text
+  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.passageView turn place words =
+  do
+    use page current
+    (first, _) = useState do isNewest turn current()
+    (opened, setOpened) = useState do isNewest turn current()
+    toggled : Boolean ->{Update, Held, Host, Parser} ()
+    toggled on = if on then setOpened (_ -> true) else ()
+    details
+      [ class "passage"
+    , booleanAttribute "open" first
+    , Render.on "toggle" (boolean.atPath ["target", "open"]) toggled
+    ]
+      do
+      el.summary [] do Render.text words
+      when opened do region place (noteView true place)
+
+{{
+A link to a note, which opens beside the chat.
+}}
+suswa.web.page.placeView :
+  Place -> Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.placeView place words = do
+  go : '{Update, Held, Host, Parser} ()
+  go = do page.read place
+  button [class "cited", type' "button", onClick go] do Render.text words
+
+{{
 Why there is no answer, with a button to try again.
 }}
 suswa.web.page.problemView :
-  Text -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.problemView why = do
   el.div [class "problem"] do
     use Render text
@@ -4214,7 +5217,7 @@ suswa.web.page.problemView why = do
     details [] do
       el.summary [] do text "What went wrong"
       el.p [] do text why
-    again : '{Update, Host, Held, Parser} ()
+    again : '{Update, Held, Host, Parser} ()
     again = do page.change cases PageState p -> PageState p@{retrying: true}
     button [type' "button", onClick again] do text "Try again"
 
@@ -4224,13 +5227,13 @@ The box with what the model was given for a turn.
 suswa.web.page.promptView :
   Text
   -> Optional Text
-  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.promptView images turn =
   do
     use Render text
     use attr id
     use el div
-    closed : '{Update, Host, Held, Parser} ()
+    closed : '{Update, Held, Host, Parser} ()
     closed = do page.change cases PageState p -> PageState p@{prompt: None}
     dialog
       [ id "context"
@@ -4245,6 +5248,55 @@ suswa.web.page.promptView images turn =
       div [id "context-body"] do match turn with
         Some name -> region name (given.view images name)
         None      -> ()
+
+{{
+Open a note beside the chat.
+}}
+suswa.web.page.read : Place ->{Update, Held, Host, Parser} ()
+suswa.web.page.read place =
+  page.change (turnTo place)
+  Host.act FocusNote
+
+{{
+The notes that are open, beside the chat. The one opened last is shown.
+}}
+suswa.web.page.readerView :
+  [Place] -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.readerView reading =
+  do
+    match reading with
+      [] -> ()
+      place +: before ->
+        (Place.Place at) = place
+        use attr id
+        use el div
+        back : '{Update, Held, Host, Parser} ()
+        back =
+          do
+            page.change cases
+              PageState p -> PageState p@{reading: List.drop 1 @reading}
+            Host.act FocusNote
+        control label path act = 
+          button
+            [ type' "button"
+          , attribute "title" label
+          , attribute "aria-label" label
+          , onClick act
+          ]
+            do icon 16 path [("stroke-width", "1.3")] ()
+        aside
+          [ id "reader"
+        , attribute "tabindex" "-1"
+        , attribute "aria-labelledby" "reader-title"
+        ]
+          do
+          div [id "reader-head"] do
+            when (Boolean.not (List.isEmpty before)) do
+              control "Back to the note before" "M10 3L5 8l5 5" back
+            h2 [id "reader-title"] do Render.text (note.name at@note)
+            control "Close the note" "M4 4l8 8M12 4l-8 8" stopReading
+          div [id "reader-body"] do
+            region (List.size before, place) (noteView false place)
 
 {{
 A message's words, and the names of the pictures in its last lines.
@@ -4271,13 +5323,13 @@ suswa.web.page.reasoningView :
   Text
   -> Boolean
   -> Text
-  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.reasoningView turn live text =
   do
     use Text ++
     use el div
     name = "reasoning-" ++ turn
-    opened : Boolean ->{Update, Host, Held, Parser} ()
+    opened : Boolean ->{Update, Held, Host, Parser} ()
     opened on =
       if on then
         page.change cases PageState p -> PageState p@{following: false}
@@ -4301,20 +5353,30 @@ suswa.web.page.reasoningView turn live text =
         div [] do Render.text text
 
 {{
-A reply ({html.clean}).
+The reply of `turn` ({html.clean}), with links to the notes in `vaults` that it
+names ({note.cite}).
 }}
 suswa.web.page.replyView :
-  Text -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
-suswa.web.page.replyView text = do
-  el.div [class "reply"] do
-    safe = useMemo do html.clean text
-    html.view safe ()
+  [Text]
+  -> Text
+  -> Text
+  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.replyView vaults turn text =
+  do
+    el.div [class "reply"] do
+      safe = useMemo do note.cite vaults (html.clean (ofAddress vaults) text)
+      html.view
+        (embed place words ->
+          (if embed then passageView turn place words ()
+          else placeView place words ()))
+        safe
+        ()
 
 {{
 Start again a turn that was given up.
 }}
 suswa.web.page.retry :
-  '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+  '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
 suswa.web.page.retry = do
   use page change
   set on = change cases PageState p -> PageState p@{retrying: on}
@@ -4328,7 +5390,7 @@ suswa.web.page.retry = do
 Send what there is to send, ask for news, and wait.
 }}
 suswa.web.page.round :
-  '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+  '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
 suswa.web.page.round = do
   match page.flush() with
     None         -> page.fetch false
@@ -4349,9 +5411,35 @@ suswa.web.page.scrollTarget at full answer =
   Float.max at end
 
 {{
+The start of a section of a note, and a link to the rest.
+}}
+suswa.web.page.sectionView :
+  Place -> NoteView -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.sectionView place found =
+  do
+    (Place.Place at) = place
+    (NoteView n) = found
+    (known, isAll, shown) =
+      useMemo do
+        (_, body) = note.parts n@text
+        cut = sectionOf at@heading body
+        (lines, isAll) = firstLines 1500 (Optional.getOrElse body cut)
+        (isSome cut, isAll, note.clean n@id lines)
+    when (Boolean.not known) do
+      p [class "quiet"] do
+        Render.text "The note has no such section. This is how it starts:"
+    el.div
+      [class "reply"] (html.view (_ to words -> placeView to words ()) shown)
+    p [class "quiet"] do
+      placeView
+        place
+        (if isAll then "Open the note" else "Cut short. Open the note")
+        ()
+
+{{
 Send the message being written.
 }}
-suswa.web.page.send : '{Update, Host, Held, Parser} ()
+suswa.web.page.send : '{Update, Held, Host, Parser} ()
 suswa.web.page.send = do
   use Host act
   use List size
@@ -4371,16 +5459,16 @@ suswa.web.page.send = do
 A picture of the message being written.
 }}
 suswa.web.page.shotView :
-  Text -> Shot -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  Text -> Shot -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.shotView images shot =
   do
     use Text ++
-    remove : '{Update, Host, Held, Parser} ()
+    remove : '{Update, Held, Host, Parser} ()
     remove = do
       page.change (PageState.drop shot "")
       Host.act FocusMessage
     arrive :
-      Nat -> '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+      Nat -> '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
     arrive file = do upload file
     isLoading = match shot with
       Loading _ -> true
@@ -4424,6 +5512,14 @@ suswa.web.page.start base element =
   mount element provider (page.view base)
 
 {{
+Close the notes, and go back to the message being written.
+}}
+suswa.web.page.stopReading : '{Update, Held, Host, Parser} ()
+suswa.web.page.stopReading = do
+  page.change cases PageState p -> PageState p@{reading: []}
+  if hasKeyboard then Host.act FocusMessage else ()
+
+{{
 The answer of a {type Stand} to a call, and the call as text.
 }}
 suswa.web.page.tests.answer : Stand -> Call a -> (Text, Either Trouble a)
@@ -4435,6 +5531,7 @@ suswa.web.page.tests.answer stand call =
     Read None -> ("read", s@chat)
     Read (Some t) -> ("read " ++ t, s@chat)
     Prompt t -> ("prompt " ++ t, s@given)
+    Note from name -> ("note " ++ from ++ " " ++ name, s@note)
     Send (Outgoing m) -> ("send " ++ m@key ++ " " ++ m@text, s@sent)
     Retry -> ("retry", Right())
     Call.Keep _ _ -> ("keep", s@stored)
@@ -4459,7 +5556,12 @@ suswa.web.page.tests.chat :
   [ClosedTurn] -> [InMessage] -> Optional OpenView -> ChatView
 suswa.web.page.tests.chat turns waiting open =
   ChatView
-    {account: None, open: open, problem: None, turns: turns, waiting: waiting}
+    { account: None,
+      open: open,
+      problem: None,
+      turns: turns,
+      vaults: [],
+      waiting: waiting}
 
 {{
 A closed turn, `t<n>`, of day `n`.
@@ -4562,6 +5664,51 @@ suswa.web.page.tests.open reasoning text =
       text: text,
       turn: "t90"}
 
+test> suswa.web.page.tests.opensNotes =
+  use List takeEnd
+  use test ensureEqual
+  use tests seen set
+  chat reply =
+    (ChatView c) = page.tests.chat [tests.closed 1 "hi" reply] [] None
+    ChatView c@{vaults: ["life"]}
+  text =
+    """
+    ---
+    tag: x
+    ---
+    # Flight
+    soon ^b
+    # Visa
+    It is 4711, see [[Cheese|the cheese]].
+    
+    """
+  play [] (stand (chat "See life:travel/Kenya.md, not else:a.md.")) do
+    set cases
+      Stand s ->
+        Stand
+          s@{note: Right (NoteView {id: "life:travel/Kenya.md", text: text})}
+    press "life:travel/Kenya.md"
+    List.foreach
+      (shows true)
+      [ "life:travel/Kenya.md Open in Obsidian"
+      , "Propertiestag: x"
+      , "<h1>Flight</h1><p>soon</p><h1>Visa</h1>"
+      ]
+    (Stand s) = seen()
+    ensureEqual (takeEnd 1 s@asked) ["note  life:travel/Kenya.md"]
+    ensureEqual (takeEnd 2 s@acts) [FocusNote, ShowHeading]
+    press "the cheese"
+    (Stand s) = seen()
+    ensureEqual (takeEnd 1 s@asked) ["note life:travel/Kenya.md Cheese"]
+    set cases Stand s -> Stand s@{note: Left Trouble.Unreachable}
+    press "Back to the note before"
+    shows true "The note can't be read."
+    set cases Stand s -> Stand s@{note: Left Trouble.Missing}
+    press "Try again"
+    shows true "There is no such note."
+    tests.tell EscapePressed
+    shows false "There is no such note."
+
 test> suswa.web.page.tests.pictures = 
   play [] (stand (page.tests.chat [] [] None)) do
     use Stream toList
@@ -4600,7 +5747,7 @@ pictures.
 suswa.web.page.tests.play :
   [Letter]
   -> Stand
-  -> '{Exception, Each, Random, TestUI {Host, Held, Stage, Parser}} ()
+  -> '{Exception, Each, Random, TestUI {Held, Stage, Host, Parser}} ()
   -> [Result]
 suswa.web.page.tests.play letters stand body =
   playFrom (PageState.new letters []) stand body
@@ -4611,19 +5758,19 @@ The same for a page that starts in this state.
 suswa.web.page.tests.playFrom :
   PageState
   -> Stand
-  -> '{Exception, Each, Random, TestUI {Host, Held, Stage, Parser}} ()
+  -> '{Exception, Each, Random, TestUI {Held, Stage, Host, Parser}} ()
   -> [Result]
 suswa.web.page.tests.playFrom first stand body =
-  provider : Provider (Scope s) {Host, Held, Stage, Parser}
+  provider : Provider (Scope s) {Held, Stage, Host, Parser}
   provider = holding first <&> stage stand
   app.verify provider do
-    ui : '{Host, Held, Stage, Parser, Render {Host, Held, Stage, Parser}} ()
+    ui : '{Held, Stage, Host, Parser, Render {Held, Stage, Host, Parser}} ()
     ui = coerceAbilities (page.view "/v/x/")
     TestUI.render ui
     body()
 
 suswa.web.page.tests.press :
-  Text ->{Exception, TestUI {Host, Held, Stage, Parser}} ()
+  Text ->{Exception, TestUI {Held, Stage, Host, Parser}} ()
 suswa.web.page.tests.press label =
   isIt n =
     hasTagName "button" n
@@ -4660,6 +5807,7 @@ test> suswa.web.page.tests.retries =
         open: None,
         problem: Some "engine down",
         turns: [],
+        vaults: [],
         waiting: [tests.message 1 "hi"]}
   play [] (stand problem) do
     shows
@@ -4672,7 +5820,7 @@ test> suswa.web.page.tests.retries =
 {{
 The page's rest ends, and it asks the service again.
 }}
-suswa.web.page.tests.ring : '{TestUI {Host, Held, Stage, Parser}} ()
+suswa.web.page.tests.ring : '{TestUI {Held, Stage, Host, Parser}} ()
 suswa.web.page.tests.ring = do evaluate do Stage.ring
 
 test> suswa.web.page.tests.scrolls = test.verify do
@@ -4685,7 +5833,7 @@ test> suswa.web.page.tests.scrolls = test.verify do
 {{
 What the {type Stand} has now.
 }}
-suswa.web.page.tests.seen : '{TestUI {Host, Held, Stage, Parser}} Stand
+suswa.web.page.tests.seen : '{TestUI {Held, Stage, Host, Parser}} Stand
 suswa.web.page.tests.seen = do evaluate do Stage.seen
 
 test> suswa.web.page.tests.sends = 
@@ -4718,11 +5866,11 @@ test> suswa.web.page.tests.sends =
     ensureEqual (List.size (Stream.toList (findAll (hasClass "mine")))) 1
 
 suswa.web.page.tests.set :
-  (Stand -> Stand) ->{TestUI {Host, Held, Stage, Parser}} ()
+  (Stand -> Stand) ->{TestUI {Held, Stage, Host, Parser}} ()
 suswa.web.page.tests.set f = evaluate do Stage.set f
 
 suswa.web.page.tests.shows :
-  Boolean -> Text ->{Exception, TestUI {Host, Held, Stage, Parser}} ()
+  Boolean -> Text ->{Exception, TestUI {Held, Stage, Host, Parser}} ()
 suswa.web.page.tests.shows yes t =
   all = innerText dom
   test.ensureEqual (Text.contains t all, t, all) (yes, t, all)
@@ -4765,6 +5913,35 @@ test> suswa.web.page.tests.showsChat =
     ensureEqual (List.last s@acts) (Some ScrollToAnswer)
     shows true "<p>Written</p>next one"
     ensureEqual (List.size (Stream.toList (findAll (hasClass "turn")))) 4
+
+test> suswa.web.page.tests.showsPassages =
+  use Json object
+  use test ensureEqual
+  use tests seen
+  chat turns =
+    (ChatView c) = page.tests.chat turns [] None
+    ChatView c@{vaults: ["life"]}
+  turn n = tests.closed n "hi" "![[life:Kenya#Visa]]"
+  text =
+    """
+    # Flight
+    soon
+    # Visa
+    It is 4711.
+    
+    """
+  asked = cases Stand s -> List.filter (startsWith "note ") s@asked
+  play [] (stand (chat [turn 1, turn 2])) do
+    ensureEqual (asked seen()) ["note  life:Kenya"]
+    tests.set cases
+      Stand s ->
+        Stand s@{note: Right (NoteView {id: "life:Kenya.md", text: text})}
+    box = dom.find (hasClass "passage")
+    triggerEvent
+      box "toggle" (object [("target", object [("open", Json.boolean true)])])
+    ensureEqual (asked seen()) ["note  life:Kenya", "note  life:Kenya"]
+    shows true "Kenya > Visa<h1>Visa</h1><p>It is 4711.</p>Open the note"
+    shows false "Flight"
 
 test> suswa.web.page.tests.showsPrompt = 
   play [] (stand (page.tests.chat [tests.closed 1 "hi" "Hello"] [] None)) do
@@ -4870,7 +6047,7 @@ test> suswa.web.page.tests.signsOutByItself =
 The abilities of the page, answered from a {type Stand}. HTML isn't read: what
 is shown of a reply is its HTML as text.
 }}
-suswa.web.page.tests.stage : Stand -> Provider i {Host, Stage, Parser}
+suswa.web.page.tests.stage : Stand -> Provider i {Stage, Host, Parser}
 suswa.web.page.tests.stage first =
   use Either mapRight
   use List :+
@@ -4880,8 +6057,8 @@ suswa.web.page.tests.stage first =
   use Tuple at1
   handler :
     Stand
-    -> abilities.Request {Host, Stage, Parser} ()
-    ->{i, Schedule i {h, Host, Stage, Parser}} ()
+    -> abilities.Request {Stage, Host, Parser} ()
+    ->{i, Schedule i {h, Stage, Host, Parser}} ()
   handler stand =
     (Stand s) = stand
     cases
@@ -4954,6 +6131,7 @@ suswa.web.page.tests.stand chat =
       given: Right given.tests.shown,
       kept: [],
       listening: None,
+      note: Left Trouble.Missing,
       now: 12 * 86400000,
       pause: 0,
       redrawn: Right (Png, 0xs00),
@@ -4988,7 +6166,7 @@ test> suswa.web.page.tests.staysWithReader =
 Something happens to the page.
 }}
 suswa.web.page.tests.tell :
-  page.Event ->{TestUI {Host, Held, Stage, Parser}} ()
+  page.Event ->{TestUI {Held, Stage, Host, Parser}} ()
 suswa.web.page.tests.tell e = evaluate do Stage.tell e
 
 test> suswa.web.page.tests.troubles = 
@@ -5026,11 +6204,12 @@ becomes a closed one in place, so what the reader opened in it stays open.
 }}
 suswa.web.page.turnView :
   Text
+  -> [Text]
   -> Optional Nat
   -> Boolean
   -> ClosedTurn
-  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
-suswa.web.page.turnView images before live turn =
+  -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.turnView images vaults before live turn =
   do
     use Boolean not
     use InMessage date
@@ -5039,7 +6218,7 @@ suswa.web.page.turnView images before live turn =
     start = match t@messages with
       m +: _ -> date m * 1000
       _      -> t@closedAt
-    show : '{Update, Host, Held, Parser} ()
+    show : '{Update, Held, Host, Parser} ()
     show = do
       page.change cases PageState p -> PageState p@{prompt: Some t@name}
       Host.act ShowPrompt
@@ -5066,7 +6245,7 @@ suswa.web.page.turnView images before live turn =
         Some r | r !== "" -> reasoningView t@name live r ()
         _      -> ()
       match t@reply with
-        Some r| r !== ""  -> replyView r ()
+        Some r| r !== ""  -> replyView vaults t@name r ()
         _ ->
           when (not live) do
             el.p [class "none"] do
@@ -5076,7 +6255,7 @@ suswa.web.page.turnView images before live turn =
 Store a picked file, and send the message if that waited for it.
 }}
 suswa.web.page.upload :
-  Nat ->{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+  Nat ->{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
 suswa.web.page.upload file =
   use Suspend await
   use Text ++
@@ -5102,16 +6281,16 @@ The page. `base` is where the service answers this version of it, `/` or
 `/v/<version>/`.
 }}
 suswa.web.page.view :
-  Text -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.view base =
   do
     use Text ++
     images = base ++ "images/"
     page = useSingleton (a -> Held.access a)
     (PageState p) = page
-    begin : '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+    begin : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
     begin = do page.begin()
-    listen : '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+    listen : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
     listen = do handleEvent (Suspend.await Host.nextEvent)
     useEffect begin
     useEffect do forever page.round
@@ -5128,7 +6307,28 @@ suswa.web.page.view base =
     when (isLocked page) do doorView page ()
     chatView images page ()
     composeView images page ()
+    readerView p@reading ()
     promptView images p@prompt ()
+
+{{
+All of a note, with the way to it in Obsidian.
+}}
+suswa.web.page.wholeView :
+  Text -> NoteView -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.page.wholeView heading found =
+  do
+    use Render text
+    (NoteView n) = found
+    shown = useMemo do
+      use List ++
+      (front, body) = note.parts n@text
+      properties front ++ markHeading heading (note.clean n@id body)
+    p [class "quiet"] do
+      use Text ++
+      text (n@id ++ " ")
+      a [attribute "href" (note.address n@id)] do text "Open in Obsidian"
+    el.div
+      [class "reply"] (html.view (_ to words -> placeView to words ()) shown)
 
 {{
 How the page says for how long a turn has been worked on.
@@ -5154,11 +6354,11 @@ suswa.web.page.workText since now = cases
 For how long the open turn has been worked on, second by second.
 }}
 suswa.web.page.workView :
-  Nat -> OpenView -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+  Nat -> OpenView -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.workView since open = do
   el.div [class "work", attribute "aria-live" "off"] do
     (now, setNow) = useState do Host.now
-    tick : '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+    tick : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
     tick = do
       Suspend.await (Host.sleep 1000)
       n = Host.now
@@ -5185,8 +6385,8 @@ suswa.web.page.writeMessage words names =
   Text.join "\n" (List.filter (l -> l !== "") lines)
 
 {{
-A chat for {pageMain}: the answer to each message is that message, first in
-part while the turn is open.
+A chat for {{ docLink (docEmbedTermLink do pageMain) }}: the answer to each
+message is that message, first in part while the turn is open.
 }}
 suswa.web.tests.echo :
   '{IO} (∀ a. Nat -> Call a ->{IO, Exception} Either Refusal a)
@@ -5244,11 +6444,15 @@ suswa.web.tests.echo =
               open: view,
               problem: None,
               turns: List.filter isNew (read turns),
+              vaults: ["life"],
               waiting: waiting})
       Send m ->
         write count (read count + 1)
         write open (Some m)
         Right()
+      Note _ name ->
+        Right
+          (NoteView {id: "life:" ++ note.name name ++ ".md", text: noteText})
       Prompt _ -> Right given.tests.shown
       Retry -> Right()
       Call.Keep _ b ->
@@ -5340,6 +6544,18 @@ suswa.web.tests.inChrome headers html serve test =
       _ -> "no result:\n" Text.++ Text.take 5000 page
   printLine log
   testing.check (log === "PASSED") "the page's checks failed"
+
+{{
+A note with what Obsidian adds to Markdown, for
+{{ docLink (docEmbedTermLink do pageMain) }}. It is longer than the panel.
+}}
+suswa.web.tests.noteText : Text
+suswa.web.tests.noteText =
+  use Text ++ repeat
+  "---\ntags: [trip]\n---\n# Flight\n#booked %%not shown%%\n\n> [!warning]- Mind the ==visa==\n> See [[Cheese]]\n\n"
+    ++ repeat 80 "line\n\n"
+    ++ "## The visa ^v\n**4711** <img src=x onerror=alert(1)>\n\n"
+    ++ repeat 80 "line\n\n"
 
 {{
 The page as it ships, from the directory given as the argument and under the
@@ -5492,7 +6708,8 @@ suswa.web.tests.replies.known =
   ]
 
 {{
-Show all of {replies.known}, {attacks} and {replies.slow} in the browser.
+Show all of {replies.known}, {attacks} and {replies.slow} in the browser, the
+last two also as notes, with {{ docLink (docEmbedTermLink do slowNotes) }}.
 Returns what is wrong.
 }}
 suswa.web.tests.replies.run : JSValue ->{JS} [Text]
@@ -5505,10 +6722,15 @@ suswa.web.tests.replies.run box =
     asList!
       (global "Array" :: "from"
         :$ [box :: "querySelectorAll" :$ [string selector]])
-  show : Text ->{JS} Text
-  show md =
+  asReply md = html.clean (_ -> None) md
+  asNote : Text ->{Parser} [Safe]
+  asNote md =
+    note.clean "life:a.md" (Text.split ?\n md)
+      List.++ note.cite ["life"] (html.clean (ofAddress ["life"]) md)
+  show : (Text ->{Parser} [Safe]) -> Text ->{JS} Text
+  show clean md =
     view : '{Parser, Render Parser} ()
-    view = do html.view (html.clean md) ()
+    view = do html.view (_ _ words -> Render.text words) (clean md) ()
     Root.render root view
     asText! (box :: "innerHTML")
       |> replaceAll " rel=\"noopener noreferrer nofollow\"" ""
@@ -5519,15 +6741,15 @@ suswa.web.tests.replies.run box =
   one = cases
     (md, expected) ->
       use Text ++
-      got = show md
+      got = show asReply md
       if got === expected then []
       else [md ++ "\n  got  " ++ got ++ "\n  want " ++ expected]
   bad =
     "script,style,img,svg,iframe,object,embed,link,meta,base,form,input,button,video,audio,template,noscript,[style],[id],[class]:not(.excerpt,.wide,.host,.image),[src],[srcset],[action]"
-  attack md =
+  attack clean md =
     use List map
     use Text ++
-    _ = show md
+    _ = show clean md
     names =
       flatMap
         (e -> map asText! (asList! (e :: "getAttributeNames" :$ [])))
@@ -5552,18 +6774,22 @@ suswa.web.tests.replies.run box =
     if ok then [] else wrong ("attack " ++ md)
   ways a = [a, "text " Text.++ a, "- " Text.++ a, "> " Text.++ a]
   clock _ = asFloat! (global "performance" :: "now" :$ [])
-  slow md =
+  slow clean md =
     use Float - <
     use Text ++
     began = clock()
-    _ = show md
+    done = JS.catchRuntimeErrors do show clean md
     took = clock() - began
-    if took < 4000.0 then []
-    else ["took " ++ Float.toText took ++ " ms: " ++ take 12 md]
+    if Either.isLeft done then ["failed: " ++ take 12 md]
+    else
+      if took < 4000.0 then []
+      else ["took " ++ Float.toText took ++ " ms: " ++ take 12 md]
   found =
     flatMap one replies.known
-      List.++ flatMap attack (flatMap ways attacks)
-      List.++ flatMap slow replies.slow
+      List.++ flatMap (attack asReply) (flatMap ways attacks)
+      List.++ flatMap (attack asNote) (flatMap ways attacks)
+      List.++ flatMap (slow asReply) replies.slow
+      List.++ flatMap (slow asNote) (replies.slow List.++ slowNotes)
   if isEmpty (asList! (global "window" :: "ran")) then found
   else found :+ "an attack ran a script"
 
@@ -5594,6 +6820,28 @@ suswa.web.tests.replies.slow =
   ]
 
 {{
+Notes that would take very long if the time grew with the square of the length.
+}}
+suswa.web.tests.replies.slowNotes : [Text]
+suswa.web.tests.replies.slowNotes =
+  use Text repeat
+  [ repeat 20000 "[["
+  , repeat 10000 "[[a]] "
+  , repeat 10000 "life:a "
+  , repeat 10000 "life:a.mdx"
+  , repeat 10000 "life:a.md "
+  , repeat 20000 "=="
+  , repeat 10000 "== a"
+  , repeat 10000 "==a== "
+  , repeat 1000 "#a "
+  , repeat 20000 "#1 "
+  , repeat 20000 "%%a"
+  , repeat 5000 "a %%\n"
+  , repeat 5000 "> [!a]\n"
+  , repeat 5000 "a ^b\n"
+  ]
+
+{{
 How the page shows replies, attacks and hostile sizes included, in headless
 Chrome: {replies.run}. There is no content policy here, so that what would run
 does.
@@ -5609,8 +6857,10 @@ Use the page as a person would. Returns what is wrong.
 }}
 suswa.web.tests.visit : JSValue ->{Exception, JS, Async} [Text]
 suswa.web.tests.visit _ =
+  use Boolean not
+  use Float < >
   use JSValue boolean new! number object
-  use List contains isEmpty map size unsafeAt
+  use List isEmpty map size unsafeAt
   document = global "document"
   window = global "window"
   all selector =
@@ -5665,7 +6915,8 @@ suswa.web.tests.visit _ =
   ensure what ok =
     if ok then ()
     else raiseGeneric what (asText! (document :: "body" :: "innerHTML"))
-  until "the page" do contains "Say something to start." (texts "#empty p")
+  until "the page" do
+    List.contains "Say something to start." (texts "#empty p")
   write "Hello **there** 😀 <img src=x onerror=alert(1)>"
   enter()
   until "the message box to be empty" do
@@ -5673,7 +6924,7 @@ suswa.web.tests.visit _ =
   until "the open turn" do
     size (all ".turn .reply") === 1 && size (all ".work") === 1
   click ".reasoning summary"
-  until "the answer" do Boolean.not (isEmpty (all ".given"))
+  until "the answer" do not (isEmpty (all ".given"))
   ensure
     "the reasoning closed with the turn"
     (asBoolean! (first ".reasoning" :: "open"))
@@ -5717,13 +6968,51 @@ suswa.web.tests.visit _ =
       && isEmpty (all ".shot"))
   click ".given"
   until "the prompt" do
-    contains "Grüße 🙂" (map (t -> Text.takeEnd 7 t) (texts "#context .part"))
+    List.contains
+      "Grüße 🙂" (map (t -> Text.takeEnd 7 t) (texts "#context .part"))
   ensure "the box isn't open" (asBoolean! (first "#context" :: "open"))
   click "#context summary"
   ensure
     "a section doesn't open" (asBoolean! (first "#context details" :: "open"))
   first "#context" :: "dispatchEvent" :$> [event "MouseEvent" "click" []]
   until "the box to close" do isEmpty (all "#context summary")
+  write "See life:trip/Kenya.md and\n\n![[life:trip/Kenya.md#The visa]]"
+  click "#send"
+  until "the passage" do texts ".passage strong" === ["4711"]
+  ensure "the passage isn't open" (asBoolean! (first ".passage" :: "open"))
+  ensure "the passage has a picture" (isEmpty (all ".passage img"))
+  number' e name = asFloat! (e :: name)
+  click ".turn .reply > p .cited"
+  until "the note" do
+    texts "#reader-title" === ["Kenya"] && size (all "#reader h1") === 1
+  ensure
+    "the reader isn't focused"
+    (asText! (document :: "activeElement" :: "id") === "reader")
+  ensure
+    "a comment is shown"
+    (not (Text.contains "not shown" (Text.join "" (texts "#reader"))))
+  ensure "wrong tag" (texts "#reader .tag" === ["#booked"])
+  ensure
+    "wrong callout"
+    (texts "#reader details.callout > summary" === ["Mind the visa"]
+      && texts "#reader mark" === ["visa"])
+  click "#reader .callout summary"
+  click "#reader .callout .cited"
+  until "the other note" do texts "#reader-title" === ["Cheese"]
+  click "#reader-head button"
+  until "the first note" do texts "#reader-title" === ["Kenya"]
+  click ".passage > p .cited"
+  until "the heading" do
+    size (all "#note-at") === 1
+      && List.any (e -> number' e "scrollTop" > 100.0) (all "#reader-body")
+  rect e name = asFloat! (e :: "getBoundingClientRect" :$ [] :: name)
+  ensure
+    "the heading isn't in view"
+    (rect (first "#note-at") "top" < rect (first "#reader-body") "bottom"
+      && rect (first "#note-at") "bottom" > rect (first "#reader-body") "top")
+  first "#reader" :: "dispatchEvent"
+    :$> [event "KeyboardEvent" "keydown" [("key", string "Escape")]]
+  until "the note to close" do isEmpty (all "#reader")
   []
 
 {{

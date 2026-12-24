@@ -322,7 +322,7 @@ it, or without `run` the model gets two tools; documents are named `vault:folder
 
 - **Obsidian's own program does the work** ([its documentation](https://obsidian.md/cli)),
   so there is no index of ours. It must be turned on in Obsidian's settings. It
-  talks to the running app and starts it if needed. Only `vaults`, `files total`,
+  talks to the running app and starts it if needed. Only `vaults`, `files`,
   `search` and `read` are called; it could also change notes.
 - **A vault that isn't open gets opened, with a window on the Mac**, when the
   model first searches or reads it. Its answers are wrong until it is open, so
@@ -341,6 +341,9 @@ it, or without `run` the model gets two tools; documents are named `vault:folder
   path whose real location, with symbolic links followed, is outside the vault
   or in such a folder. Search leaves these out too.
 - The program exits with 0 after an error. The handler goes by the output.
+- **A person reads notes on the page** (see [Notes](#notes)), through
+  `Obsidian.whole`. It has the same rules about what can't be read. It finds what a
+  link in a note leads to with `files ext=md` and `knowledge.text.linked`.
 
 ## Web
 
@@ -520,6 +523,7 @@ bazel run //:passkey -- remove <ID>    # also ends its sessions
 | `GET /chats/<number>/after/<turnId>` | `Read`: the same, with only turns newer than that one |
 | `GET /chats/<number>/prompts/<turnId>` | `Prompt`: what the model was given in that turn (see Prompts) |
 | `POST /chats/<number>/messages` `{"key":.., "text":..}` | `Send`: answered once the message is on disk. `key` has 1 to 100 characters |
+| `POST /chats/<number>/notes` `{"from":.., "note":..}` | `Note`: a note's ID and Markdown. `note` is its ID, or if `from` is the ID of a note, what a link in that one says |
 | `POST /chats/<number>/retry` `{}` | `Retry`: starts a given-up turn again |
 | `POST /images`, a PNG or JPEG file as `image/png` or `image/jpeg` | `Keep`: the image's name. At most 10 MB (413). 501 if the model can't see images |
 | `POST /auth/challenge` `{}` | `Challenge`: something to sign |
@@ -585,6 +589,7 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
 | `suswa.web.Call` | what the page and the service say to each other (see HTTP) |
 | `suswa.web.markdown` | a reply's Markdown as HTML, which isn't safe yet |
 | `suswa.web.html` | what may be shown of it |
+| `suswa.web.note` | links to notes, and what Obsidian adds to Markdown |
 | `suswa.web.page.PageState` | all that the page knows, and pure functions that change it |
 | `suswa.web.page.Host` | what the page needs from around it, as an ability |
 | `suswa.web.page.view` | what it shows |
@@ -618,6 +623,29 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
   when the reader scrolls away or opens the reasoning.
 - An open turn and the closed one it becomes are the same element, so what the
   reader opened stays open.
+
+### Notes
+
+A note that a reply names opens beside the chat, or over it on a narrow screen. It can
+only be read.
+
+- **In a reply** (`note.cite`), the ID of a note in one of `SUSWA_VAULTS` is a link, also
+  in code, as `[[ID#Heading]]` and as the address of a Markdown link. An ID of another
+  vault stays text, and so does everything in quoted HTML.
+- **A passage** is `![[ID#Heading]]`. The page reads that section from the note, up to
+  about 1500 characters, so it is what the note says now and not the model's copy.
+  `#^name` is a block, and without a heading it is how the note starts. The passages of
+  the newest reply are open; older ones are read when they are opened, because each asks
+  Obsidian. The model is told about IDs and passages (`loopConfigWith`).
+- **A note's Markdown** goes the same way as a reply's, so nothing in it runs or loads.
+  Then `note.dress` adds links to notes, callouts, tags and highlights. Frontmatter is
+  folded, and `%%comments%%` and the names of blocks are left out. Images and other
+  files are only named, and an embedded note is a link. Dataview, canvas and TeX
+  aren't rendered.
+- **Any note in the listed vaults can be opened**, not only those that the model has read,
+  by who may see the chat. That is one account so far. More accounts need a decision
+  about the vaults first (see [Signing in](#signing-in)).
+- A vault that isn't open has to be opened first, so the page waits up to 60 seconds.
 
 ### Writing for the browser
 

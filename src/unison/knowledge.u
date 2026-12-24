@@ -411,6 +411,39 @@ suswa.knowledge.Obsidian.run o budget thunk =
     thunk
 
 {{
+A whole note and its ID, for a person to read: the one with the ID `note`, or
+if `from` isn't empty, the one that the link `note` in the note `from` leads
+to. `None` if there is none that may be read. Only the vaults of `o` are looked
+at, and what {{ docLink (docEmbedTermLink do Obsidian.open) }} can't read isn't
+found here either.
+}}
+suswa.knowledge.Obsidian.whole :
+  Obsidian -> Text -> Text ->{IO, Exception} Optional (DocId, Text)
+suswa.knowledge.Obsidian.whole o from note =
+  use Nat +
+  use Optional map
+  use Text ++
+  cut id =
+    map (i -> (Text.take i id, Text.drop (i + 1) id)) (Text.indexOf ":" id)
+  given =
+    if from === "" then map (cases (v, p) -> (v, "", p)) (cut note)
+    else map (cases (v, p) -> (v, p, note)) (cut from)
+  match given with
+    Some (source, origin, link)| List.contains source (vaults o)  ->
+      _ = internal.ready o source
+      paths = Text.lines (Obsidian.internal.call o source ["files", "ext=md"])
+      match text.linked origin link paths with
+        None -> None
+        Some path ->
+          match inside (internal.root o source) [path] with
+            [] -> None
+            _ ->
+              map
+                (t -> (DocId (source ++ ":" ++ path), t))
+                (internal.note o source path)
+    _ -> None
+
+{{
 Answer {type Knowledge} with two functions. All pages read in one run may have
 at most `budget` characters together, so that reading can't outgrow the model's
 context window.
@@ -448,6 +481,29 @@ suswa.knowledge.run.handler find open left = cases
           "you have read as much as fits in one turn. Answer with what you have"
       handle resume full with handler find open left
     else handle resume r with handler find open (left - size)
+
+test> suswa.knowledge.tests.linked = 
+  test.verify do
+    paths =
+      [ "archive/old/Kenya.md"
+      , "travel/Kenya.md"
+      , "travel/Plan.md"
+      , "work/Kenya.md"
+      , "Plan.md"
+      , "a/v1.2.md"
+      ]
+    is from link expected = 
+      labeled link do test.ensureEqual (text.linked from link paths) expected
+    is "work/x.md" "kenya" (Some "work/Kenya.md")
+    is "x.md" "Kenya" (Some "work/Kenya.md")
+    is "travel/x.md" "Plan" (Some "Plan.md")
+    is "travel/x.md" "./Plan.md" (Some "travel/Plan.md")
+    is "work/x.md" "../travel/Kenya.md" (Some "travel/Kenya.md")
+    is "" "old/Kenya" (Some "archive/old/Kenya.md")
+    is "" "v1.2" (Some "a/v1.2.md")
+    is "" "enya" None
+    is "" "./Kenya" None
+    is "" "" None
 
 test> suswa.knowledge.tests.pages = test.verify do
   use test ensureEqual
@@ -561,6 +617,44 @@ suswa.knowledge.text.heading line =
   rest = Text.dropWhile (c -> c === ?#) line
   n = size line - size rest
   if n >= 1 && n <= 6 && startsWith " " rest then Some (trim rest) else None
+
+{{
+The note that a link leads to, among the paths of a vault's notes. `from` is
+the path of the note it is in, or empty. As in Obsidian, the ending may be
+missing, case doesn't count, and a name without its folder is enough. If there
+are several with the name, the one at the top of the vault comes first, then
+one in the same folder, then the one with the shortest path.
+}}
+suswa.knowledge.text.linked : Text -> Text -> [Text] -> Optional Text
+suswa.knowledge.text.linked from link paths =
+  use List :+
+  use Text ++ join split toLowercase
+  folder = dropLast (split ?/ from)
+  step up part =
+    if part === "." || part === "" then up
+    else if part === ".." then dropLast up else up :+ part
+  isRelative = startsWith "./" link || startsWith "../" link
+  full = List.foldLeft step (if isRelative then folder else []) (split ?/ link)
+  named = toLowercase (join "/" full)
+  wanted = if endsWith ".md" named then named else named ++ ".md"
+  near = toLowercase (join "/" (folder :+ wanted))
+  rank path =
+    use Nat +
+    low = toLowercase path
+    if path === join "/" full then Some (0, path)
+    else
+      if low === wanted then Some (1, path)
+      else
+        if isRelative then None
+        else
+          if low === near then Some (2, path)
+          else
+            if endsWith ("/" ++ wanted) low then
+              Some (3 + Text.size path, path)
+            else None
+  if named === "" then None
+  else
+    Optional.map Tuple.at2 (List.head (List.sort (List.filterMap rank paths)))
 
 {{
 The number, from 1, of the page that line `line` is on.
