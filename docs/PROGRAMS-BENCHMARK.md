@@ -31,6 +31,11 @@ bazel test //:local_programs_nano_test --nocache_test_results --test_output=all 
 - **Right answers**: the answer has the expected words and numbers in it. It isn't
   checked that a program calculated them.
 
+**Reasoning effort** was `low`, the service's default (`SUSWA_EFFORT`), for both
+local models. It is sent as `reasoning_effort`; whether each model server acts on
+it wasn't checked. The Claude subagents were given no effort of their own, and
+which one they ran at wasn't recorded.
+
 The test fails if fewer than half of the first tries run. It prints every
 program that failed, with the error.
 
@@ -84,6 +89,7 @@ This differs from the service, so compare with care:
 
 - All first programs were written together, not in a growing chat.
 - Claude Code's own context has general advice on Unison in it.
+- Their effort isn't known, and may have been higher than `low`.
 - Their times aren't comparable.
 
 Neither needed anything rewritten. Sonnet's one failure was `Nat.drop`, which
@@ -100,6 +106,8 @@ lack is Unison itself.
 
 ## Open questions
 
+- Whether a higher effort gives the local models more first tries that run, and
+  whether that is worth the time.
 - Twelve questions, one run each, are too few to see small improvements. First,
   more questions, with some kept aside, and several runs of each.
 - A check that a program calculated the answer.
