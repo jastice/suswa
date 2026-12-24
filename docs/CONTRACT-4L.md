@@ -204,6 +204,7 @@ left in the repository are removed at the start.
 - Each start of a turn is counted on disk first. After three, the turn is given
   up: `problem` says why, and its messages stay in the inbox until the next
   message or a `retry` opens a turn with them.
+  A turn whose file was already written is closed instead, since it was answered.
 - At start, the service runs every turn that is still open.
 - Summary jobs run one at a time and only start while no turn runs. A job for
   another model than the configured one fails. A failed job is queued again by

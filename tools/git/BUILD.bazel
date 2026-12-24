@@ -5,7 +5,6 @@ sh_test(
     srcs = ["merge_codebase_test.sh"],
     data = [
         "merge-codebase.sh",
-        "//codebase:.unison/v2/unison.sqlite3",
         "//rules_unison:ucm",
     ],
 )
