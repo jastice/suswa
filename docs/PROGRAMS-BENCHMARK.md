@@ -31,10 +31,10 @@ bazel test //:local_programs_nano_test --nocache_test_results --test_output=all 
 - **Right answers**: the answer has the expected words and numbers in it. It isn't
   checked that a program calculated them.
 
-**Reasoning effort** was `low`, the service's default (`SUSWA_EFFORT`), for both
-local models. It is sent as `reasoning_effort`; whether each model server acts on
-it wasn't checked. The Claude subagents were given no effort of their own, and
-which one they ran at wasn't recorded.
+**Reasoning effort** is `low`, the service's default (`SUSWA_EFFORT`), where
+nothing else is said. For another, add `--test_env=SUSWA_EFFORT=medium`.
+`muse-inference` puts it in Glimmer's prompt. Whether ds4 acts on it wasn't checked.
+The Claude subagents were given none; they most likely ran at `medium`.
 
 The test fails if fewer than half of the first tries run. It prints every
 program that failed, with the error.
@@ -77,6 +77,26 @@ they answered. No turn was given up.
   with an `Optional`, and grammar that isn't rewritten, such as list
   comprehensions and `cases x` for `match x with`.
 
+### Effort
+
+Glimmer at three levels, two runs each, in turn, on `075870e`:
+
+| Effort | First tries that ran | Programs that ran | Right answers | Time |
+|---|---|---|---|---|
+| `low` | 8 and 7 of 12 | 17 of 26, 16 of 25 | 12 of 12 | 319 s, 224 s |
+| `medium` | 11 and 10 of 12 | 22 of 27, 19 of 25 | 12 of 12 | 326 s, 307 s |
+| `high` | 12 and 9 of 12 | 24 of 27, 34 of 45 | 12 of 12 | 567 s, 633 s |
+
+- `medium` had more first tries that ran than `low` in both runs, 21 of 24 against
+  15, for about a sixth more time. It needs about as many programs in all, since a
+  few questions still take several.
+- `high` had as many first tries that ran as `medium`, and took about twice as long.
+  Once a program failed it could go on for long: 12 programs for the table of
+  interest, 227 s for mean and median.
+- The model wrote roughly 5,000 tokens in a run at `low`, 9,000 at `medium` and
+  15,000 at `high`.
+- Other builds ran on the machine at times, so the times are rough.
+
 ### The Claude models
 
 They ran as subagents of Claude Code, not in the service. A small program gave
@@ -89,7 +109,8 @@ This differs from the service, so compare with care:
 
 - All first programs were written together, not in a growing chat.
 - Claude Code's own context has general advice on Unison in it.
-- Their effort isn't known, and may have been higher than `low`.
+- Their effort was most likely `medium`, against `low` for the local models in the
+  table above. [Effort](#effort) has Glimmer at `medium`.
 - Their times aren't comparable.
 
 Neither needed anything rewritten. Sonnet's one failure was `Nat.drop`, which
@@ -101,14 +122,17 @@ with `SUSWA_MODEL`, `SUSWA_MODEL_API=anthropic`, `SUSWA_MODEL_URL` and a key.
 
 ## What it means
 
-The instructions are enough for a model that follows them. What the local models
-lack is Unison itself.
+The instructions are enough for a model that follows them. Part of what the local
+models lacked was thought: at `medium` Glimmer's first tries come close to those of
+the Claude models. The rest is Unison itself, mostly in questions with several
+steps.
 
 ## Open questions
 
-- Whether a higher effort gives the local models more first tries that run, and
-  whether that is worth the time.
-- Twelve questions, one run each, are too few to see small improvements. First,
+- Whether `medium` should be the service's default. It also applies to summaries,
+  whose quality and time weren't looked at, and a change makes new ones.
+- Nano at a higher effort.
+- Twelve questions, a run or two each, are too few to see small improvements. First,
   more questions, with some kept aside, and several runs of each.
 - A check that a program calculated the answer.
 - Ways to improve, cheapest first: examples for what still fails, rewriting more,
