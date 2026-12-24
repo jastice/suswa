@@ -6519,8 +6519,7 @@ suswa.web.page.wholeView heading found =
     p [class "quiet"] do
       use Text ++
       text (n@id ++ " ")
-      a [class "button", attribute "href" (note.address n@id)] do
-        text "Open in Obsidian"
+      a [attribute "href" (note.address n@id)] do text "Open in Obsidian"
     el.div
       [class "reply"] (html.view (_ to words -> placeView to words ()) shown)
 
