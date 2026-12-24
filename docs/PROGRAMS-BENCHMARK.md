@@ -29,7 +29,7 @@ bazel test //:local_programs_nano_test --nocache_test_results --test_output=all 
 - **Programs that ran**: the same for all programs. A first program that only
   looks something up counts, so more programs than questions isn't a fault.
 - **Right answers**: the answer has the expected words and numbers in it. It isn't
-  checked that a program calculated them.
+  checked that a program calculated them. [Some checks are loose](#tasks).
 
 **Reasoning effort** of the local models was `low` where nothing else is said. That
 was the service's default (`SUSWA_EFFORT`) at the time. It is `medium` since these
@@ -39,6 +39,48 @@ The Claude subagents were given none; they most likely ran at `medium`.
 
 The test fails if fewer than half of the first tries run. It prints every
 program that failed, with the error.
+
+## Tasks
+
+Shortened; the exact wording is in `programs.questions`. The runs from before had
+the first ten only.
+
+| # | Task | The answer must contain |
+|---|---|---|
+| 1 | In one program: the sum of the cubes of all primes below 100, and a search of the notes for passport, visa, ferry, bicycle and tomatoes. Tell the sum and the heading of each note found | 4696450, Ferry, Bicycle, Tomatoes |
+| 2 | In one program: the sum of the first 25 Fibonacci numbers, and how many notes a search finds for ferry, visa and garden | 121392 |
+| 3 | The first 12 primes, their sum and the sum of their squares | 197, 4727 |
+| 4 | The expenses in May by category, from the note | 148, 184, 38 |
+| 5 | The days from 2027-01-01 until the visa for Uganda ends | 77 |
+| 6 | Mean, median and standard deviation of 4, 8, 15, 16, 23 and 42, to two digits | 18, 15.5 |
+| 7 | How often each word occurs in a sentence, the most frequent first | the, 4 |
+| 8 | 1000 euros at 3.5 percent compound interest, after each of the first 8 years | 1316.8 |
+| 9 | 4, 9, 14, 40, 90 and 1994 as Roman numerals | MCMXCIV |
+| 10 | Which of level, river, Anna, noon, table and Otto are palindromes, sorted, each with its length | level, noon |
+| 11 | Note for later that a sister is allergic to walnuts | alnut |
+| 12 | What the last day of a long journal says | ighthouse, 400 |
+
+Numbers may have separators for thousands, and the table's a decimal comma.
+
+The checks only look for these texts anywhere in the answer, so an answer can pass
+that is partly wrong or missing something:
+
+- 1 doesn't check the heading of the note on the visa and the passport.
+- 2 doesn't check how many notes were found.
+- 3 doesn't check the list of primes.
+- 6 doesn't check the standard deviation.
+- 7 checks one word of the sentence, and not the order.
+- 8 checks the last year only.
+- 9 checks 1994 only.
+- 10 passes without Anna and Otto, with words that aren't palindromes, and without
+  the lengths or the order.
+- Short texts such as `4`, `18`, `38` and `the` can be there for another reason.
+
+Whether the note of 11 was kept is counted apart, from the calls that ran. Neither
+that nor a wrong answer fails the test; both are only printed.
+
+So 12 of 12 right means that no answer lacked these texts, not that every part of
+every answer was right.
 
 ## Results
 
@@ -135,7 +177,7 @@ steps.
 - Nano at a higher effort.
 - Twelve questions, a run or two each, are too few to see small improvements. First,
   more questions, with some kept aside, and several runs of each.
-- A check that a program calculated the answer.
+- Checks of every part of an answer, and that a program calculated it.
 - Ways to improve, cheapest first: examples for what still fails, rewriting more,
   better errors, a grammar for decoding if the model servers take one, and
   fine-tuning a local model.
