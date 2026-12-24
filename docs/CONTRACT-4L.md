@@ -70,6 +70,8 @@ restart would have now. The process, its port and the pages that are open stay.
   named `/v/<id>/app.js` and so on, and its requests go to `/v/<id>/...` too, so
   a page stays with the version it was loaded from. A version that isn't loaded,
   as after a restart, and a path without the prefix get the current one.
+  The browser may keep a file that comes from the version it names, with what it
+  compiled of it. Every other answer has `Cache-Control: no-store`.
 - **Turns.** One version at a time runs turns and summary jobs, because the
   memory repository has one writer. The one before finishes the turn or job it
   is at and closes the repository, then the new one opens it. Pages of both show
@@ -462,7 +464,7 @@ bazel run //:passkey -- remove <ID>    # also ends its sessions
 |---|---|
 | `GET /health` | `{"ok":true}` |
 | `GET /`, `/app.css`, `/app.js`, `/app.wasm`, `/favicon.svg` | the page; no other file is served |
-| any of these paths after `/v/<id>` | the same, from that version (see New versions) |
+| any of these paths after `/v/<id>` | the same, from that version (see New versions). The browser may keep the files, but not the page itself |
 | `GET /images/<name>` | a stored image |
 | `GET /chats/<number>` | `Read`: the chat with its last 50 turns |
 | `GET /chats/<number>/after/<turnId>` | `Read`: the same, with only turns newer than that one |
@@ -576,6 +578,13 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
 - Proscenium is our copy of 0.4.3, the project `proscenium` in `codebase/`
   (`lib.suswa_proscenium_0_4_3` in `suswa`). It numbers the nodes of the page, so it
   doesn't have to find each one by its path. `SuswaChanges` there says more.
+- What costs time is mostly how often a program goes from WebAssembly to JavaScript
+  and back, less what it does there. So look for what is called for each character or
+  line. `Text.filter`, `Text.takeWhile` and `captureAll` go through a text character by
+  character. A pattern that is run on each line belongs in a definition of its own:
+  then it is made once, and not for each line.
+- The first load in a new browser also has to compile the page. Measure it apart from
+  the loads after it, in a new Chrome each time.
 - Proscenium's `Render.on` always calls `preventDefault`. So a listener for key
   presses, or for clicks around a `summary`, would break them: those are in
   `page.browser.listen`, which decides at once and gives the page an event.
