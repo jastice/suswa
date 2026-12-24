@@ -3,9 +3,9 @@ unique[suswa.web.Given] type suswa.web.Given
       model : Text,
       system : Text,
       tools : [given.Tool],
-      memory : [Text],
-      earlier : [Text],
-      asked : [Text],
+      memory : [[Part]],
+      earlier : [[Part]],
+      asked : [[Part]],
       steps : [given.Step],
       images : [Text] }
 
@@ -20,13 +20,17 @@ unique[suswa.web.given.Host] ability suswa.web.given.Host where
   time : Nat ->{Host} Text
   number : Nat ->{Host} Text
 
+unique[suswa.web.given.Part] type suswa.web.given.Part
+  = Words Text
+  | Picture Text
+
 unique[suswa.web.given.Step] type suswa.web.given.Step
   = Called Text Text
-  | Pictured
-  | Returned Boolean Text
+  | Pictured Text
   | Said Text
   | Reasoned Text
   | Other Text
+  | Returned Boolean Text
 
 unique[suswa.web.given.Tool] type suswa.web.given.Tool
   = { name : Text, description : Text, schema : Text }
@@ -257,6 +261,49 @@ suswa.web.given.entries asked blocks =
   go asked blocks []
 
 {{
+The blocks of a turn's first message, each with the pictures inside it. A
+picture follows the line that mentions it up to there, and the rest of the
+block follows the picture, so a block ends with the text that ends in a
+newline.
+}}
+suswa.web.given.groupParts : [given.Step] -> [[Part]]
+suswa.web.given.groupParts steps =
+  use List :+
+  step acc s =
+    (done, open) = acc
+    match s with
+      given.Step.Said t ->
+        more = open :+ Words t
+        if endsWith "\n" t then (done :+ more, []) else (done, more)
+      Pictured n        -> (done, open :+ Picture n)
+      _                 -> acc
+  (done, open) = List.foldLeft step ([], []) steps
+  if List.isEmpty open then done else done :+ open
+
+{{
+Give each picture its name: the names are in the order of the pictures. Returns
+the names that are left over, which are those of a prompt kept before the
+pictures had their places.
+}}
+suswa.web.given.nameImages :
+  [Text] -> [[given.Step]] -> ([Text], [[given.Step]])
+suswa.web.given.nameImages names messages =
+  use List :+ foldLeft
+  one acc s =
+    (left, out) = acc
+    match s with
+      Pictured _ ->
+        match left with
+          n +: rest -> (rest, out :+ Pictured n)
+          _         -> (left, out :+ s)
+      _          -> (left, out :+ s)
+  message acc m =
+    (left, out) = acc
+    (rest, steps) = foldLeft one (left, []) m
+    (rest, out :+ steps)
+  foldLeft message (names, []) messages
+
+{{
 A kept prompt ({suswa.local.codec.promptJson}) as the page shows it. `asked`
 are the texts of the turn's messages, oldest first.
 }}
@@ -265,24 +312,12 @@ suswa.web.given.ofPrompt asked =
   do
     use Decoder array text value
     use Json toText
-    use List :+ filterMap
+    use List :+ join map
     use given.Step Said
     use object at!
     said = cases
       Said t -> Some t
       _      -> None
-    line = cases
-      Entry.Line t -> Some t
-      _            -> None
-    remembered = cases
-      Remembered t -> Some t
-      _            -> None
-    older = cases
-      Earlier t -> Some t
-      _         -> None
-    now = cases
-      Now t -> Some t
-      _     -> None
     tool =
       do
         given.Tool.Tool
@@ -293,7 +328,7 @@ suswa.web.given.ofPrompt asked =
       "text"   -> Said (at! "text" text)
       "call"   -> Called (at! "tool" text) (at! "input" text)
       "result" -> Returned (at! "error" Decoder.boolean) (at! "text" text)
-      "image"  -> Pictured
+      "image"  -> Pictured ""
       "opaque" ->
         j = at! "json" value
         field k = Either.toOptional (tryRunParsed (object.at k text) j)
@@ -303,21 +338,50 @@ suswa.web.given.ofPrompt asked =
           _           -> Other (toText j)
       other    -> Other other
     messages = at! "messages" (array do at! "blocks" (array block))
-    texts = filterMap said (Optional.getOrElse [] (List.head messages))
-    sorted = given.entries asked texts
-    pick f = List.map trimEnd (filterMap f sorted)
-    lines = pick line
-    notes = pick remembered
+    images = at! "images" (array text)
+    (unplaced, named) = nameImages images messages
+    groups = groupParts (Optional.getOrElse [] (List.head named))
+    sorted = List.zip (given.entries asked (map partsText groups)) groups
+    pick wanted =
+      List.filterMap
+        (cases (entry, parts) -> if wanted entry then Some parts else None)
+        sorted
+    isLine = cases
+      Entry.Line _ -> true
+      _            -> false
+    isNote = cases
+      Remembered _ -> true
+      _            -> false
+    isEarlier = cases
+      Earlier _ -> true
+      _         -> false
+    isNow = cases
+      Now _ -> true
+      _     -> false
+    lines = pick isLine
+    notes = map trimParts (pick isNote)
+    memory =
+      if List.isEmpty lines then notes else notes :+ trimParts (join lines)
     Given
       (at! "at" Decoder.nat)
       (at! "model" text)
       (trimEnd (at! "system" text))
       (at! "tools" (array tool))
-      (if List.isEmpty lines then notes else notes :+ Text.join "\n" lines)
-      (pick older)
-      (pick now)
-      (List.join (List.drop 1 messages))
-      (at! "images" (array text))
+      memory
+      (map trimParts (pick isEarlier))
+      (map trimParts (pick isNow))
+      (join (List.drop 1 named))
+      unplaced
+
+{{
+The text of a block with its pictures, without them.
+}}
+suswa.web.given.partsText : [Part] -> Text
+suswa.web.given.partsText parts =
+  said = cases
+    Words t -> Some t
+    _       -> None
+  Text.join "" (List.filterMap said parts)
 
 {{
 Sort one block of a turn's first message, by its first line. Only that line
@@ -371,13 +435,15 @@ suswa.web.given.tests.kept =
   codec.promptJson
     5
     "m"
-    ["x.png"]
+    ["y.png", "x.png"]
     (Request
       "sys\n"
       [ Message
           User
           [ CachedText "How to read\n"
-          , CachedText "0123456789ab|user: 😀\n"
+          , CachedText "0123456789ab|user: 😀 [image y.png]"
+          , ImageBlock "" "y.png"
+          , CachedText "\n"
           , TextBlock "ba9876543210|user: b\n"
           , TextBlock "[user]\nfrom: User\nGrüße 🙂\n"
           , TextBlock "Footer\n"
@@ -411,17 +477,23 @@ suswa.web.given.tests.shown =
     "m"
     "sys"
     [given.Tool.Tool "zoom" "look" "{}"]
-    ["How to read", "0123456789ab|user: 😀\nba9876543210|user: b"]
+    [ [Words "How to read"]
+    , [ Words "0123456789ab|user: 😀 [image y.png]"
+      , Picture "y.png"
+      , Words "\n"
+      , Words "ba9876543210|user: b"
+      ]
+    ]
     []
-    ["[user]\nfrom: User\nGrüße 🙂", "Footer"]
+    [[Words "[user]\nfrom: User\nGrüße 🙂"], [Words "Footer"]]
     [ Reasoned "hm"
     , Other "1"
     , given.Step.Said "Looking"
     , Called "zoom" "{\"id\":\"ä\"}"
     , Returned true "no"
-    , Pictured
+    , Pictured "x.png"
     ]
-    ["x.png"]
+    []
 
 suswa.web.given.tests.sort.doc = {{
 The sorter reads what the memory's renderer writes.
@@ -463,8 +535,16 @@ test> suswa.web.given.tests.trouble =
     TestUI.render (given.view "images/" "p")
     ensure (Text.contains "Reload the page" (innerText dom))
 
+test> suswa.web.given.tests.unplaced = 
+  test.verify do
+    test.ensureEqual
+      (nameImages
+        ["a", "b"] [[given.Step.Said "x", Pictured ""], [given.Step.Said "y"]])
+      (["b"], [[given.Step.Said "x", Pictured "a"], [given.Step.Said "y"]])
+
 test> suswa.web.given.tests.view = 
   app.verify (tests.host (Right given.tests.shown)) do
+    use Boolean not
     use Text contains
     use test ensureEqual
     TestUI.render (given.view "images/" "p")
@@ -479,13 +559,27 @@ test> suswa.web.given.tests.view =
       , "Reasoning: hm"
       , "zoom {\"id\":\"ä\"}"
       , "Error: no"
-      , "(picture)"
-      , "Pictures1"
       ]
-    ensure (Boolean.not (contains "Previous messages" shown))
+    ensure (not (contains "Previous messages" shown))
+    ensure (not (contains "Pictures" shown))
     ensureEqual
-      (valuesForAttribute (Unqualified "src") (dom.find (hasTagName "img")))
-      ["images/x.png"]
+      (List.flatMap
+        (valuesForAttribute (Unqualified "src"))
+        (Stream.toList (findAll (hasTagName "img"))))
+      ["images/y.png", "images/x.png"]
+
+{{
+Without the whitespace at the end.
+}}
+suswa.web.given.trimParts : [Part] -> [Part]
+suswa.web.given.trimParts parts =
+  match List.unsnoc parts with
+    Some (others, Words t) ->
+      use List :+
+      cut = trimEnd t
+      if Text.isEmpty cut then suswa.web.given.trimParts others
+      else others :+ Words cut
+    _ -> parts
 
 {{
 The panel "What the model was given". `images` is where the pictures are, and
@@ -511,14 +605,24 @@ suswa.web.given.view images address =
         text name
         el.span [class "quiet"] do text note
       body()
-    part : Text ->{Host, Render Host} ()
-    part t = div [class "part"] do text t
-    written : Text -> [Text] ->{Host, Render Host} ()
-    written name parts =
-      if List.isEmpty parts then ()
+    picture : Text ->{Host, Render Host} ()
+    picture name =
+      img
+        [ attribute "src" (images ++ name)
+        , attribute "alt" "Picture the model was given"
+        ]
+    shown : Part ->{Host, Render Host} ()
+    shown = cases
+      Words t      -> text t
+      Picture name -> picture name
+    part : [Part] ->{Host, Render Host} ()
+    part parts = div [class "part"] do foreach shown parts
+    written : Text -> [[Part]] ->{Host, Render Host} ()
+    written name blocks =
+      if List.isEmpty blocks then ()
       else
-        size = Nat.sum (map Text.size parts)
-        section name (number size ++ " characters") do foreach part parts
+        size = Nat.sum (map (b -> Text.size (partsText b)) blocks)
+        section name (number size ++ " characters") do foreach part blocks
     tool t =
       given.Tool.name t
         ++ "\n"
@@ -526,19 +630,13 @@ suswa.web.given.view images address =
         ++ "\n"
         ++ Tool.schema t
     step = cases
-      given.Step.Said t -> t
-      Reasoned t        -> "Reasoning: " ++ t
-      Called name input -> name ++ " " ++ input
-      Returned true t   -> "Error: " ++ t
-      Returned false t  -> "Result: " ++ t
-      Pictured          -> "(picture)"
-      Other t           -> t
-    picture : Text ->{Host, Render Host} ()
-    picture name =
-      img
-        [ attribute "src" (images ++ name)
-        , attribute "alt" "Picture the model was given"
-        ]
+      given.Step.Said t -> Words t
+      Reasoned t        -> Words ("Reasoning: " ++ t)
+      Called name input -> Words (name ++ " " ++ input)
+      Returned true t   -> Words ("Error: " ++ t)
+      Returned false t  -> Words ("Result: " ++ t)
+      Pictured name     -> Picture name
+      Other t           -> Words t
     match answer with
       None -> quiet "Loading"
       Some (Left Unrecorded) -> quiet "This wasn't recorded for this answer."
@@ -549,12 +647,12 @@ suswa.web.given.view images address =
         quiet "The service can't be reached. Close this and try again."
       Some (Right g) ->
         quiet (Given.model g ++ ", " ++ Host.time (Given.at g))
-        written "System prompt" [Given.system g]
-        written "Tools" (map tool (Given.tools g))
+        written "System prompt" [[Words (Given.system g)]]
+        written "Tools" (map (t -> [Words (tool t)]) (Given.tools g))
         written "Memory" (Given.memory g)
         written "Previous messages" (Given.earlier g)
         written "This message" (Given.asked g)
-        written "Tool calls and results" (map step (Given.steps g))
+        written "Tool calls and results" (map (s -> [step s]) (Given.steps g))
         match Given.images g with
           [] -> ()
           names ->
@@ -576,7 +674,7 @@ suswa.web.panelTest =
     use Req path
     use Text ++
     hostile = "<img src=x onerror=alert(1)> 👩\8205👩\8205👧 😀"
-    shown = Given.memory.set [hostile] given.tests.shown
+    shown = Given.memory.set [[Words hostile]] given.tests.shown
     other = Value.serialize 4 (Value.value (typeLink Trouble, Any 1))
     file kind name = (200, kind, readFile (FilePath ("web/" ++ name)))
     pairs =

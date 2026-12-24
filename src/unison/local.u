@@ -4216,7 +4216,8 @@ suswa.local.e2e.web launcher webDir state =
       Some g ->
         check
           (Given.model g === "scripted"
-            && head (Given.asked g) === Some "[user]\nfrom: User\nhello"
+            && head (Given.asked g)
+              === Some [Words "[user]\nfrom: User\nhello"]
             && map given.Tool.name (Given.tools g) === ["zoom", "note"]
             && Text.contains "personal assistant" (Given.system g))
           "the sorted prompt is another one"
@@ -5077,7 +5078,7 @@ What the local agent is told, and the limits of a turn.
 suswa.local.loopConfig : LoopConfig
 suswa.local.loopConfig =
   lines =
-    [ "You are the personal assistant of one person, in a private chat on a web page."
+    [ "You are the personal assistant of one person, in a private chat."
     , "Your memory of the chat is in the first message: a view of the conversation so far, with this turn's new messages at the end."
     , "It is a list of one-line summaries, id|text, that starts with how to read it. To see what is under a line, call zoom with its id. What a line only hints at, open before you rely on it."
     , "A line like [image <name>] in a message stands for a picture the person sent. It is attached right after its line, so zoom to a message to see its picture again. A line that sums up several messages only tells what their pictures showed. When a picture is not attached, don't guess what it showed."
@@ -5549,7 +5550,7 @@ suswa.local.Service.keepPrompt sv chat tid req =
         chat
         tid
         (codec.promptJson
-          nowMillis() (Config.model (Settings.model s)) names req)
+          nowMillis() (Config.model (Settings.model s)) names shown)
   match IO.catchAll save with
     Right _ -> ()
     Left e ->
