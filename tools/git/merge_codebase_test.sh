@@ -3,12 +3,14 @@
 # new project, projects with nothing new, a library that one side replaced, and a
 # name conflict that must leave "ours" untouched and can be finished in the kept
 # codebase.
+#
+# It uses a small codebase of its own. The repository's is large enough that the
+# merges below take minutes with it, and it grows.
 set -euo pipefail
 
 RUNFILES="$(cd "${RUNFILES_DIR:-$0.runfiles}" && pwd)"
 UCM="$(cd "${RUNFILES}/_main/rules_unison" && pwd)/ucm"
 DRIVER="${RUNFILES}/_main/tools/git/merge-codebase.sh"
-BASE_DB="${RUNFILES}/_main/codebase/.unison/v2/unison.sqlite3"
 export UCM
 
 T="$(mktemp -d "${TEST_TMPDIR:-/tmp}/merge-test.XXXXXX")"
@@ -18,10 +20,8 @@ git init -q "${T}/repo"
 cd "${T}/repo"
 KEPT="$(git rev-parse --absolute-git-dir)/unison-merge"
 
-codebase() {  # codebase NAME: fresh copy of the repo codebase
-  mkdir -p "${T}/$1/.unison/v2"
-  cp "${BASE_DB}" "${T}/$1/.unison/v2/unison.sqlite3"
-  chmod u+w "${T}/$1/.unison/v2/unison.sqlite3"
+codebase() {  # codebase NAME: fresh copy of the base codebase
+  cp -R "${T}/base" "${T}/$1"
 }
 ucm() {  # ucm NAME [ARGS...] < commands
   local name="$1"
@@ -36,6 +36,13 @@ add() {  # add NAME PROJECT SOURCE [EXTRA_COMMANDS]
 db() { printf '%s/%s/.unison/v2/unison.sqlite3' "${T}" "$1"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# The base: the project that the tests change, and one that stays as it is.
+printf 'project.create-empty suswa\nswitch suswa/main\nbuiltins.mergeio lib.builtins\nproject.create-empty other\nquit\n' \
+  | (cd "${T}" && HOME="${T}/home" "${UCM}" --codebase-create "${T}/base" --no-file-watch) > "${T}/base.log" 2>&1
+add base suswa 'merge.base : Nat\nmerge.base = 0\n'
+grep -q 'merge.base = 0' <<< "$(printf 'view merge.base\nquit\n' | ucm base -p suswa/main)" \
+  || fail "no base codebase: $(cat "${T}/base.log")"
+
 # Clean merge of one project, plus a project that only exists in theirs.
 codebase ours
 codebase theirs
@@ -44,7 +51,7 @@ add theirs suswa 'merge.fromTheirs : Nat\nmerge.fromTheirs = 2\n' 'project.creat
 "${DRIVER}" "$(db ours)" "$(db theirs)" 2> "${T}/clean.log" || fail "clean merge exited $?: $(cat "${T}/clean.log")"
 grep -q 'merged project suswa' "${T}/clean.log" || fail "suswa not merged: $(cat "${T}/clean.log")"
 grep -q 'added project third' "${T}/clean.log" || fail "third not added: $(cat "${T}/clean.log")"
-grep -q 'nothing new in project warp' "${T}/clean.log" || fail "unchanged project not skipped: $(cat "${T}/clean.log")"
+grep -q 'nothing new in project other' "${T}/clean.log" || fail "unchanged project not skipped: $(cat "${T}/clean.log")"
 out="$(printf 'projects\nswitch suswa/main\nview merge.fromTheirs\nview merge.fromOurs\nbranches\nquit\n' | ucm ours)"
 grep -q 'merge.fromTheirs = 2' <<< "${out}" || fail "theirs change missing: ${out}"
 grep -q 'merge.fromOurs = 1' <<< "${out}" || fail "ours change missing: ${out}"
@@ -104,7 +111,7 @@ codebase ours
 codebase theirs
 add ours suswa 'merge.shared : Nat\nmerge.shared = 10\n'
 add theirs suswa 'merge.shared : Nat\nmerge.shared = 20\n'
-add theirs scratch 'merge.kept = 5\n'
+add theirs other 'merge.kept = 5\n'
 cp "$(db ours)" "${T}/before.sqlite3"
 if "${DRIVER}" "$(db ours)" "$(db theirs)" 2> "${T}/conflict.log"; then
   fail "conflict was not reported"
@@ -119,7 +126,7 @@ for command in "load ${KEPT}/suswa.u" "update" "branch.delete /incoming"; do
 done
 printf 'merge.shared : Nat\nmerge.shared = 30\n' > "${KEPT}/suswa.u"
 mv "${KEPT}/codebase" "${T}/finished"
-out="$(printf 'load %s\nupdate\nbranch.delete /incoming\nswitch suswa/main\nbranches\nview merge.shared\nswitch scratch/main\nview merge.kept\nquit\n' "${KEPT}/suswa.u" \
+out="$(printf 'load %s\nupdate\nbranch.delete /incoming\nswitch suswa/main\nbranches\nview merge.shared\nswitch other/main\nview merge.kept\nquit\n' "${KEPT}/suswa.u" \
   | ucm finished -p suswa/merge-incoming-into-main)"
 grep -q 'merge.shared = 30' <<< "${out}" || fail "conflict not finished: ${out}"
 grep -q 'merge.kept = 5' <<< "${out}" || fail "other project's merge not kept: ${out}"

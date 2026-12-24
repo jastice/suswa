@@ -32,9 +32,9 @@ jobs:
         run: bazel test //... --test_output=errors
       - name: Ruleset smoke tests (fake UCM)
         run: bazel test --config=fake //rules_unison:all --test_output=errors
-      - name: The page in headless Chrome
+      - name: The page and the agent's browser in headless Chrome
         if: runner.os == 'Linux'
-        run: CHROME="$(command -v google-chrome)" bazel test //:web_page_test //:web_replies_test --test_env=CHROME --test_output=errors
+        run: CHROME="$(command -v google-chrome)" bazel test //:web_page_test //:web_replies_test //:browser_test --test_env=CHROME --test_output=errors
 
   worker:
     runs-on: ubuntu-latest

@@ -140,6 +140,7 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_KEENABLE_KEY`, `SUSWA_EXA_KEY` | none | an engine's API key. Without it the engine's free access without an account is used |
 | `SUSWA_KEENABLE_MONTHLY`, `SUSWA_EXA_MONTHLY` | 100000, 1000 | the most requests in a month with the key. Raise it to allow requests that cost money |
 | `SUSWA_KEENABLE_URL`, `SUSWA_EXA_URL` | the engine's own | another address for an engine. It gets the key too |
+| `SUSWA_BROWSER` | none; Chrome in the env files | the program of the Chrome that the agent may read pages with (see [Browser](#browser)). `none`, unset or not there: no browser |
 | `SUSWA_CODEBASE` | none | the codebase that the agent's programs are compiled against, a `unison.sqlite3`. `run.sh` and `swap.sh` set it to this build's. Without it, or if it's empty, there is no `run` tool |
 | `UNISON_UCM` | set by the launcher | the UCM that Bazel pins and ships with the build. It compiles the programs. Nothing on the machine's `PATH` is used |
 
@@ -203,6 +204,7 @@ left in the repository are removed at the start.
 - Each start of a turn is counted on disk first. After three, the turn is given
   up: `problem` says why, and its messages stay in the inbox until the next
   message or a `retry` opens a turn with them.
+  A turn whose file was already written is closed instead, since it was answered.
 - At start, the service runs every turn that is still open.
 - Summary jobs run one at a time and only start while no turn runs. A job for
   another model than the configured one fails. A failed job is queued again by
@@ -279,7 +281,7 @@ operation that a program calls, so it can combine several in one call. A new
 capability is an ability for programs, not another tool.
 
 Without a codebase, or on another system than macOS, there is no `run`. Then
-the model gets `note`, `search`, `read`, `web_search` and `web_read` as tools instead. They and the
+the model gets `note`, `search`, `read`, `web_search`, `web_read` and `browser_read` as tools instead. They and the
 programs' operations are the same code.
 
 The loop has `zoom` and `note` of its own (`LoopConfig.noteTool` turns `note`
@@ -389,6 +391,42 @@ A `Found` has the same form whichever engine it is from: `url`, `title`, an
   `Settings.variables` and, for the key and address,
   `Settings.processVariables`.
 
+## Browser
+
+`suswa.browser.Browser` lets programs read pages in a Chrome on this machine, if
+`SUSWA_BROWSER` names one. Without `run`, the tool `browser_read` does the same.
+
+| Operation | Result |
+|---|---|
+| `Browser.read : Text -> Either Text Text` | what a page shows, once its scripts have run: title, address, text and at most 200 links, 100,000 characters at most |
+| `Browser.page : Text -> Text` | the same, but a failure ends the program |
+
+It is for pages that `Web.read` can't read or gets without their content, for the local
+network, and for files and folders on this machine (`file:///Users/...`). A page takes about 1 to 8 seconds.
+
+- **Chrome** is started for the first page of a turn and stopped at its end. It has no
+  window and an empty profile that is deleted with it, so there is no login, and
+  cookies last for a turn. Nothing has to be installed besides Chrome: the service
+  speaks the DevTools protocol itself (`suswa.browser.Tab`).
+- **When a page is ready.** It has loaded everything and its text has kept its length
+  for half a second. A page that never stops loading is taken when its text has been
+  the same for 4 seconds, and any page after 15. Then it is scrolled to its end for as
+  long as that brings more text, at most 8 times.
+- **Limits.** A turn has 60 pages. A page that takes over 45 s is given up, and Chrome is
+  stopped with it, since a script that never ends can't be stopped otherwise.
+- **Only reading.** It doesn't click, type or accept cookies, and it downloads nothing.
+  Opening an address can still change something where a server allows that.
+- **Sites that want a person** often recognise it. Their page comes back as it is, and the
+  model is told to say so.
+- **What can be reached:** the web, the local network and every file that the service may
+  read, but not the service itself. Only the agent can open a file: a page can't send it to one. The service trusts every program on this Mac
+  ([Signing in](#signing-in)), so a page could otherwise have the agent open the chats.
+  Chrome is told that `127.0.0.1` and `localhost` don't exist at the service's port. That holds for
+  redirects, frames and scripts too, and under other names the service refuses the
+  request or asks for a passkey.
+- **What isn't prevented:** a page that misleads the model can have it open a file or
+  another local address and put what it read there into an address on the web.
+
 ## Code
 
 `run` is the agent's default way to do work: it takes a few lines of Unison,
@@ -402,11 +440,11 @@ have any type: a text is shown as it is, a list of texts with a line for each,
 anything else as Unison writes it (`suswa.code.show`).
 
 **What a program may do** is the type that its `main` must fit,
-`'{Exception, Output, Memory, Knowledge, Web, Codebase} a`. The service answers these
+`'{Exception, Output, Memory, Knowledge, Web, Browser, Codebase} a`. The service answers these
 abilities, and it alone decides which there are. `Knowledge` is the one of the
 section above, with the same limits, and `Knowledge.find` and
-`Knowledge.document` put its operations together. `Web` is described
-[below](#web). The others are:
+`Knowledge.document` put its operations together. `Web` and `Browser` have
+sections of their own ([Web](#web), [Browser](#browser)). The others are:
 
 | Operation | Result |
 |---|---|
@@ -694,6 +732,11 @@ only be read.
   off, and goes on in a second try.
 - `bazel test //:local_online_test`: the web through stand-ins for both engines:
   failover, resting engines, the monthly limit and where the keys go.
+- `bazel test //:browser_test`: pages read with the real Chrome: late, endless, redirected,
+  hanging and empty ones, files, dialogs, cookies, and that the service can't be reached. Manual,
+  because it needs Chrome.
+- `bazel test //:local_browser_test`: the same Chrome through the service, for a program in
+  `run` and as a tool, with a scripted model. macOS only and manual.
 - `bazel test //:local_code_test`: programs in `run`, with the real UCM: the
   example of the instructions, lookups, errors, and attempts to get out of the
   types, the compiler's sandbox and the check at loading. macOS only.
