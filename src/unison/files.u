@@ -583,7 +583,7 @@ suswa.files.open :
 suswa.files.open home ask given =
   use Seen kind
   use Text ++
-  path = place home given
+  path = internal.place home given
   match ask [path] with
     [s] ->
       if secret path
@@ -705,7 +705,7 @@ suswa.files.search home ask folder query limit =
   use Seen day kind path problem
   use Text join
   words = text.terms query
-  base = getOrElse home (Optional.map (place home) folder)
+  base = getOrElse home (Optional.map (internal.place home) folder)
   match ask [base] with
     _| isEmpty words  -> Left "give one or more words"
     [s]
@@ -844,7 +844,7 @@ suswa.files.secret path =
 suswa.files.secretAt : Text ->{IO, Exception} Boolean
 suswa.files.secretAt url =
   if startsWith "file:" (Text.toLowercase (trim url)) then
-    path = place "/" url
+    path = internal.place "/" url
     secret path || List.any (s -> secret (Seen.path s)) (look [path])
   else false
 
