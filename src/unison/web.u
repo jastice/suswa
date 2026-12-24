@@ -1,13 +1,19 @@
 unique[suswa.web.Call] type suswa.web.Call a where
+  Challenge : Call Text
+  Invited : Text -> Call Invitation
+  Join : Text -> Made -> Call ()
   Keep : ImageKind -> Bytes -> Call Text
   Prompt : Text -> Call Given
   Read : Optional Text -> Call ChatView
   Retry : Call ()
+  SignOut : Call ()
   Send : Outgoing -> Call ()
+  SignIn : Signed -> Call ()
 
 unique[suswa.web.ChatView] type suswa.web.ChatView
   = ChatView
-      { open: Optional OpenView,
+      { account: Optional Text,
+        open: Optional OpenView,
         problem: Optional Text,
         turns: [ClosedTurn],
         waiting: [InMessage]}
@@ -70,6 +76,9 @@ unique[suswa.web.ImageKind] type suswa.web.ImageKind
   = Png
   | Jpeg
 
+unique[suswa.web.Invitation] type suswa.web.Invitation
+  = Invitation {account: Text, challenge: Text, known: [Bytes], name: Text}
+
 unique[suswa.web.markdown.Bracket] type suswa.web.markdown.Bracket
   = Bracket {before: [Piece], image: Boolean, linked: Boolean}
 
@@ -91,6 +100,7 @@ unique[suswa.web.Outgoing] type suswa.web.Outgoing
 
 unique[suswa.web.page.Act] type suswa.web.page.Act
   = FocusMessage
+  | DropInvite
   | Reload
   | ScrollToAnswer
   | ScrollToEnd
@@ -111,11 +121,17 @@ unique[suswa.web.page.Connection] type suswa.web.page.Connection
   | Online
   | Offline
   | Outdated
+  | SignedOut
 
 unique[suswa.web.page.Delivery] type suswa.web.page.Delivery
   = Rejected Text
   | Undelivered
   | Delivered
+
+unique[suswa.web.page.Errand] type suswa.web.page.Errand
+  = Joining Text
+  | SigningIn
+  | Leaving
 
 unique[suswa.web.page.Event] type suswa.web.page.Event
   = Added [Picked]
@@ -143,12 +159,14 @@ unique[suswa.web.page.Host] ability suswa.web.page.Host where
   hasKeyboard : {Host} Boolean
   keep : Text -> Text ->{Host} ()
   kept : Text ->{Host} Text
+  newPasskey : Invitation -> Suspended (Either Text Made) ->{Host} ()
   nextEvent : Suspended page.Event ->{Host} ()
   now : {Host} Nat
   redraw : Nat -> Suspended (Either Text (ImageKind, Bytes)) ->{Host} ()
   rest : Nat -> Suspended () ->{Host} ()
   sleep : Nat -> Suspended () ->{Host} ()
   setDraft : Text ->{Host} ()
+  usePasskey : Text -> Suspended (Either Text Signed) ->{Host} ()
   wake : {Host} ()
   written : page.Format -> Nat ->{Host} Text
 
@@ -157,9 +175,13 @@ unique[suswa.web.page.Letter] type suswa.web.page.Letter
 
 unique[suswa.web.page.PageState] type suswa.web.page.PageState
   = PageState
-      { connection: page.Connection,
+      { account: Optional Text,
+        connection: page.Connection,
+        doorNote: Text,
         dragging: Boolean,
+        errand: Optional Errand,
         following: Boolean,
+        invite: Optional Text,
         loaded: Boolean,
         note: Text,
         open: Optional OpenView,
@@ -192,6 +214,7 @@ unique[suswa.web.page.tests.Stand] type suswa.web.page.tests.Stand
         asked: [Text],
         chat: Either Trouble ChatView,
         draft: Text,
+        enters: Either Trouble (),
         given: Either Trouble Given,
         kept: [(Text, Text)],
         listening: Optional (Suspended page.Event),
@@ -200,7 +223,8 @@ unique[suswa.web.page.tests.Stand] type suswa.web.page.tests.Stand
         redrawn: Either Text (ImageKind, Bytes),
         resting: Optional (Suspended ()),
         sent: Either Trouble (),
-        stored: Either Trouble Text}
+        stored: Either Trouble Text,
+        touched: Either Text ()}
 
 unique[suswa.web.Refusal] type suswa.web.Refusal
   = Refusal {status: Nat, why: Text}
@@ -211,6 +235,7 @@ unique[suswa.web.Trouble] type suswa.web.Trouble
   | Unreachable
   | OtherVersion
   | Missing
+  | SignedOut
 
 suswa.web.Call.doc = {{
 What the page asks of the service, with the type of the answer:
@@ -220,6 +245,14 @@ What the page asks of the service, with the type of the answer:
 * `Send`: add a message. The answer comes once it is on disk.
 * `Retry`: start a turn again that was given up.
 * `Keep`: store an image. The answer is its name.
+
+These work for everyone, and all others only for who has signed in:
+
+* `Challenge`: something to sign with a passkey, for `SignIn`.
+* `SignIn`: the passkey's answer. After it, the browser is signed in.
+* `Invited`: what it takes to make a passkey, for the token of an invitation.
+* `Join`: the new passkey, with that token. After it, the browser is signed in.
+* `SignOut`: this browser is no longer signed in.
 
 Both sides are Unison and share this type, so an answer has the type that the
 call asks for, and nothing in between has to be described or checked twice.
@@ -237,7 +270,8 @@ request.
 suswa.web.ChatView.doc = {{
 A chat as the page shows it: the last closed turns, oldest first, the messages
 that wait for an answer, the turn that is being worked on, and why the last
-attempt was given up.
+attempt was given up. `account` is the name of who has signed in with a
+passkey, and `None` on the Mac itself, where nobody has to.
 }}
 
 suswa.web.Given.doc = {{
@@ -306,6 +340,12 @@ suswa.web.ImageKind.doc = {{
 The kinds of image that the service stores.
 }}
 
+suswa.web.Invitation.doc = {{
+What the page needs to make a passkey: what the device has to sign, the ID and
+the name of the account it is for, and the passkeys that the account has
+already.
+}}
+
 suswa.web.markdown.Bracket.doc = {{
 A `[` whose `]` hasn't come yet: whether it is an image's, whether there is a
 link in what came before it, and that part itself.
@@ -345,12 +385,18 @@ What waits to be taken, and who waits for it. At most one waits at a time.
 
 suswa.web.page.Connection.doc = {{
 How the last call to the service went: fine, without an answer, with one in
-another version's types, or refused for this device.
+another version's types, refused for this device, or refused until this browser
+has signed in.
 }}
 
 suswa.web.page.Delivery.doc = {{
 Whether the service has a message: it isn't sure yet, it said that it is on
 disk, or it won't take it.
+}}
+
+suswa.web.page.Errand.doc = {{
+What the page does at the door: sign in with a passkey, make one with the token
+of an invitation, or sign out.
 }}
 
 suswa.web.page.Event.doc = {{
@@ -381,6 +427,9 @@ the service, and the tests with a stand-in ({type page.tests.Stage}).
 * `keep`, `kept`: a text under a name, that outlives the page. `kept` is empty
   if there is none.
 * `newKey`: a text that nothing else has.
+* `newPasskey`, `usePasskey`: have the device make a passkey, or answer a
+  challenge with one. The browser asks the person. Otherwise there is a
+  sentence that says why not.
 * `nextEvent`: the next {type page.Event}. None is lost in between.
 * `now`: Unix milliseconds.
 * `redraw`: a picked file as an image for the model, or why it can't be one.
@@ -400,9 +449,13 @@ All that the page knows:
 
 * `turns`, `waiting`, `open`, `problem`: the chat as the service last gave it
   ({type ChatView}). `turns` are all closed turns since the page was opened.
+* `account`: the name of who has signed in, if anyone had to.
 * `since`: when that was, in Unix milliseconds, for the time a turn has taken.
 * `loaded`: whether the service has answered yet.
 * `connection`: how the last call to it went.
+* `invite`: the token of the invitation that the page was opened with.
+* `errand`: what the page is doing about signing in or out, and `doorNote` what
+  went wrong with that.
 * `outbox`: messages that aren't in its answers yet.
 * `retrying`: whether it was just asked to try a turn again.
 * `shots`: the pictures of the message being written, and `sendWhenStored`
@@ -434,8 +487,9 @@ again.
 
 suswa.web.page.tests.Stand.doc = {{
 What {type Host} answers in the tests: the service's answers to each kind of
-call, and what a picked file becomes. The rest is what the page did: its calls,
-what it did to the browser, what it kept, and for how long it rests.
+call (`enters` for signing in and out), what a picked file becomes, and what
+comes of the passkey dialog (`touched`). The rest is what the page did: its
+calls, what it did to the browser, what it kept, and for how long it rests.
 }}
 
 suswa.web.Refusal.doc = {{
@@ -449,7 +503,8 @@ Why a call has no answer:
   help.
 * `OtherVersion`: it answered in another version's types.
 * `Missing`: there is no such thing.
-* `Forbidden`: this device may not use the service.
+* `SignedOut`: this browser has to sign in first.
+* `Forbidden`: it won't let this device do it.
 * `Refused`: it won't take this, also not a second time.
 }}
 
@@ -500,7 +555,9 @@ suswa.web.Call.answer :
 suswa.web.Call.answer run = cases
   HttpCall r ->
     use Call Read
+    use Either toOptional
     use Nat <= >
+    use fromUtf8 impl
     no status why = Left (Refusal {status: status, why: why})
     missing = no 404 "not found"
     done : Either Refusal b ->{g} Either Refusal Bytes
@@ -513,9 +570,9 @@ suswa.web.Call.answer run = cases
       else
         if Bytes.size body > 1000000 then no 413 "message too long" else go()
     send body n =
-      parsed = match fromUtf8.impl body with
+      parsed = match impl body with
         Left _  -> None
-        Right t -> Either.toOptional (remote.codec.run Outgoing.decoder t)
+        Right t -> toOptional (remote.codec.run Outgoing.decoder t)
       match parsed with
         None -> no 400 "no text or no key"
         Some (Outgoing m) ->
@@ -524,6 +581,19 @@ suswa.web.Call.answer run = cases
             if m@key === "" || Text.size m@key > 100 then
               no 400 "a key has 1 to 100 characters"
             else done (run n (Send (Outgoing m)))
+    parsed :
+      '{Decoder} b
+      -> Bytes
+      -> (b ->{g} Either Refusal Bytes)
+      ->{g} Either Refusal Bytes
+    parsed decoder body go =
+      read = match impl body with
+        Left _  -> None
+        Right t -> toOptional (remote.codec.run decoder t)
+      match read with
+        None   -> no 400 "this isn't what the call needs"
+        Some b -> go b
+    token = do object.at! "invite" Decoder.text
     keep kind body =
       match fromMediaType kind with
         None -> no 415 "send image/png or image/jpeg"
@@ -545,6 +615,22 @@ suswa.web.Call.answer run = cases
           ["chats", c, "retry"] ->
             chat c (n -> json kind body do done (run n Retry))
           ["images"] -> keep kind body
+          ["auth", "challenge"] -> json kind body do done (run 0 Challenge)
+          ["auth", "sign-in"] ->
+            json kind body do parsed signed body (s -> done (run 0 (SignIn s)))
+          ["auth", "invited"] ->
+            json kind body do parsed token body (t -> done (run 0 (Invited t)))
+          ["auth", "join"] ->
+            both = do
+              t = token()
+              m = made()
+              (t, m)
+            json kind body do
+              parsed
+                both
+                body
+                (b -> done (run 0 (Call.Join (Tuple.at1 b) (Tuple.at2 b))))
+          ["auth", "sign-out"] -> json kind body do done (run 0 SignOut)
           _ -> missing
 
 {{
@@ -581,6 +667,11 @@ suswa.web.Call.path chat call =
     Send _        -> ["chats", n, "messages"]
     Retry         -> ["chats", n, "retry"]
     Call.Keep _ _ -> ["images"]
+    Challenge     -> ["auth", "challenge"]
+    SignIn _      -> ["auth", "sign-in"]
+    Invited _     -> ["auth", "invited"]
+    Call.Join _ _ -> ["auth", "join"]
+    SignOut       -> ["auth", "sign-out"]
 
 {{
 A call about chat `chat` as a request. `Call.answer` reads it.
@@ -594,42 +685,82 @@ What is sent with a call, and its content type. `None` if the call only reads.
 }}
 suswa.web.Call.sent : Call a -> Optional (Text, Bytes)
 suswa.web.Call.sent call =
+  use Json object text
+  use List +:
   json j = Some ("application/json", Text.toUtf8 (Json.toText j))
   match call with
-    Send m               -> json (Outgoing.json m)
-    Retry                -> json (Json.object [])
+    Send m -> json (Outgoing.json m)
+    Retry -> json (object [])
     Call.Keep kind bytes -> Some (mediaType kind, bytes)
-    _                    -> None
+    Challenge -> json (object [])
+    SignIn s -> json (signedJson s)
+    Invited token -> json (object [("invite", text token)])
+    Call.Join token made ->
+      json (object (("invite", text token) +: madeFields made))
+    SignOut -> json (object [])
+    _ -> None
 
 test> suswa.web.Call.tests.requests = 
   test.verify do
-    use Call Keep Read
+    use Call Join Keep Read
     use Text ++ repeat
     use test ensureEqual
+    signed = {client: 0xs7b7d, device: 0xs00ff, id: 0xs01, signature: 0xs30}
+    made = {client: 0xs7b7d, device: 0xs00ff}
     run : Nat -> Call a -> Either Refusal a
     run n = cases
       Read None ->
         Right
           (ChatView
-            {open: None, problem: Some (Nat.toText n), turns: [], waiting: []})
+            { account: None,
+              open: None,
+              problem: Some (Nat.toText n),
+              turns: [],
+              waiting: []})
       Read (Some t) ->
-        Right (ChatView {open: None, problem: Some t, turns: [], waiting: []})
+        Right
+          (ChatView
+            { account: None,
+              open: None,
+              problem: Some t,
+              turns: [],
+              waiting: []})
       Prompt _ -> Left (Refusal {status: 404, why: "not found"})
       Send _ -> Right()
       Retry -> Right()
       Keep _ b -> Right (Bytes.toHex b)
+      Challenge -> Right "c"
+      SignIn (Signed s) ->
+        if s === signed then Right()
+        else Left (Refusal {status: 403, why: "no"})
+      Invited t ->
+        Right
+          (Invitation {account: "a", challenge: t, known: [0xs01], name: "Änn"})
+      Join t (Made m) ->
+        if (t, m) === ("t", made) then Right()
+        else Left (Refusal {status: 403, why: "no"})
+      SignOut -> Right()
     ask request = Call.answer run request
     refused status r = match ask (HttpCall r) with
       Left (Refusal f) -> ensureEqual f@status status
       Right _          -> ensureEqual 200 status
     answers call expected =
       ensureEqual (ask (Call.request 7 call)) (Right (Call.encode expected))
-    chat p = ChatView {open: None, problem: Some p, turns: [], waiting: []}
+    chat p =
+      ChatView
+        {account: None, open: None, problem: Some p, turns: [], waiting: []}
     answers (Read None) (chat "7")
     answers (Read (Some "t1")) (chat "t1")
     answers (Send (Outgoing {key: "k", text: "Grüße 🙂\n\"x\""})) ()
     answers Retry ()
     answers (Keep Png 0xs00ff) "00ff"
+    answers Challenge "c"
+    answers (SignIn (Signed signed)) ()
+    answers
+      (Invited "t")
+      (Invitation {account: "a", challenge: "t", known: [0xs01], name: "Änn"})
+    answers (Join "t" (Made made)) ()
+    answers SignOut ()
     ensureEqual
       (ask (Call.request 7 (Prompt "t1")))
       (Left (Refusal {status: 404, why: "not found"}))
@@ -647,6 +778,10 @@ test> suswa.web.Call.tests.requests =
     refused 413 (messages json (repeat 1000001 " "))
     refused 415 (post ["images"] "image/svg+xml" "<svg/>")
     refused 404 (post ["chats", "7"] json "{}")
+    refused 400 (post ["auth", "sign-in"] json "{\"id\":\"0g\"}")
+    refused 400 (post ["auth", "join"] json "{\"invite\":\"t\"}")
+    refused 415 (post ["auth", "challenge"] "text/plain" "{}")
+    refused 404 {path: ["auth", "challenge"], sent: None}
     refused 404 {path: ["chats", "../x"], sent: None}
     refused 404 {path: ["chats", "1234567890123456"], sent: None}
 
@@ -987,7 +1122,7 @@ The panel "What the model was given" for a turn. `images` is where the pictures
 are.
 }}
 suswa.web.given.view :
-  Text -> Text -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  Text -> Text -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.given.view images turn =
   do
     use Host written
@@ -996,38 +1131,38 @@ suswa.web.given.view images turn =
     use Text ++
     use el div
     (answer, update) = useState do None
-    load : '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+    load : '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
     load = do
       got = Suspend.await (Host.ask (Prompt turn))
       update (_ -> Some got)
     useEffect load
     number = written Count
-    quiet : Text ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
+    quiet : Text ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
     quiet t = p [class "quiet"] do text t
     section :
       Text
       -> Text
-      -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
-      ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
+      -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+      ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
     section name note body = details [] do
       el.summary [] do
         text name
         el.span [class "quiet"] do text note
       body()
-    picture : Text ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
+    picture : Text ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
     picture name =
       img
         [ attribute "src" (images ++ name)
         , attribute "alt" "Picture the model was given"
         ]
-    shown : Part ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
+    shown : Part ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
     shown = cases
       Words t      -> text t
       Picture name -> picture name
-    part : [Part] ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
+    part : [Part] ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
     part parts = div [class "part"] do foreach shown parts
     written' :
-      Text -> [[Part]] ->{Parser, Held, Host, Render {Parser, Held, Host}} ()
+      Text -> [[Part]] ->{Host, Held, Parser, Render {Host, Held, Parser}} ()
     written' name blocks =
       if List.isEmpty blocks then ()
       else
@@ -2531,6 +2666,31 @@ suswa.web.Outgoing.json = cases
     Json.object [("key", Json.text m@key), ("text", Json.text m@text)]
 
 {{
+Who has signed in, and the way out.
+}}
+suswa.web.page.accountView :
+  PageState -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+suswa.web.page.accountView page =
+  do
+    use Text ++
+    (PageState p) = page
+    leave : '{Update, Host, Held, Parser} ()
+    leave =
+      do page.change cases PageState p -> PageState p@{errand: Some Leaving}
+    match p@account with
+      Some name| Boolean.not (isLocked page)  ->
+        button
+          [ attr.id "leave"
+        , class "text"
+        , type' "button"
+        , attribute "title" ("Signed in as " ++ name)
+        , booleanAttribute "disabled" (isSome p@errand)
+        , onClick leave
+        ]
+          do Render.text "Sign out"
+      _ -> ()
+
+{{
 Put back the text that was being written the last time.
 }}
 suswa.web.page.begin : '{Host} ()
@@ -2591,6 +2751,22 @@ suswa.web.page.browser base = cases
           r = match catchAll do Optional.map browser.redraw given with
             Right (Some r) -> r
             _              -> Left "this browser can't read it"
+          schedule do resume waiting r
+        handle k() with handler
+      { Host.usePasskey challenge waiting -> k } ->
+        schedule = getJSScheduler()
+        promised do
+          r = match catchAll do browser.usePasskey challenge with
+            Right r -> r
+            Left e  -> Left "This browser can't use a passkey here."
+          schedule do resume waiting r
+        handle k() with handler
+      { Host.newPasskey invitation waiting -> k } ->
+        schedule = getJSScheduler()
+        promised do
+          r = match catchAll do browser.newPasskey invitation with
+            Right r -> r
+            Left e  -> Left "This browser can't make a passkey here."
           schedule do resume waiting r
         handle k() with handler
       { Host.rest ms waiting -> k } ->
@@ -2672,7 +2848,17 @@ suswa.web.page.browser.act what =
     box :: "scrollTop" := number (scrollTarget at full answer)
   go _ =
     match what with
-      FocusMessage -> element "text" :: "focus" :$> []
+      FocusMessage ->
+        fit()
+        element "text" :: "focus" :$> []
+      DropInvite ->
+        location = global "location"
+        global "history"
+          :: "replaceState"
+          :$> [ JSValue.null()
+          , string ""
+          , string (asText! (location :: "pathname"))
+          ]
       Reload -> global "location" :: "reload" :$> []
       Reveal name ->
         element name :: "scrollIntoView"
@@ -2722,6 +2908,30 @@ suswa.web.page.browser.ask base call =
       Left (Trouble.of status (Text.take 500 why))
 
 {{
+Call `create` or `get` of the browser's passkeys. It shows its own dialog, and
+doesn't say whether it was closed or there is no passkey. So `why` is about
+both.
+}}
+suswa.web.page.browser.credential :
+  Text
+  -> Text
+  -> [(Text, JSValue)]
+  ->{Exception, JS, Async} Either Text JSValue
+suswa.web.page.browser.credential what why options =
+  use JSValue object
+  store = global "navigator" :: "credentials"
+  if isUndefined (global "PublicKeyCredential")
+    || isUndefined store then Left "This browser has no passkeys."
+  else
+    asked = object [("publicKey", object options)]
+    match awaitCatch (store :: what :$ [asked]) with
+      Right made | Boolean.not (isNull made) -> Right made
+      Right _    -> Left why
+      Left e     ->
+        global "console" :: "warn" :$> [e]
+        Left why
+
+{{
 An element of the page.
 }}
 suswa.web.page.browser.element : Text ->{JS} JSValue
@@ -2729,15 +2939,19 @@ suswa.web.page.browser.element id =
   global "document" :: "getElementById" :$ [string id]
 
 {{
-Fit the message box to its text.
+Fit the message box to its text. While it is hidden it has no height, and is
+left as it is.
 }}
 suswa.web.page.browser.fit : '{JS} ()
-suswa.web.page.browser.fit = do
-  use Text ++
-  box = browser.element "text"
-  box :: "style" :: "height" := string "auto"
-  height = Float.toText (asFloat! (box :: "scrollHeight"))
-  box :: "style" :: "height" := string (height ++ "px")
+suswa.web.page.browser.fit =
+  do
+    use Float >
+    use Text ++
+    box = browser.element "text"
+    box :: "style" :: "height" := string "auto"
+    height = asFloat! (box :: "scrollHeight")
+    when (height > 0.0) do
+      box :: "style" :: "height" := string (Float.toText height ++ "px")
 
 {{
 Whether the only pointer is a finger. Then Return on the keyboard makes a new
@@ -2863,6 +3077,7 @@ suswa.web.page.browser.listen =
           when (asText (at :: "tagName") === Some "DIALOG") do
             at :: "close" :$> [])
     on document "visibilitychange" (_ -> give () wakes)
+    on window "hashchange" (_ -> global "location" :: "reload" :$> [])
     on window "online" (_ -> give () wakes)
     Around {events: events, files: files, wakes: wakes}
 
@@ -2893,6 +3108,59 @@ suswa.web.page.browser.Mailbox.take taker = cases
         Ref.write l@queue rest
         taker a
       _         -> Ref.write l@waiting (Some taker)
+
+{{
+Have the device make a passkey that it can find by itself later, so that nobody
+has to type a name to sign in. `-7` is a signature with P-256.
+
+The IDs of the known passkeys are copied, by way of their digits: they are
+parts of the service's answer, and `JSValue.arrayBuffer` gives all of the bytes
+that a part is from.
+}}
+suswa.web.page.browser.newPasskey :
+  Invitation ->{Exception, JS, Async} Either Text Made
+suswa.web.page.browser.newPasskey = cases
+  Invitation i ->
+    use Bytes fromHex
+    use JSValue array number object
+    key = "public-key"
+    user =
+      object
+        [ ("id", arrayBuffer (fromHex i@account))
+        , ("name", string i@name)
+        , ("displayName", string i@name)
+        ]
+    known id =
+      object
+        [("type", string key), ("id", arrayBuffer (fromHex (Bytes.toHex id)))]
+    options =
+      [ ("challenge", arrayBuffer (Text.toUtf8 i@challenge))
+      , ("rp", object [("name", string "suswa")])
+      , ("user", user)
+      , ( "pubKeyCredParams"
+        , array [object [("type", string key), ("alg", number -7.0)]]
+        )
+      , ("excludeCredentials", array (List.map known i@known))
+      , ( "authenticatorSelection"
+        , object
+            [ ("residentKey", string "required")
+            , ("requireResidentKey", JSValue.boolean true)
+            , ("userVerification", string "required")
+            ]
+        )
+      , ("attestation", string "none")
+      , ("timeout", number 240000.0)
+      ]
+    why =
+      "No passkey was made. Either it was cancelled, or this device has one for suswa already."
+    match credential "create" why options with
+      Left w -> Left w
+      Right made ->
+        answer = made :: "response"
+        Right
+          (Made
+            { client: asBytes! (answer :: "clientDataJSON"),
+              device: asBytes! (answer :: "getAuthenticatorData" :$ [])})
 
 {{
 Read HTML with the browser's own parser, into a document of its own, where
@@ -3025,6 +3293,31 @@ suswa.web.page.browser.sends touch key shift composing =
   key === "Enter" && Boolean.not (shift || composing || touch)
 
 {{
+Have the device answer a challenge with a passkey that it has for this address.
+}}
+suswa.web.page.browser.usePasskey :
+  Text ->{Exception, JS, Async} Either Text Signed
+suswa.web.page.browser.usePasskey challenge =
+  options =
+    [ ("challenge", arrayBuffer (Text.toUtf8 challenge))
+    , ("userVerification", string "required")
+    , ("timeout", JSValue.number 240000.0)
+    ]
+  why =
+    "You aren't signed in. Either it was cancelled, or this device has no passkey for suswa."
+  match credential "get" why options with
+    Left w -> Left w
+    Right used ->
+      answer = used :: "response"
+      get name = asBytes! (answer :: name)
+      Right
+        (Signed
+          { client: get "clientDataJSON",
+            device: get "authenticatorData",
+            id: asBytes! (used :: "rawId"),
+            signature: get "signature"})
+
+{{
 A number or time in the browser's language.
 }}
 suswa.web.page.browser.written : page.Format -> Nat ->{JS} Text
@@ -3057,9 +3350,9 @@ Change the page. What has to outlive it is kept, and if the reader follows what
 comes in, it scrolls ({PageState.follow}). Nothing happens if nothing changes.
 }}
 suswa.web.page.change :
-  (PageState -> PageState) ->{Update, Parser, Held, Host} ()
+  (PageState -> PageState) ->{Update, Host, Held, Parser} ()
 suswa.web.page.change f =
-  use Host keep
+  use Host act keep
   before = page.current()
   after = f before
   if before === after then ()
@@ -3069,13 +3362,15 @@ suswa.web.page.change f =
     (PageState a) = after
     when (b@outbox !== a@outbox) do keep "suswa.outbox" (keepOutbox a@outbox)
     when (b@shots !== a@shots) do keep "suswa.shots" (keepShots after)
-    Optional.foreach Host.act (follow before after)
+    Optional.foreach act (follow before after)
+    when (isLocked before && Boolean.not (isLocked after) && hasKeyboard) do
+      act FocusMessage
 
 {{
 What is in the chat.
 }}
 suswa.web.page.chatView :
-  Text -> PageState -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  Text -> PageState -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.chatView images page =
   do
     use List foreach
@@ -3099,7 +3394,12 @@ suswa.web.page.chatView images page =
         turns (Some c@closedAt) rest
     isEmpty =
       List.isEmpty p@turns && List.isEmpty unanswered && List.isEmpty p@outbox
-    el.main [id "scroll", attribute "tabindex" "-1"] do
+    el.main
+      [ id "scroll"
+    , attribute "tabindex" "-1"
+    , booleanAttribute "hidden" (isLocked page)
+    ]
+      do
       use Render text
       when (p@loaded && isEmpty) do
         div [id "empty"] do
@@ -3145,16 +3445,21 @@ suswa.web.page.chatView images page =
 Where a message is written.
 }}
 suswa.web.page.composeView :
-  Text -> PageState -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  Text -> PageState -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.composeView images page =
   do
     use List +:
     use attr id
     use el div
     (PageState p) = page
-    typed : Text ->{Update, Parser, Held, Host} ()
+    typed : Text ->{Update, Host, Held, Parser} ()
     typed words = Host.keep "suswa.draft" (Json.toText (Json.text words))
-    form [id "compose", Render.on "submit" Extractor.empty page.send] do
+    form
+      [ id "compose"
+    , booleanAttribute "hidden" (isLocked page)
+    , Render.on "submit" Extractor.empty page.send
+    ]
+      do
       div (id "field" +: (if p@dragging then [class "drop"] else [])) do
         div [id "shots", booleanAttribute "hidden" (List.isEmpty p@shots)] do
           List.foreach (s -> region s (shotView images s)) p@shots
@@ -3176,18 +3481,19 @@ suswa.web.page.composeView images page =
 What the page says about its connection.
 }}
 suswa.web.page.connectionView :
-  page.Connection -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  page.Connection -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.connectionView connection =
   do
     p [attr.id "link", attribute "role" "status"] do
       match connection with
         Online -> ()
+        Connection.SignedOut -> ()
         Offline -> Render.text "Not connected"
         NotAllowed why ->
           Render.text ("The service refused this device: " Text.++ why)
         Outdated ->
           use Render text
-          reload : '{Update, Parser, Held, Host} ()
+          reload : '{Update, Host, Held, Parser} ()
           reload = do Host.act Reload
           text "The service has a newer version than this page. "
           button [class "text", type' "button", onClick reload] do
@@ -3209,7 +3515,7 @@ The heading over the first turn of a day. `before` is when the turn before it
 closed, and `start` when this one was sent, in Unix milliseconds.
 }}
 suswa.web.page.dayView :
-  Optional Nat -> Nat -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  Optional Nat -> Nat -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.dayView before start =
   do
     use Format Year
@@ -3230,9 +3536,66 @@ suswa.web.page.dayView before start =
       p [class "day"] do Render.text name
 
 {{
+What the page shows to who hasn't signed in, or comes with an invitation.
+}}
+suswa.web.page.doorView :
+  PageState -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+suswa.web.page.doorView page =
+  do
+    use Render text
+    use attr id
+    use page change
+    (PageState p) = page
+    start : Errand -> '{Update, Host, Held, Parser} ()
+    start errand =
+      do
+        change cases
+          PageState p -> PageState p@{errand: Some errand, doorNote: ""}
+    leave : '{Update, Host, Held, Parser} ()
+    leave = do
+      change cases PageState p -> PageState p@{invite: None, doorNote: ""}
+      Host.act DropInvite
+    busy = isSome p@errand
+    choose :
+      Text -> Errand -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+    choose label errand =
+      do
+        button
+          [ class "main"
+        , type' "button"
+        , booleanAttribute "disabled" busy
+        , onClick (start errand)
+        ]
+          do text (if busy then "Waiting for your passkey" else label)
+    el.main [id "door"] do
+      match p@invite with
+        Some token ->
+          h2 [] do text "Add this device"
+          el.p [] do
+            text
+              "Create a passkey, and you can use suswa here with your fingerprint, your face or the code of the device."
+          choose "Create a passkey" (Joining token) ()
+          button
+            [ class "text"
+          , type' "button"
+          , booleanAttribute "disabled" busy
+          , onClick leave
+          ]
+            do text "Not now"
+        None ->
+          h2 [] do text "Sign in"
+          el.p [] do text "Your chat is only for you."
+          choose "Sign in with a passkey" SigningIn ()
+          el.p [class "hint"] do
+            text
+              "No passkey here yet? Run this on the Mac that suswa runs on, and open the link it prints: "
+            el.code [] do text "bazel run //:passkey -- add"
+      el.p [id "door-note", attribute "role" "status"] do text p@doorNote
+
+{{
 Take a message back that the service refused, to edit it.
 }}
-suswa.web.page.edit : Outgoing ->{Update, Parser, Held, Host} ()
+suswa.web.page.edit : Outgoing ->{Update, Host, Held, Parser} ()
 suswa.web.page.edit message =
   (Outgoing m) = message
   (words, _) = readMessage m@text
@@ -3246,7 +3609,7 @@ Ask the service for the chat. With `anew`, not only for the turns after the
 ones that the page has.
 }}
 suswa.web.page.fetch :
-  Boolean ->{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+  Boolean ->{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
 suswa.web.page.fetch anew =
   use Nat >=
   use page change
@@ -3269,7 +3632,7 @@ Send the messages of the outbox, oldest first. Returns what stopped it, if
 anything did: then the rest is sent later.
 }}
 suswa.web.page.flush :
-  '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} Optional Trouble
+  '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} Optional Trouble
 suswa.web.page.flush = do match nextLetter page.current() with
   None         -> None
   Some message ->
@@ -3285,11 +3648,12 @@ suswa.web.page.flush = do match nextLetter page.current() with
 {{
 What the page does about an event.
 }}
-suswa.web.page.handleEvent : page.Event ->{Update, Parser, Held, Host} ()
+suswa.web.page.handleEvent : page.Event ->{Update, Host, Held, Parser} ()
 suswa.web.page.handleEvent = cases
   Added files  ->
-    page.change (PageState.add files)
-    Host.act FocusMessage
+    when (Boolean.not (isLocked page.current())) do
+      page.change (PageState.add files)
+      Host.act FocusMessage
   Dragging on  -> page.change cases PageState p -> PageState p@{dragging: on}
   Scrolled end -> page.change cases PageState p -> PageState p@{following: end}
   SendPressed  -> page.send()
@@ -3343,13 +3707,53 @@ suswa.web.page.icon size path stroke =
           do ()
 
 {{
+Do an errand at the door, and look at the service again.
+}}
+suswa.web.page.knock :
+  Errand -> '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+suswa.web.page.knock errand =
+  do
+    use Host ask
+    use Suspend await
+    why = cases
+      Forbidden w -> w
+      Trouble.Refused w -> w
+      OtherVersion ->
+        "The service has a newer version than this page. Load the page again."
+      _ -> "The service can't be reached."
+    sentence : Either Trouble () -> Text
+    sentence = Either.fold why (_ -> "")
+    trouble = match errand with
+      SigningIn     ->
+        match await (ask Challenge) with
+          Left t          -> why t
+          Right challenge ->
+            match await (Host.usePasskey challenge) with
+              Left w       -> w
+              Right signed -> sentence (await (ask (SignIn signed)))
+      Joining token ->
+        match await (ask (Invited token)) with
+          Left t           -> why t
+          Right invitation ->
+            match await (Host.newPasskey invitation) with
+              Left w     -> w
+              Right made -> sentence (await (ask (Call.Join token made)))
+      Leaving       -> sentence (await (ask SignOut))
+    page.change (PageState.finish errand trouble)
+    when (trouble === "") do match errand with
+      Joining _ -> Host.act DropInvite
+      Leaving   -> page.write ""
+      SigningIn -> ()
+    wake
+
+{{
 A message that isn't in the service's answers yet.
 }}
 suswa.web.page.letterView :
   Text
   -> Boolean
   -> Letter
-  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.letterView images online letter =
   do
     use Render text
@@ -3360,7 +3764,7 @@ suswa.web.page.letterView images online letter =
     match l@delivery with
       Rejected why ->
         p [class "under bad"] do
-          change : '{Update, Parser, Held, Host} ()
+          change : '{Update, Host, Held, Parser} ()
           change = do edit l@message
           text ("Not sent: " ++ why ++ ". ")
           button [class "text", type' "button", onClick change] do text "Edit"
@@ -3399,7 +3803,7 @@ suswa.web.page.messageView :
   Text
   -> Optional Nat
   -> Text
-  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.messageView images at text =
   do
     use List +:
@@ -3477,10 +3881,38 @@ suswa.web.page.PageState.fail : Trouble -> PageState -> PageState
 suswa.web.page.PageState.fail trouble = cases
   PageState p ->
     connection = match trouble with
-      Forbidden why -> NotAllowed why
-      OtherVersion  -> Outdated
-      _             -> Offline
-    PageState p@{connection: connection}
+      Forbidden why     -> NotAllowed why
+      OtherVersion      -> Outdated
+      Trouble.SignedOut -> Connection.SignedOut
+      _                 -> Offline
+    if trouble === Trouble.SignedOut then
+      PageState
+        p@{ connection: connection,
+          account: None,
+          loaded: false,
+          open: None,
+          problem: None,
+          prompt: None,
+          turns: [],
+          waiting: []}
+    else PageState p@{connection: connection}
+
+{{
+An errand is over. `trouble` is what went wrong, or empty. Who signs out leaves
+nothing behind in the browser.
+}}
+suswa.web.page.PageState.finish : Errand -> Text -> PageState -> PageState
+suswa.web.page.PageState.finish errand trouble page =
+  (PageState p) = page
+  (PageState out) = PageState.fail Trouble.SignedOut page
+  if trouble !== "" then PageState p@{errand: None, doorNote: trouble}
+  else
+    match errand with
+      SigningIn -> PageState p@{errand: None, doorNote: ""}
+      Joining _ -> PageState p@{errand: None, doorNote: "", invite: None}
+      Leaving ->
+        PageState
+          out@{errand: None, doorNote: "", outbox: [], shots: [], note: ""}
 
 {{
 Where to scroll after a change from one page to another, if the reader follows
@@ -3517,6 +3949,14 @@ suswa.web.page.PageState.isLoading page =
   use List size
   (PageState p) = page
   size (PageState.names page) !== size p@shots
+
+{{
+Whether the page shows the door and not the chat: this browser has to sign in,
+or came with an invitation.
+}}
+suswa.web.page.PageState.isLocked : PageState -> Boolean
+suswa.web.page.PageState.isLocked = cases
+  PageState p -> p@connection === Connection.SignedOut || isSome p@invite
 
 {{
 The outbox as the browser keeps it: the messages that the service hasn't
@@ -3588,9 +4028,13 @@ were kept from the last time ({PageState.keptOutbox},
 suswa.web.page.PageState.new : [Letter] -> [Shot] -> PageState
 suswa.web.page.PageState.new outbox shots =
   PageState
-    { connection: Online,
+    { account: None,
+      connection: Online,
+      doorNote: "",
       dragging: false,
+      errand: None,
       following: true,
+      invite: None,
       loaded: false,
       note: "",
       open: None,
@@ -3619,10 +4063,12 @@ How long to wait before asking the service again, in milliseconds.
 suswa.web.page.PageState.pause : PageState -> Nat
 suswa.web.page.PageState.pause page =
   (PageState p) = page
-  if
-    p@connection !== Online || isSome (nextLetter page)
-      || Boolean.not (List.isEmpty (delivered page)) then 1000
-  else if isSome p@open then 400 else 5000
+  if p@connection === Connection.SignedOut then 5000
+  else
+    if
+      p@connection !== Online || isSome (nextLetter page)
+        || Boolean.not (List.isEmpty (delivered page)) then 1000
+    else if isSome p@open then 400 else 5000
 
 {{
 Take what the service answered at time `now` (Unix milliseconds). `delivered`
@@ -3647,6 +4093,7 @@ suswa.web.page.PageState.receive anew now delivered chat page =
       contains m@key delivered
   PageState
     p@{ turns: before ++ fresh,
+      account: c@account,
       waiting: c@waiting,
       open: c@open,
       problem: c@problem,
@@ -3731,7 +4178,7 @@ suswa.web.page.PageState.unanswered = cases
 Why there is no answer, with a button to try again.
 }}
 suswa.web.page.problemView :
-  Text -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  Text -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.problemView why = do
   el.div [class "problem"] do
     use Render text
@@ -3739,7 +4186,7 @@ suswa.web.page.problemView why = do
     details [] do
       el.summary [] do text "What went wrong"
       el.p [] do text why
-    again : '{Update, Parser, Held, Host} ()
+    again : '{Update, Host, Held, Parser} ()
     again = do page.change cases PageState p -> PageState p@{retrying: true}
     button [type' "button", onClick again] do text "Try again"
 
@@ -3749,13 +4196,13 @@ The box with what the model was given for a turn.
 suswa.web.page.promptView :
   Text
   -> Optional Text
-  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.promptView images turn =
   do
     use Render text
     use attr id
     use el div
-    closed : '{Update, Parser, Held, Host} ()
+    closed : '{Update, Host, Held, Parser} ()
     closed = do page.change cases PageState p -> PageState p@{prompt: None}
     dialog
       [ id "context"
@@ -3796,13 +4243,13 @@ suswa.web.page.reasoningView :
   Text
   -> Boolean
   -> Text
-  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.reasoningView turn live text =
   do
     use Text ++
     use el div
     name = "reasoning-" ++ turn
-    opened : Boolean ->{Update, Parser, Held, Host} ()
+    opened : Boolean ->{Update, Host, Held, Parser} ()
     opened on =
       if on then
         page.change cases PageState p -> PageState p@{following: false}
@@ -3829,7 +4276,7 @@ suswa.web.page.reasoningView turn live text =
 A reply ({html.clean}).
 }}
 suswa.web.page.replyView :
-  Text -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  Text -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.replyView text = do
   el.div [class "reply"] do
     safe = useMemo do html.clean text
@@ -3839,7 +4286,7 @@ suswa.web.page.replyView text = do
 Start again a turn that was given up.
 }}
 suswa.web.page.retry :
-  '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+  '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
 suswa.web.page.retry = do
   use page change
   set on = change cases PageState p -> PageState p@{retrying: on}
@@ -3853,7 +4300,7 @@ suswa.web.page.retry = do
 Send what there is to send, ask for news, and wait.
 }}
 suswa.web.page.round :
-  '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+  '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
 suswa.web.page.round = do
   match page.flush() with
     None         -> page.fetch false
@@ -3876,7 +4323,7 @@ suswa.web.page.scrollTarget at full answer =
 {{
 Send the message being written.
 }}
-suswa.web.page.send : '{Update, Parser, Held, Host} ()
+suswa.web.page.send : '{Update, Host, Held, Parser} ()
 suswa.web.page.send = do
   use Host act
   use List size
@@ -3896,16 +4343,16 @@ suswa.web.page.send = do
 A picture of the message being written.
 }}
 suswa.web.page.shotView :
-  Text -> Shot -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  Text -> Shot -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.shotView images shot =
   do
     use Text ++
-    remove : '{Update, Parser, Held, Host} ()
+    remove : '{Update, Host, Held, Parser} ()
     remove = do
       page.change (PageState.drop shot "")
       Host.act FocusMessage
     arrive :
-      Nat -> '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+      Nat -> '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
     arrive file = do upload file
     isLoading = match shot with
       Loading _ -> true
@@ -3938,7 +4385,14 @@ suswa.web.page.start base element =
     PageState.new
       (PageState.keptOutbox (kept "suswa.outbox"))
       (keptShots (kept "suswa.shots"))
-  provider = browser base browser.listen() <&> (holding first <&> parser)
+  hash = asText! (global "location" :: "hash")
+  invited = cases
+    PageState p ->
+      PageState
+        p@{ invite: if startsWith "#join=" hash then Some (Text.drop 6 hash)
+          else None}
+  provider =
+    page.browser base browser.listen() <&> (holding (invited first) <&> parser)
   mount element provider (page.view base)
 
 {{
@@ -3950,12 +4404,21 @@ suswa.web.page.tests.answer stand call =
   use Text ++
   (Stand s) = stand
   match call with
-    Read None         -> ("read", s@chat)
-    Read (Some t)     -> ("read " ++ t, s@chat)
-    Prompt t          -> ("prompt " ++ t, s@given)
+    Read None -> ("read", s@chat)
+    Read (Some t) -> ("read " ++ t, s@chat)
+    Prompt t -> ("prompt " ++ t, s@given)
     Send (Outgoing m) -> ("send " ++ m@key ++ " " ++ m@text, s@sent)
-    Retry             -> ("retry", Right())
-    Call.Keep _ _     -> ("keep", s@stored)
+    Retry -> ("retry", Right())
+    Call.Keep _ _ -> ("keep", s@stored)
+    Challenge -> ("challenge", Right "c")
+    SignIn (Signed g) -> ("sign in " ++ Bytes.toHex g@id, s@enters)
+    Invited t ->
+      ( "invited " ++ t
+      , Right
+          (Invitation {account: "00", challenge: "c", known: [], name: "Ann"})
+      )
+    Call.Join t _ -> ("join " ++ t, s@enters)
+    SignOut -> ("sign out", s@enters)
 
 test> suswa.web.page.tests.badPicture = 
   play [] (stand (page.tests.chat [] [] None)) do
@@ -3967,7 +4430,8 @@ test> suswa.web.page.tests.badPicture =
 suswa.web.page.tests.chat :
   [ClosedTurn] -> [InMessage] -> Optional OpenView -> ChatView
 suswa.web.page.tests.chat turns waiting open =
-  ChatView {open: open, problem: None, turns: turns, waiting: waiting}
+  ChatView
+    {account: None, open: open, problem: None, turns: turns, waiting: waiting}
 
 {{
 A closed turn, `t<n>`, of day `n`.
@@ -3983,6 +4447,29 @@ suswa.web.page.tests.closed n text reply =
       name: "t" ++ Nat.toText n,
       reasoning: Some "thinking",
       reply: Some reply}
+
+test> suswa.web.page.tests.joins =
+  use test ensureEqual
+  use tests set
+  (PageState p) = PageState.new [] []
+  playFrom
+    (PageState p@{invite: Some "t"})
+    (stand (page.tests.chat [] [] None))
+    do
+    shows true "Create a passkey"
+    set cases
+      Stand s -> Stand s@{enters: Left (Forbidden "This link was used.")}
+    press "Create a passkey"
+    shows true "This link was used."
+    set cases Stand s -> Stand s@{enters: Right()}
+    press "Create a passkey"
+    shows false "Create a passkey"
+    shows true "Say something to start."
+    (Stand s) = tests.seen()
+    ensureEqual
+      (List.filter (a -> a !== "read") s@asked)
+      ["invited t", "join t", "invited t", "join t"]
+    ensureEqual (List.contains DropInvite s@acts) true
 
 test> suswa.web.page.tests.keptOutbox = 
   test.verify do
@@ -4085,19 +4572,30 @@ pictures.
 suswa.web.page.tests.play :
   [Letter]
   -> Stand
-  -> '{Exception, Each, Random, TestUI {Stage, Parser, Held, Host}} ()
+  -> '{Exception, Each, Random, TestUI {Host, Held, Stage, Parser}} ()
   -> [Result]
 suswa.web.page.tests.play letters stand body =
-  provider : Provider (Scope s) {Stage, Parser, Held, Host}
-  provider = holding (PageState.new letters []) <&> stage stand
+  playFrom (PageState.new letters []) stand body
+
+{{
+The same for a page that starts in this state.
+}}
+suswa.web.page.tests.playFrom :
+  PageState
+  -> Stand
+  -> '{Exception, Each, Random, TestUI {Host, Held, Stage, Parser}} ()
+  -> [Result]
+suswa.web.page.tests.playFrom first stand body =
+  provider : Provider (Scope s) {Host, Held, Stage, Parser}
+  provider = holding first <&> stage stand
   app.verify provider do
-    ui : '{Stage, Parser, Held, Host, Render {Stage, Parser, Held, Host}} ()
+    ui : '{Host, Held, Stage, Parser, Render {Host, Held, Stage, Parser}} ()
     ui = coerceAbilities (page.view "/v/x/")
     TestUI.render ui
     body()
 
 suswa.web.page.tests.press :
-  Text ->{Exception, TestUI {Stage, Parser, Held, Host}} ()
+  Text ->{Exception, TestUI {Host, Held, Stage, Parser}} ()
 suswa.web.page.tests.press label =
   isIt n =
     hasTagName "button" n
@@ -4130,7 +4628,8 @@ test> suswa.web.page.tests.removesPicture =
 test> suswa.web.page.tests.retries =
   problem =
     ChatView
-      { open: None,
+      { account: None,
+        open: None,
         problem: Some "engine down",
         turns: [],
         waiting: [tests.message 1 "hi"]}
@@ -4145,7 +4644,7 @@ test> suswa.web.page.tests.retries =
 {{
 The page's rest ends, and it asks the service again.
 }}
-suswa.web.page.tests.ring : '{TestUI {Stage, Parser, Held, Host}} ()
+suswa.web.page.tests.ring : '{TestUI {Host, Held, Stage, Parser}} ()
 suswa.web.page.tests.ring = do evaluate do Stage.ring
 
 test> suswa.web.page.tests.scrolls = test.verify do
@@ -4158,7 +4657,7 @@ test> suswa.web.page.tests.scrolls = test.verify do
 {{
 What the {type Stand} has now.
 }}
-suswa.web.page.tests.seen : '{TestUI {Stage, Parser, Held, Host}} Stand
+suswa.web.page.tests.seen : '{TestUI {Host, Held, Stage, Parser}} Stand
 suswa.web.page.tests.seen = do evaluate do Stage.seen
 
 test> suswa.web.page.tests.sends = 
@@ -4191,11 +4690,11 @@ test> suswa.web.page.tests.sends =
     ensureEqual (List.size (Stream.toList (findAll (hasClass "mine")))) 1
 
 suswa.web.page.tests.set :
-  (Stand -> Stand) ->{TestUI {Stage, Parser, Held, Host}} ()
+  (Stand -> Stand) ->{TestUI {Host, Held, Stage, Parser}} ()
 suswa.web.page.tests.set f = evaluate do Stage.set f
 
 suswa.web.page.tests.shows :
-  Boolean -> Text ->{Exception, TestUI {Stage, Parser, Held, Host}} ()
+  Boolean -> Text ->{Exception, TestUI {Host, Held, Stage, Parser}} ()
 suswa.web.page.tests.shows yes t =
   all = innerText dom
   test.ensureEqual (Text.contains t all, t, all) (yes, t, all)
@@ -4270,12 +4769,82 @@ test> suswa.web.page.tests.showsPrompt =
     press "What the model was given"
     shows true "This wasn't recorded for this answer."
 
+test> suswa.web.page.tests.signsIn =
+  use Trouble SignedOut
+  use page.tests chat
+  use test ensureEqual
+  use tests seen set
+  locked = cases
+    Stand s ->
+      Stand
+        s@{chat: Left SignedOut, enters: Left (Forbidden "Not known here.")}
+  play [] (locked (stand (chat [] [] None))) do
+    hidden _ =
+      List.size
+        (Stream.toList
+          (findAll
+            (n ->
+              hasID "scroll" n
+                && Boolean.not
+                  (List.isEmpty (valuesForAttribute (Unqualified "hidden") n)))))
+    shows true "Sign in with a passkey"
+    shows true "bazel run //:passkey -- add"
+    shows false "Say something to start."
+    shows false "Not connected"
+    ensureEqual hidden() 1
+    (Stand s) = seen()
+    ensureEqual s@pause 5000
+    set cases Stand s -> Stand s@{touched: Left "It was cancelled."}
+    press "Sign in with a passkey"
+    shows true "It was cancelled."
+    set cases Stand s -> Stand s@{touched: Right()}
+    press "Sign in with a passkey"
+    shows true "Not known here."
+    shows false "It was cancelled."
+    (ChatView c) = chat [tests.closed 1 "hi" "Hello"] [] None
+    set cases
+      Stand s ->
+        Stand
+          s@{enters: Right(), chat: Right (ChatView c@{account: Some "Ann"})}
+    press "Sign in with a passkey"
+    shows true "<p>Hello</p>"
+    shows false "Sign in with a passkey"
+    ensureEqual hidden() 0
+    (Stand s) = seen()
+    ensureEqual
+      s@asked
+      [ "read"
+      , "challenge"
+      , "read"
+      , "challenge"
+      , "sign in aa"
+      , "read"
+      , "challenge"
+      , "sign in aa"
+      , "read"
+      ]
+    set cases Stand s -> Stand s@{chat: Left SignedOut, draft: "secret"}
+    press "Sign out"
+    shows true "Sign in with a passkey"
+    shows false "Hello"
+    (Stand s) = seen()
+    ensureEqual s@draft ""
+
+test> suswa.web.page.tests.signsOutByItself = 
+  play [] (stand (page.tests.chat [tests.closed 1 "hi" "Hello"] [] None)) do
+    shows true "<p>Hello</p>"
+    tests.set cases Stand s -> Stand s@{chat: Left Trouble.SignedOut}
+    tests.ring()
+    shows false "Hello"
+    shows true "Sign in with a passkey"
+
 {{
 The abilities of the page, answered from a {type Stand}. HTML isn't read: what
 is shown of a reply is its HTML as text.
 }}
-suswa.web.page.tests.stage : Stand -> Provider i {Stage, Parser, Host}
+suswa.web.page.tests.stage : Stand -> Provider i {Host, Stage, Parser}
 suswa.web.page.tests.stage first =
+  use Either mapRight
   use List :+
   use Optional foreach
   use Schedule resume
@@ -4283,8 +4852,8 @@ suswa.web.page.tests.stage first =
   use Tuple at1
   handler :
     Stand
-    -> abilities.Request {Stage, Parser, Host} ()
-    ->{i, Schedule i {h, Stage, Parser, Host}} ()
+    -> abilities.Request {Host, Stage, Parser} ()
+    ->{i, Schedule i {h, Host, Stage, Parser}} ()
   handler stand =
     (Stand s) = stand
     cases
@@ -4296,6 +4865,14 @@ suswa.web.page.tests.stage first =
         handle k() with handler (Stand s@{asked: @asked :+ said})
       { Host.redraw _ waiting -> k } ->
         resume waiting s@redrawn
+        handle k() with handler stand
+      { Host.usePasskey _ waiting -> k } ->
+        signed _ = Signed {client: 0xs, device: 0xs, id: 0xsaa, signature: 0xs}
+        resume waiting (mapRight signed s@touched)
+        handle k() with handler stand
+      { Host.newPasskey _ waiting -> k } ->
+        made _ = Made {client: 0xs, device: 0xs}
+        resume waiting (mapRight made s@touched)
         handle k() with handler stand
       { Host.rest ms waiting -> k } ->
         handle k() with handler (Stand s@{pause: ms, resting: Some waiting})
@@ -4345,6 +4922,7 @@ suswa.web.page.tests.stand chat =
       asked: [],
       chat: Right chat,
       draft: "",
+      enters: Right(),
       given: Right given.tests.shown,
       kept: [],
       listening: None,
@@ -4353,7 +4931,8 @@ suswa.web.page.tests.stand chat =
       redrawn: Right (Png, 0xs00),
       resting: None,
       sent: Right(),
-      stored: Right (Text.repeat 64 "a" ++ ".png")}
+      stored: Right (Text.repeat 64 "a" ++ ".png"),
+      touched: Right()}
 
 test> suswa.web.page.tests.staysWithReader = 
   play [] (stand (page.tests.chat [tests.closed 1 "hi" "Hello"] [] None)) do
@@ -4381,7 +4960,7 @@ test> suswa.web.page.tests.staysWithReader =
 Something happens to the page.
 }}
 suswa.web.page.tests.tell :
-  page.Event ->{TestUI {Stage, Parser, Held, Host}} ()
+  page.Event ->{TestUI {Host, Held, Stage, Parser}} ()
 suswa.web.page.tests.tell e = evaluate do Stage.tell e
 
 test> suswa.web.page.tests.troubles = 
@@ -4422,7 +5001,7 @@ suswa.web.page.turnView :
   -> Optional Nat
   -> Boolean
   -> ClosedTurn
-  -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.turnView images before live turn =
   do
     use Boolean not
@@ -4432,7 +5011,7 @@ suswa.web.page.turnView images before live turn =
     start = match t@messages with
       m +: _ -> date m * 1000
       _      -> t@closedAt
-    show : '{Update, Parser, Held, Host} ()
+    show : '{Update, Host, Held, Parser} ()
     show = do
       page.change cases PageState p -> PageState p@{prompt: Some t@name}
       Host.act ShowPrompt
@@ -4469,7 +5048,7 @@ suswa.web.page.turnView images before live turn =
 Store a picked file, and send the message if that waited for it.
 }}
 suswa.web.page.upload :
-  Nat ->{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+  Nat ->{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
 suswa.web.page.upload file =
   use Suspend await
   use Text ++
@@ -4495,28 +5074,33 @@ The page. `base` is where the service answers this version of it, `/` or
 `/v/<version>/`.
 }}
 suswa.web.page.view :
-  Text -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
-suswa.web.page.view base = do
-  use Text ++
-  images = base ++ "images/"
-  page = useSingleton (a -> Held.access a)
-  (PageState p) = page
-  begin : '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
-  begin = do page.begin()
-  listen : '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
-  listen = do handleEvent (Suspend.await Host.nextEvent)
-  useEffect begin
-  useEffect do forever page.round
-  useEffect do forever listen
-  when p@retrying do useEffect page.retry
-  el.header [] do
-    h1 [] do
-      logo()
-      Render.text "suswa"
-    connectionView p@connection ()
-  chatView images page ()
-  composeView images page ()
-  promptView images p@prompt ()
+  Text -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
+suswa.web.page.view base =
+  do
+    use Text ++
+    images = base ++ "images/"
+    page = useSingleton (a -> Held.access a)
+    (PageState p) = page
+    begin : '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+    begin = do page.begin()
+    listen : '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
+    listen = do handleEvent (Suspend.await Host.nextEvent)
+    useEffect begin
+    useEffect do forever page.round
+    useEffect do forever listen
+    when p@retrying do useEffect page.retry
+    el.header [] do
+      h1 [] do
+        logo()
+        Render.text "suswa"
+      connectionView p@connection ()
+      accountView page ()
+    Optional.foreach
+      (errand -> region errand do useEffect (knock errand)) p@errand
+    when (isLocked page) do doorView page ()
+    chatView images page ()
+    composeView images page ()
+    promptView images p@prompt ()
 
 {{
 How the page says for how long a turn has been worked on.
@@ -4542,11 +5126,11 @@ suswa.web.page.workText since now = cases
 For how long the open turn has been worked on, second by second.
 }}
 suswa.web.page.workView :
-  Nat -> OpenView -> '{Parser, Held, Host, Render {Parser, Held, Host}} ()
+  Nat -> OpenView -> '{Host, Held, Parser, Render {Host, Held, Parser}} ()
 suswa.web.page.workView since open = do
   el.div [class "work", attribute "aria-live" "off"] do
     (now, setNow) = useState do Host.now
-    tick : '{Update, Parser, Held, Host, Suspend {Parser, Held, Host}} ()
+    tick : '{Update, Host, Held, Parser, Suspend {Host, Held, Parser}} ()
     tick = do
       Suspend.await (Host.sleep 1000)
       n = Host.now
@@ -4628,7 +5212,8 @@ suswa.web.tests.echo =
             None -> ([], None)
         Right
           (ChatView
-            { open: view,
+            { account: None,
+              open: view,
               problem: None,
               turns: List.filter isNew (read turns),
               waiting: waiting})
@@ -4641,6 +5226,7 @@ suswa.web.tests.echo =
       Call.Keep _ b ->
         if Bytes.size b > 100 then Right (Text.repeat 64 "a" ++ ".png")
         else Left (Refusal {status: 400, why: "no image"})
+      _ -> Left (Refusal {status: 404, why: "not found"})
     answer
 
 {{
@@ -5118,6 +5704,7 @@ What an answer with an HTTP status other than 200 means. `why` is its body.
 suswa.web.Trouble.of : Nat -> Text -> Trouble
 suswa.web.Trouble.of status why =
   match status with
+    401 -> Trouble.SignedOut
     403 -> Forbidden why
     404 -> Trouble.Missing
     _ ->
@@ -5128,8 +5715,9 @@ test> suswa.web.Trouble.tests.of =
   test.verify do
     test.ensureEqual
       (List.map
-        (s -> Trouble.of s "why") [400, 403, 404, 413, 415, 500, 501, 502])
+        (s -> Trouble.of s "why") [400, 401, 403, 404, 413, 415, 500, 501, 502])
       [ Trouble.Refused "why"
+      , Trouble.SignedOut
       , Forbidden "why"
       , Trouble.Missing
       , Trouble.Refused "why"

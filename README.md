@@ -31,6 +31,9 @@ Then open http://127.0.0.1:8790. The state is in `~/.local/state/suswa`.
 `local/launchd.sh install` deploys it to start at login; after that,
 `local/launchd.sh update` deploys a new build without a restart.
 
+To use it from your phone, put it on your Tailscale network and add a passkey with
+`bazel run //:passkey -- add`: see [Signing in](docs/CONTRACT-4L.md#signing-in).
+
 ## Build and test
 
 You need [Bazelisk](https://github.com/bazelbuild/bazelisk) (or the Bazel in

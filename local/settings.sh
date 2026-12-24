@@ -1,4 +1,4 @@
-# Sourced by run.sh and swap.sh, so that a swap gives the same settings as a restart.
+# Sourced by run.sh, swap.sh and passkey.sh, so that a swap gives the same settings as a restart.
 
 # Sets the SUSWA_ variables of a file that aren't set yet.
 defaults() {
@@ -8,12 +8,16 @@ defaults() {
   done < "$1"
 }
 
-# load_settings <env file of the model>: the environment wins over this machine's
-# own settings, such as who may reach the service over Tailscale, and those win
-# over the model's env file.
-load_settings() {
+# This machine's own settings, such as its Tailscale name. The environment wins over
+# them.
+machine_settings() {
   local local_env="${SUSWA_STATE:-$HOME/.local/state/suswa}/service.env"
   if [[ -f "$local_env" ]]; then defaults "$local_env"; fi
+}
+
+# load_settings <env file of the model>: this machine's settings win over it.
+load_settings() {
+  machine_settings
   defaults "$1"
 }
 

@@ -1,5 +1,33 @@
 unique[suswa.local.api.Site] type suswa.local.api.Site
-  = Site {inbox: Inbox, settings: local.Settings, shared: Shared}
+  = Site
+      { auth: auth.Store,
+        inbox: Inbox,
+        settings: local.Settings,
+        shared: Shared}
+
+unique[suswa.local.api.Visitor] type suswa.local.api.Visitor
+  = Visitor {cookie: Ref {IO} (Optional Text), host: Text, who: Who}
+
+unique[suswa.local.api.Who] type suswa.local.api.Who
+  = Member Text Account
+  | OnThisMac
+  | Stranger
+
+unique[suswa.local.auth.Account] type suswa.local.auth.Account
+  = Account {chats: [Nat], created: Nat, name: Text}
+
+unique[suswa.local.auth.Invite] type suswa.local.auth.Invite
+  = Invite {account: Text, label: Text, until: Nat}
+
+unique[suswa.local.auth.Kept] type suswa.local.auth.Kept
+  = Kept
+      {account: Text, created: Nat, host: Text, label: Text, passkey: Passkey}
+
+unique[suswa.local.auth.Session] type suswa.local.auth.Session
+  = Session {account: Text, passkey: Text, until: Nat}
+
+unique[suswa.local.auth.Store] type suswa.local.auth.Store
+  = Store {libc: Libc, root: Text}
 
 unique[suswa.local.ChatState] type suswa.local.ChatState
   = ChatState
@@ -93,7 +121,6 @@ unique[suswa.local.Settings] type suswa.local.Settings
       retryPause : Duration,
       maxStarts : Nat,
       summaryTokens : Nat,
-      logins : [Text],
       webDir : Optional Text,
       api : ModelApi,
       images : Boolean,
@@ -127,6 +154,52 @@ suswa.local.api.Site.doc = {{
 What requests are answered from: the settings, the relay and what the versions
 share. There is no memory repository here, since only the working version has
 it.
+}}
+
+suswa.local.api.Visitor.doc = {{
+A request's sender, and the host it was sent to. `cookie` is for the answer:
+the token of a new session, or an empty text to end the one there is.
+}}
+
+suswa.local.api.Who.doc = {{
+Who sends a request: a program or browser on the Mac itself, someone who has
+signed in (the token of the session, and the account), or someone who hasn't.
+}}
+
+suswa.local.auth.Account.doc = {{
+Someone who uses the service. `chats` are the numbers of the chats that are
+theirs. There is one account so far, which has chat 1. More of them need more
+of these files, each with chats of its own.
+}}
+
+suswa.local.auth.Invite.doc = {{
+A link that adds a passkey to an account, once, until a time in Unix
+milliseconds.
+}}
+
+suswa.local.auth.Kept.doc = {{
+A passkey that may sign in: its account, the host it was made for, and what the
+person calls it.
+}}
+
+suswa.local.auth.Session.doc = {{
+A browser that signed in with a passkey (the name of its file), until a time in
+Unix milliseconds.
+}}
+
+suswa.local.auth.Store.doc = {{
+Who may use the service, in files under `<state>/auth`:
+
+* `accounts/<ID>.json`: a name, and the chats that the account may use.
+* `passkeys/<SHA-256 of the passkey's ID>.json`: {type Kept}.
+* `invites/<SHA-256 of the token>.json`: a link to add a passkey to an account.
+* `sessions/<SHA-256 of the token>.json`: a browser that signed in.
+* `challenges/<time>-<random>.json`: what a browser was asked to sign. The time
+  is when it ends.
+
+Tokens are kept as hashes, so these files let nobody in. What can be used once,
+an invitation or a challenge, is used up by deleting its file: only one of two
+requests can do that, also in different processes.
 }}
 
 suswa.local.ChatState.doc = {{
@@ -240,7 +313,8 @@ Settings of the local service, from environment variables
   directory (`relay`) (`SUSWA_STATE`).
 * `port`: on 127.0.0.1 (`SUSWA_PORT`).
 * `hosts`: further names the service answers to, comma-separated
-  (`SUSWA_HOSTS`), such as the machine's Tailscale name.
+  (`SUSWA_HOSTS`), such as the machine's Tailscale name. From there, one has to
+  sign in with a passkey ({type suswa.local.auth.Store}).
 * `user`: who writes the messages (`SUSWA_USER`).
 * `turnMillis`: how long one attempt at a turn may take, in milliseconds
   (`SUSWA_TURN_TIMEOUT_SECONDS`).
@@ -250,8 +324,6 @@ Settings of the local service, from environment variables
   too.
 * `summaryTokens`: the most output tokens of a summary job. A thinking model
   spends part of them before it writes the summary.
-* `logins`: the Tailscale logins that may use the service from other devices,
-  comma-separated (`SUSWA_LOGINS`). Required with `hosts`.
 * `webDir`: the directory with the web page's files (`SUSWA_WEB`). Without it
   there is only the JSON API.
 
@@ -304,35 +376,31 @@ hears of it. `server` holds the model server that runs, if any. Versions share
 it, so that one with the same model needn't load it again.
 }}
 
-{{
-Whether the sender may use the service. A request that came through '''
-  tailscale
-  serve
+suswa.local.api.allowed.doc : Doc
+suswa.local.api.allowed.doc =
+  {{
+  Whether the sender may use the service. A request that came through '''
+    tailscale
+    serve
+  
+  ''' needs an allowed `Tailscale-User-Login`; Serve sets that header itself
+  and drops one the client sent. A request counts as coming through Serve
+  unless its `Host` is the service's own address and it has none of the headers
+  a proxy adds.
+  }}
 
-''' needs an allowed `Tailscale-User-Login`; Serve sets that header itself and
-drops one the client sent. A request counts as coming through Serve unless its
-`Host` is the service's own address and it has none of the headers a proxy
-adds.
+{{
+Why someone may not have a chat, if so. Chat 0 stands for what isn't about a
+chat. On the Mac itself, everything is allowed.
 }}
-suswa.local.api.allowed : local.Settings -> HttpRequest -> Boolean
-suswa.local.api.allowed s req =
-  use List ++ contains
-  use Text toLowercase
-  get k = getValues k (HttpRequest.headers req)
-  login = get "Tailscale-User-Login"
-  own = match get "Host" with
-    [h] -> contains (toLowercase h) (ownNames s)
-    _   -> false
-  marks =
-    login
-      ++ get "X-Forwarded-For"
-      ++ get "X-Forwarded-Host"
-      ++ get "X-Forwarded-Proto"
-  if own && List.isEmpty marks then true
-  else
-    match login with
-      [who] -> contains (toLowercase who) (List.map toLowercase (logins s))
-      _     -> false
+suswa.local.api.barred : Who -> Nat -> Optional Refusal
+suswa.local.api.barred who chat =
+  match who with
+    OnThisMac -> None
+    Stranger -> Some (Refusal {status: 401, why: "sign in first"})
+    Who.Member _ (Account a) ->
+      if chat === 0 || List.contains chat a@chats then None
+      else Some (Refusal {status: 404, why: "not found"})
 
 {{
 A chat as the page shows it at time `now` (Unix milliseconds): closed turns,
@@ -340,8 +408,13 @@ the messages still waiting for an answer, the open turn with what the model has
 written in it so far, and why the last attempt was given up.
 }}
 suswa.local.api.chat :
-  Nat -> ChatState -> Optional Live -> [ClosedTurn] -> ChatView
-suswa.local.api.chat now st heard turns =
+  Optional Text
+  -> Nat
+  -> ChatState
+  -> Optional Live
+  -> [ClosedTurn]
+  -> ChatView
+suswa.local.api.chat account now st heard turns =
   use Nat - >
   use Optional getOrElse
   (ChatState s) = st
@@ -358,7 +431,8 @@ suswa.local.api.chat now st heard turns =
           text: Live.text l,
           turn: o@name}
   ChatView
-    { open: Optional.map open s@open,
+    { account: account,
+      open: Optional.map open s@open,
       problem: s@problem,
       turns: turns,
       waiting: s@inbox}
@@ -383,12 +457,20 @@ suswa.local.api.contentPolicy =
     ]
 
 {{
+The name of the cookie with a session's token. With `__Host-`, browsers take it
+only over HTTPS and from this very host, and send it to no other.
+}}
+suswa.local.api.cookieName : Text
+suswa.local.api.cookieName = "__Host-suswa"
+
+{{
 A refusal, with its reason as text.
 }}
 suswa.local.api.error : Nat -> Text -> HttpResponse
 suswa.local.api.error code what =
   reason = match code with
     400 -> "Bad Request"
+    401 -> "Unauthorized"
     403 -> "Forbidden"
     404 -> "Not Found"
     413 -> "Payload Too Large"
@@ -399,6 +481,38 @@ suswa.local.api.error code what =
   HttpResponse.ok (Body.fromText what)
     |> HttpResponse.status.set (Status code reason)
     |> HttpResponse.addHeader "Content-Type" "text/plain; charset=utf-8"
+
+{{
+Whether a request was sent on the Mac itself: to the service's own address, and
+with none of the headers that a proxy adds. `tailscale serve` adds them to
+every request that it passes on.
+}}
+suswa.local.api.isLocal : local.Settings -> HttpRequest -> Boolean
+suswa.local.api.isLocal s req =
+  use List ++
+  get k = getValues k (HttpRequest.headers req)
+  own = match get "Host" with
+    [h] -> List.contains (Text.toLowercase h) (ownNames s)
+    _   -> false
+  marks =
+    get "Tailscale-User-Login"
+      ++ get "X-Forwarded-For"
+      ++ get "X-Forwarded-Host"
+      ++ get "X-Forwarded-Proto"
+  own
+    && List.isEmpty marks
+
+{{
+Whether a call works without signing in.
+}}
+suswa.local.api.isOpen : Call a -> Boolean
+suswa.local.api.isOpen = cases
+  Challenge     -> true
+  SignIn _      -> true
+  Invited _     -> true
+  Call.Join _ _ -> true
+  SignOut       -> true
+  _             -> false
 
 {{
 Whether the request's `Host` is one the service answers to: its own address or
@@ -492,6 +606,9 @@ Answer a request.
 * Everything else is a call of the page ({type Call}). The answer is a Unison
   value, and a refusal is text.
 
+Anyone who can reach the service gets the page, and may try to sign in. For all
+the rest one has to be on the Mac itself or signed in ({api.barred}).
+
 A call that changes something is a `POST` with a content type that a page of
 another site can't send without the service's consent.
 }}
@@ -503,6 +620,12 @@ suswa.local.api.respond site req =
   (Site at) = site
   s = at@settings
   path = segments (URI.path (HttpRequest.uri req))
+  visitor = api.visitor site req
+  (Visitor v) = visitor
+  private : '{g} HttpResponse ->{g} HttpResponse
+  private go = match barred v@who 0 with
+    Some (Refusal r) -> error r@status r@why
+    None             -> go()
   image name =
     match Inbox.image at@inbox name with
       None -> error 404 "not found"
@@ -511,17 +634,23 @@ suswa.local.api.respond site req =
           |> addHeader "Content-Type" kind
           |> addHeader "Content-Security-Policy" "default-src 'none'"
   call sent =
-    match Call.answer (api.run site) (HttpCall {path: path, sent: sent}) with
+    match Call.answer
+      (api.run site visitor) (HttpCall {path: path, sent: sent}) with
       Right bytes ->
-        ok (Body bytes) |> addHeader "Content-Type" "application/octet-stream"
+        r =
+          ok (Body bytes)
+            |> addHeader "Content-Type" "application/octet-stream"
+        match Ref.read v@cookie with
+          Some token -> addHeader "Set-Cookie" (setCookie token) r
+          None       -> r
       Left (Refusal r) -> error r@status r@why
   kind = match getValues "Content-Type" (HttpRequest.headers req) with
     [k] -> Text.toLowercase (trim (Text.takeWhile (c -> c !== ?;) k))
     _   -> ""
   route _ =
     match (HttpRequest.method req, path) with
-      (GET, ["health"]) -> jsonResponse 200 "OK" "{\"ok\":true}"
-      (GET, ["images", name]) -> image name
+      (GET, ["health"]) -> private do jsonResponse 200 "OK" "{\"ok\":true}"
+      (GET, ["images", name]) -> private do image name
       (GET, _) ->
         match api.page at@shared path with
           Some file -> file
@@ -530,58 +659,98 @@ suswa.local.api.respond site req =
         if not (sameOrigin s req) then error 403 "unknown origin"
         else call (Some (kind, Body.toBytes (HttpRequest.body req)))
       _ -> error 404 "not found"
-  secured
-    (if not (knownHost s req) then error 403 "unknown host"
-    else if not (allowed s req) then error 403 "not allowed" else route())
+  secured (if not (knownHost s req) then error 403 "unknown host" else route())
 
 {{
 Answer a call of the page about chat `chat` ({type Call}).
 }}
-suswa.local.api.run : Site -> Nat -> Call a ->{IO, Exception} Either Refusal a
-suswa.local.api.run site chat call =
+suswa.local.api.run :
+  Site -> Visitor -> Nat -> Call a ->{IO, Exception} Either Refusal a
+suswa.local.api.run site visitor chat call =
   use Inbox state
+  use Optional getOrElse
+  use Ref write
   use Text ++
   use Turn turnId
+  use Who Member
   (Site at) = site
   (Shared sh) = at@shared
+  (Visitor v) = visitor
+  forbidden why = Left (Refusal {status: 403, why: why})
+  enter : Either Text Text ->{IO} Either Refusal ()
+  enter = cases
+    Left why    -> forbidden why
+    Right token ->
+      write v@cookie (Some token)
+      Right()
+  account = match v@who with
+    Member _ (Account a) -> Some a@name
+    _                    -> None
   i = at@inbox
   id = ChatId (Nat.toInt chat)
   missing = Left (Refusal {status: 404, why: "not found"})
   wake _ = match ChatState.turn (state i id) with
     Some turn -> sh@wake id (turnId turn)
     None      -> ()
-  match call with
-    Call.Read after ->
-      st = state i id
-      turns = historyAfter i id (Optional.getOrElse "" after) 50
-      heard =
-        Optional.flatMap
-          (t -> Live.heard sh@live id (turnId t)) (ChatState.turn st)
-      Right (api.chat nowMillis() st heard turns)
-    Prompt turn ->
-      match Inbox.prompt i id turn with
-        None      -> missing
-        Some kept ->
-          asked = match Inbox.closed i id turn with
-            Some (ClosedTurn c) -> List.map InMessage.text c@messages
-            None                -> []
-          match remote.codec.run (given.ofPrompt asked) kept with
-            Right g -> Right g
-            Left e  -> raiseGeneric ("a kept prompt: " ++ e) ()
-    Send (Outgoing m) ->
-      Inbox.submitOnce i id m@key (user at@settings) m@text
-      wake()
-      Right()
-    Retry ->
-      Inbox.retry i id
-      wake()
-      Right()
-    Call.Keep _ bytes ->
-      if Settings.images at@settings then
-        match Inbox.addImage i bytes with
-          Some name -> Right name
-          None -> Left (Refusal {status: 400, why: "not a PNG or JPEG image"})
-      else Left (Refusal {status: 501, why: "this model can't see images"})
+  allowed = if api.isOpen call then None else barred v@who chat
+  if isSome allowed then
+    Left (getOrElse (Refusal {status: 401, why: ""}) allowed)
+  else
+    match call with
+      Call.Read after ->
+        st = state i id
+        turns = historyAfter i id (getOrElse "" after) 50
+        heard =
+          Optional.flatMap
+            (t -> Live.heard sh@live id (turnId t)) (ChatState.turn st)
+        Right (api.chat account nowMillis() st heard turns)
+      Prompt turn ->
+        match Inbox.prompt i id turn with
+          None      -> missing
+          Some kept ->
+            asked = match Inbox.closed i id turn with
+              Some (ClosedTurn c) -> List.map InMessage.text c@messages
+              None                -> []
+            match remote.codec.run (given.ofPrompt asked) kept with
+              Right g -> Right g
+              Left e  -> raiseGeneric ("a kept prompt: " ++ e) ()
+      Send (Outgoing m) ->
+        Inbox.submitOnce i id m@key (user at@settings) m@text
+        wake()
+        Right()
+      Retry ->
+        Inbox.retry i id
+        wake()
+        Right()
+      Call.Keep _ bytes ->
+        if Settings.images at@settings then
+          match Inbox.addImage i bytes with
+            Some name -> Right name
+            None ->
+              Left (Refusal {status: 400, why: "not a PNG or JPEG image"})
+        else Left (Refusal {status: 501, why: "this model can't see images"})
+      Challenge -> Right (challenge at@auth nowMillis())
+      SignIn signed -> enter (signIn at@auth nowMillis() v@host signed)
+      Invited token ->
+        match invited at@auth nowMillis() v@host token with
+          None ->
+            forbidden
+              "This link was used, or is too old. Make a new one on the Mac."
+          Some (id, name, known) ->
+            Right
+              (Invitation
+                { account: id,
+                  challenge: challenge at@auth nowMillis(),
+                  known: known,
+                  name: name})
+      Call.Join token made ->
+        enter (auth.join at@auth nowMillis() v@host token made)
+      SignOut ->
+        match v@who with
+          Member token _ -> signOut at@auth token
+          _              -> ()
+        write v@cookie (Some "")
+        Right()
 
 {{
 Whether the request's `Origin`, if it has one, is the service itself. Browsers
@@ -612,6 +781,21 @@ suswa.local.api.secured r =
     |> addHeader "Referrer-Policy" "no-referrer"
     |> addHeader "Cache-Control" "no-store"
 
+{{
+The `Set-Cookie` header for a token. An empty one deletes the cookie. No script
+can read it, and pages of other sites can't have it sent along.
+}}
+suswa.local.api.setCookie : Text -> Text
+suswa.local.api.setCookie token =
+  use Nat /
+  use Text ++
+  age = if token === "" then "0" else Nat.toText (sessionMillis / 1000)
+  cookieName
+    ++ "="
+    ++ token
+    ++ "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="
+    ++ age
+
 test> suswa.local.api.tests.pinned = 
   test.verify do
     test.ensureEqual
@@ -619,6 +803,612 @@ test> suswa.local.api.tests.pinned =
         "ab12"
         "<link href=\"app.css\"><script src=\"app.js\"></script><p>app.js</p>")
       "<link href=\"v/ab12/app.css\"><script src=\"v/ab12/app.js\"></script><p>app.js</p>"
+
+{{
+The session's token that a request has, if any.
+}}
+suswa.local.api.tokenOf : HttpRequest -> Optional Text
+suswa.local.api.tokenOf req =
+  use Text ++
+  start = cookieName ++ "="
+  pairs =
+    List.flatMap (Text.split ?;) (getValues "Cookie" (HttpRequest.headers req))
+  value p =
+    if startsWith start (trim p) then
+      Some (Text.drop (Text.size start) (trim p))
+    else None
+  List.head (List.filterMap value pairs)
+
+suswa.local.api.visitor : Site -> HttpRequest ->{IO, Exception} Visitor
+suswa.local.api.visitor site req =
+  (Site at) = site
+  who =
+    if api.isLocal at@settings req then OnThisMac
+    else
+      match tokenOf req with
+        None       -> Stranger
+        Some token ->
+          match member at@auth nowMillis() token with
+            Some account -> Who.Member token account
+            None         -> Stranger
+  host =
+    Text.toLowercase
+      (Text.join "" (getValues "Host" (HttpRequest.headers req)))
+  Visitor {cookie: IO.ref None, host: host, who: who}
+
+{{
+Something new for a browser to sign. Nobody has to be signed in to ask for it,
+so there are at most 1000 at a time, and those that are too old are deleted.
+}}
+suswa.local.auth.challenge : auth.Store -> Nat ->{IO, Exception} Text
+suswa.local.auth.challenge store now =
+  use List size
+  use Nat + - >
+  all = internal.names store "challenges"
+  (old, open) = List.partition (n -> Boolean.not (internal.isOpen now n)) all
+  extra = if size open > 999 then List.take (size open - 999) open else []
+  List.foreach
+    (n -> ignore (internal.take store "challenges" n)) (old List.++ extra)
+  name =
+    Nat.toText (now + challengeMillis)
+      Text.++ "-"
+      Text.++ Bytes.toHex (IO.randomBytes 32)
+  writeFileUtf8 (FilePath (internal.path store "challenges" name)) "{}"
+  name
+
+{{
+How long a browser has to answer a challenge. The page's browser gives up
+sooner.
+}}
+suswa.local.auth.challengeMillis : Nat
+suswa.local.auth.challengeMillis = 300000
+
+suswa.local.auth.codec.account : '{Decoder} Account
+suswa.local.auth.codec.account = do
+  use Decoder nat
+  use object at!
+  n = at! "name" Decoder.text
+  cs = at! "chats" (Decoder.array nat)
+  c = at! "createdAt" nat
+  Account {chats: cs, created: c, name: n}
+
+suswa.local.auth.codec.accountJson : Account -> Json
+suswa.local.auth.codec.accountJson = cases
+  Account a ->
+    Json.object
+      [ ("name", Json.text a@name)
+      , ("chats", Json.array (List.map Json.nat a@chats))
+      , ("createdAt", Json.nat a@created)
+      ]
+
+suswa.local.auth.codec.invite : '{Decoder} Invite
+suswa.local.auth.codec.invite = do
+  use Decoder text
+  use object at!
+  a = at! "account" text
+  l = at! "label" text
+  u = at! "until" Decoder.nat
+  Invite {account: a, label: l, until: u}
+
+suswa.local.auth.codec.inviteJson : Invite -> Json
+suswa.local.auth.codec.inviteJson = cases
+  Invite i ->
+    Json.object
+      [ ("account", Json.text i@account)
+      , ("label", Json.text i@label)
+      , ("until", Json.nat i@until)
+      ]
+
+suswa.local.auth.codec.kept : '{Decoder} Kept
+suswa.local.auth.codec.kept =
+  do
+    use Decoder text
+    use codec bytes
+    use object at!
+    i = at! "id" bytes
+    k = at! "key" bytes
+    a = at! "account" text
+    h = at! "host" text
+    l = at! "label" text
+    c = at! "createdAt" Decoder.nat
+    Kept
+      { account: a,
+        created: c,
+        host: h,
+        label: l,
+        passkey: Passkey {id: i, key: k}}
+
+suswa.local.auth.codec.keptJson : Kept -> Json
+suswa.local.auth.codec.keptJson = cases
+  Kept k ->
+    (Passkey p) = k@passkey
+    Json.object
+      [ ("id", Json.text (Bytes.toHex p@id))
+      , ("key", Json.text (Bytes.toHex p@key))
+      , ("account", Json.text k@account)
+      , ("host", Json.text k@host)
+      , ("label", Json.text k@label)
+      , ("createdAt", Json.nat k@created)
+      ]
+
+suswa.local.auth.codec.session : '{Decoder} auth.Session
+suswa.local.auth.codec.session = do
+  use Decoder text
+  use object at!
+  a = at! "account" text
+  p = at! "passkey" text
+  u = at! "until" Decoder.nat
+  Session.Session {account: a, passkey: p, until: u}
+
+suswa.local.auth.codec.sessionJson : auth.Session -> Json
+suswa.local.auth.codec.sessionJson = cases
+  Session.Session s ->
+    Json.object
+      [ ("account", Json.text s@account)
+      , ("passkey", Json.text s@passkey)
+      , ("until", Json.nat s@until)
+      ]
+
+suswa.local.auth.doc : Doc
+suswa.local.auth.doc =
+  {{
+  Accounts, passkeys and sessions of the local service. A program on the Mac
+  makes an invitation ({suswa.local.auth.invite}), which is the only way to add
+  a passkey. {type Passkey} says what a passkey is.
+  
+  Times are Unix milliseconds, and `now` is always given.
+  }}
+
+{{
+Use up a challenge. Returns whether it was one, and still open.
+}}
+suswa.local.auth.internal.answered :
+  auth.Store -> Nat -> Text ->{IO, Exception} Boolean
+suswa.local.auth.internal.answered store now challenge =
+  List.contains challenge (internal.names store "challenges")
+    && internal.take store "challenges" challenge
+    && internal.isOpen now challenge
+
+{{
+Start a session, and delete the ones that have ended, and old invitations.
+}}
+suswa.local.auth.internal.begin :
+  auth.Store -> Nat -> Text -> Text ->{IO, Exception} Text
+suswa.local.auth.internal.begin store now account passkey =
+  use List foreach
+  use Nat + <=
+  ends kind decoder name = match internal.read store kind decoder name with
+    Some until | until <= now -> ignore (internal.take store kind name)
+    _          -> ()
+  until = do object.at! "until" Decoder.nat
+  foreach
+    (kind -> foreach (ends kind until) (internal.names store kind))
+    ["sessions", "invites"]
+  token = newToken()
+  internal.write
+    store
+    "sessions"
+    (internal.hash token)
+    (sessionJson
+      (Session.Session
+        {account: account, passkey: passkey, until: now + sessionMillis}))
+  token
+
+{{
+The name of a passkey's file.
+}}
+suswa.local.auth.internal.fileOf : Bytes -> Text
+suswa.local.auth.internal.fileOf id = Bytes.toHex (hashBytes Sha2_256 id)
+
+suswa.local.auth.internal.hash : Text -> Text
+suswa.local.auth.internal.hash token =
+  Bytes.toHex (hashBytes Sha2_256 (Text.toUtf8 token))
+
+suswa.local.auth.internal.invitation :
+  auth.Store -> Nat -> Text ->{IO, Exception} Optional Invite
+suswa.local.auth.internal.invitation store now token =
+  match internal.read store "invites" codec.invite (internal.hash token) with
+    Some (Invite i) | i@until Nat.> now -> Some (Invite i)
+    _               -> None
+
+suswa.local.auth.internal.isOpen : Nat -> Text -> Boolean
+suswa.local.auth.internal.isOpen now name =
+  use Nat >
+  Optional.getOrElse 0 (Nat.fromText (Text.takeWhile (c -> c !== ?-) name))
+    > now
+
+{{
+The names of the files of a kind, sorted.
+}}
+suswa.local.auth.internal.names : auth.Store -> Text ->{IO, Exception} [Text]
+suswa.local.auth.internal.names store kind =
+  use Text ++
+  (Store s) = store
+  jsonNames (s@root ++ "/" ++ kind)
+
+suswa.local.auth.internal.newToken : '{IO} Text
+suswa.local.auth.internal.newToken = do Bytes.toHex (IO.randomBytes 32)
+
+suswa.local.auth.internal.path : auth.Store -> Text -> Text -> Text
+suswa.local.auth.internal.path = cases
+  Store s ->
+    kind name ->
+      s@root Text.++ "/" Text.++ kind Text.++ "/" Text.++ name Text.++ ".json"
+
+{{
+Read a file, if it is there. Names come from hashes and from lists of the
+directory, never from a request as they are.
+}}
+suswa.local.auth.internal.read :
+  auth.Store -> Text -> '{Decoder} a -> Text ->{IO, Exception} Optional a
+suswa.local.auth.internal.read store kind decoder name =
+  use FilePath exists
+  use Text ++
+  file = internal.path store kind name
+  if exists (FilePath file) then
+    match IO.catchAll do readFileUtf8 (FilePath file) with
+      Right t ->
+        match remote.codec.run decoder t with
+          Right a -> Some a
+          Left e  -> raiseGeneric (file ++ ": " ++ e) ()
+      Left e  -> if exists (FilePath file) then Exception.raise e else None
+  else None
+
+{{
+Delete a file. Returns whether this call did it.
+}}
+suswa.local.auth.internal.take :
+  auth.Store -> Text -> Text ->{IO, Exception} Boolean
+suswa.local.auth.internal.take store kind name =
+  file = FilePath (internal.path store kind name)
+  match IO.catchAll do removeFile file with
+    Right _ -> true
+    Left e  -> if FilePath.exists file then Exception.raise e else false
+
+suswa.local.auth.internal.write :
+  auth.Store -> Text -> Text -> Json ->{IO, Exception} ()
+suswa.local.auth.internal.write store kind name json =
+  (Store s) = store
+  replaceFile s@libc (internal.path store kind name) (Json.toText json)
+
+{{
+Make an invitation to add a passkey to an account. Returns its token, which is
+kept nowhere.
+}}
+suswa.local.auth.invite :
+  auth.Store -> Nat -> Text -> Text ->{IO, Exception} Text
+suswa.local.auth.invite store now account label =
+  use Nat +
+  token = Bytes.toHex (IO.randomBytes 16)
+  internal.write
+    store
+    "invites"
+    (internal.hash token)
+    (inviteJson
+      (Invite {account: account, label: label, until: now + inviteMillis}))
+  token
+
+{{
+What to do with an invitation at `host`: the account and its name, and the
+passkeys that it has there. `None` if the invitation was used, or is too old.
+}}
+suswa.local.auth.invited :
+  auth.Store
+  -> Nat
+  -> Text
+  -> Text
+  ->{IO, Exception} Optional (Text, Text, [Bytes])
+suswa.local.auth.invited store now host token =
+  match invitation store now token with
+    None -> None
+    Some (Invite i) ->
+      match internal.read store "accounts" account i@account with
+        None -> None
+        Some (Account a) ->
+          here = cases
+            (_, Kept k) ->
+              (Passkey p) = k@passkey
+              if k@account === i@account && siteOf k@host === siteOf host then
+                Some p@id
+              else None
+          Some (i@account, a@name, List.filterMap here (passkeys store))
+
+suswa.local.auth.inviteMillis : Nat
+suswa.local.auth.inviteMillis = 600000
+
+{{
+Add the passkey of a browser's answer to the account of an invitation, and sign
+the browser in. Returns the session's token.
+}}
+suswa.local.auth.join :
+  auth.Store -> Nat -> Text -> Text -> Made ->{IO, Exception} Either Text Text
+suswa.local.auth.join store now host token made = 
+  toEither do
+    use Boolean not
+    (Made m) = made
+    gone = "This link was used, or is too old. Make a new one on the Mac."
+    need : Either Text a ->{Throw Text} a
+    need = cases
+      Right a  -> a
+      Left why -> throw why
+    (Invite i) = Optional.orThrow gone (invitation store now token)
+    challenge = need (challengeOf "webauthn.create" host m@client)
+    passkey = need (created host made)
+    (Passkey p) = passkey
+    name = fileOf p@id
+    when (not (answered store now challenge)) do
+      throw "This took too long. Try again."
+    when (isSome (internal.read store "passkeys" codec.kept name)) do
+      throw "This passkey is in use already."
+    when (not (internal.take store "invites" (internal.hash token))) do
+      throw gone
+    internal.write
+      store
+      "passkeys"
+      name
+      (keptJson
+        (Kept
+          { account: i@account,
+            created: now,
+            host: host,
+            label: i@label,
+            passkey: passkey}))
+    internal.begin store now i@account name
+
+{{
+Manage who may use the service from other devices, on the Mac that it runs on.
+The arguments are:
+
+* `add`, and a name for the device: print a link that adds a passkey, once.
+* `list`: the passkeys.
+* `remove`, and the ID from the list: end a passkey and its sessions.
+
+It works on the files ({type suswa.local.auth.Store}), so the service needn't
+run. Whoever can run it could read the state directory anyway.
+}}
+suswa.local.auth.main : '{IO, Exception} ()
+suswa.local.auth.main =
+  do
+    use List filter foreach
+    use Nat >=
+    use Optional getOrElse
+    use Text ++ take
+    get k = match getEnv.impl k with
+      Right v | trim v !== "" -> Some (trim v)
+      _       -> None
+    stop why = raiseGeneric why ()
+    store = match get "SUSWA_STATE" with
+      Some dir -> auth.open dir
+      None     -> stop "SUSWA_STATE is not set"
+    hosts =
+      filter
+        (h -> h !== "")
+        (List.map trim (Text.split ?, (getOrElse "" (get "SUSWA_HOSTS"))))
+    add label =
+      if List.isEmpty hosts then
+        stop
+          "SUSWA_HOSTS is not set. It has to name the address that the device uses, such as <machine>.<tailnet>.ts.net."
+      else
+        account =
+          auth.owner store nowMillis() (getOrElse "User" (get "SUSWA_USER"))
+        token = auth.invite store nowMillis() account label
+        printLine "Open this on the device within 10 minutes. It works once."
+        foreach (h -> printLine ("https://" ++ h ++ "/#join=" ++ token)) hosts
+    show = cases
+      (name, Kept k) ->
+        date =
+          take
+            10
+            (OffsetDateTime.toText
+              (atUTC (fromEpochMilliseconds (Nat.toInt k@created))))
+        printLine
+          (take 8 name ++ "  " ++ date ++ "  " ++ k@host ++ "  " ++ k@label)
+    match IO.getArgs() with
+      ["add"] -> add "a device"
+      "add" +: words -> add (Text.join " " words)
+      ["list"] ->
+        match passkeys store with
+          [] ->
+            printLine
+              "No passkeys. Make a link for one with: add <name of the device>"
+          all -> foreach show all
+      ["remove", start] ->
+        match filter (k -> startsWith start (Tuple.at1 k)) (passkeys store) with
+          [(name, Kept k)] | Text.size start >= 8 ->
+            auth.remove store name
+            printLine ("Removed: " ++ k@label)
+          _                -> stop ("There is no passkey " ++ start)
+      _ -> stop "usage: add [name of the device] | list | remove <ID>"
+
+{{
+The account that a session's token stands for, as long as the session, its
+passkey and the account are there.
+}}
+suswa.local.auth.member :
+  auth.Store -> Nat -> Text ->{IO, Exception} Optional Account
+suswa.local.auth.member store now token =
+  match internal.read store "sessions" codec.session (internal.hash token) with
+    Some (Session.Session s)| s@until Nat.> now  ->
+      if FilePath.exists (FilePath (internal.path store "passkeys" s@passkey)) then
+        internal.read store "accounts" account s@account
+      else None
+    _ -> None
+
+suswa.local.auth.open : Text ->{IO, Exception} auth.Store
+suswa.local.auth.open state =
+  use Text ++
+  root = state ++ "/auth"
+  List.foreach
+    (d -> createDirectory (FilePath (root ++ "/" ++ d)))
+    ["accounts", "passkeys", "invites", "sessions", "challenges"]
+  Store {libc: Libc.load(), root: root}
+
+{{
+The account of the person whose Mac this is: the oldest one. It is made, with
+chat 1, if there is none.
+}}
+suswa.local.auth.owner : auth.Store -> Nat -> Text ->{IO, Exception} Text
+suswa.local.auth.owner store now name =
+  created n = match internal.read store "accounts" account n with
+    Some (Account a) -> Some (a@created, n)
+    None             -> None
+  match List.sort (List.filterMap created (internal.names store "accounts")) with
+    (_, first) +: _ -> first
+    [] ->
+      id = Bytes.toHex (IO.randomBytes 16)
+      internal.write
+        store
+        "accounts"
+        id
+        (accountJson (Account {chats: [1], created: now, name: name}))
+      id
+
+{{
+All passkeys, with the names of their files.
+}}
+suswa.local.auth.passkeys : auth.Store ->{IO, Exception} [(Text, Kept)]
+suswa.local.auth.passkeys store =
+  one n =
+    Optional.map (k -> (n, k)) (internal.read store "passkeys" codec.kept n)
+  List.filterMap one (internal.names store "passkeys")
+
+{{
+Remove a passkey by the name of its file, and sign out who came in with it.
+}}
+suswa.local.auth.remove : auth.Store -> Text ->{IO, Exception} ()
+suswa.local.auth.remove store name =
+  use internal take
+  _ = take store "passkeys" name
+  ended n =
+    match internal.read store "sessions" codec.session n with
+      Some (Session.Session s)| s@passkey === name  ->
+        ignore (take store "sessions" n)
+      _ -> ()
+  List.foreach ended (internal.names store "sessions")
+
+{{
+How long a browser stays signed in: 30 days.
+}}
+suswa.local.auth.sessionMillis : Nat
+suswa.local.auth.sessionMillis = 2592000000
+
+{{
+Sign a browser in that answered with a passkey. Returns the session's token.
+}}
+suswa.local.auth.signIn :
+  auth.Store -> Nat -> Text -> Signed ->{IO, Exception} Either Text Text
+suswa.local.auth.signIn store now host signed = 
+  toEither do
+    (Signed s) = signed
+    need : Either Text a ->{Throw Text} a
+    need = cases
+      Right a  -> a
+      Left why -> throw why
+    challenge = need (challengeOf "webauthn.get" host s@client)
+    name = fileOf s@id
+    when (Boolean.not (answered store now challenge)) do
+      throw "This took too long. Try again."
+    (Kept k) =
+      Optional.orThrow
+        "This passkey isn't known here, or was removed."
+        (internal.read store "passkeys" codec.kept name)
+    (Passkey p) = k@passkey
+    need (passkey.verify host p@key signed)
+    internal.begin store now k@account name
+
+suswa.local.auth.signOut : auth.Store -> Text ->{IO, Exception} ()
+suswa.local.auth.signOut store token =
+  ignore (internal.take store "sessions" (internal.hash token))
+
+suswa.local.auth.tests.io.store : '{IO} [Result]
+suswa.local.auth.tests.io.store =
+  do
+    test.verify do
+      body dir =
+        use Device sign
+        use List size
+        use Nat + -
+        use auth invite
+        use internal names
+        use test ensureEqual
+        host = "box.example.ts.net"
+        store = auth.open dir
+        d = tests.device
+        now = 1000000
+        idOf = cases Device x -> x@id
+        ensureEqual
+          (auth.owner store now "Ann" === auth.owner store (now + 5) "Bob")
+          true
+        owner = auth.owner store now "Ann"
+        token = invite store now owner "phone"
+        ensureEqual (invited store now host token) (Some (owner, "Ann", []))
+        ensureEqual (invited store now host "x") None
+        ensureEqual (invited store (now + inviteMillis) host token) None
+        try at t c = auth.join store at host t (Device.make host c d)
+        tooLate = Left "This took too long. Try again."
+        gone =
+          Left "This link was used, or is too old. Make a new one on the Mac."
+        ensureEqual (try now token "made up") tooLate
+        ensureEqual (try now token "../accounts/x") tooLate
+        ensureEqual (try now "x" (challenge store now)) gone
+        ensureEqual (passkeys store) []
+        good : Either Text Text ->{Exception} Text
+        good = cases
+          Right s -> s
+          Left e  -> raiseGeneric e ()
+        session = good (try now token (challenge store now))
+        name = cases Account a -> (a@name, a@chats)
+        who at t = Optional.map name (member store at t)
+        ensureEqual (who now session) (Some ("Ann", [1]))
+        ensureEqual (who now "x") None
+        ensureEqual (who (now + sessionMillis) session) None
+        labeled "an invitation works once" do
+          ensureEqual (try now token (challenge store now)) gone
+        again = invite store now owner "phone"
+        ensureEqual
+          (Optional.map at3 (invited store now host again)) (Some [idOf d])
+        ensureEqual
+          (Optional.map at3 (invited store now "other" again)) (Some [])
+        ensureEqual
+          (try now again (challenge store now))
+          (Left "This passkey is in use already.")
+        signs c = signIn store now host (sign host c d)
+        c = challenge store now
+        second = good (signs c)
+        ensureEqual (who now second) (Some ("Ann", [1]))
+        labeled "a challenge works once" do ensureEqual (signs c) tooLate
+        old = challenge store (now - challengeMillis)
+        ensureEqual (signs old) tooLate
+        labeled "another key with the same ID" do
+          steal = cases
+            Device x ->
+              Device
+                x@{ secret: 0xs0202020202020202020202020202020202020202020202020202020202020202}
+          thief = steal d
+          ensureEqual
+            (signIn store now host (sign host (challenge store now) thief))
+            (Left "the signature is wrong")
+        signOut store second
+        ensureEqual (who now second, who now session) (None, Some ("Ann", [1]))
+        kept = match passkeys store with
+          [(n, Kept k)] ->
+            ensureEqual (k@label, k@host) ("phone", host)
+            n
+          _             -> raiseGeneric "not one passkey" ()
+        auth.remove store kept
+        ensureEqual (who now session) None
+        ensureEqual
+          (signs (challenge store now))
+          (Left "This passkey isn't known here, or was removed.")
+        texts =
+          List.map
+            (kind -> size (names store kind))
+            ["sessions", "passkeys", "invites"]
+        ensureEqual texts [0, 0, 1]
+        labeled "not more than 1000 challenges" do
+          List.foreach (_ -> ignore (challenge store now)) (Nat.range 0 1005)
+          ensureEqual (size (names store "challenges")) 1000
+      tests.withDir body
 
 {{
 Call the model server, for at most `limit` milliseconds. `hear` gets each piece
@@ -2318,7 +3108,8 @@ suswa.local.e2e.main =
     match args with
       ["crash", service] -> run (crash (abs service))
       ["actions", service] -> run (actions (abs service))
-      ["web", service, web] -> run (e2e.web (abs service) (abs web))
+      ["web", service, passkeys, web] ->
+        run (e2e.web (abs service) (abs passkeys) (abs web))
       ["stream", service] -> run (streams (abs service))
       ["knowledge", self, service] ->
         run (e2e.knowledge (abs self) (abs service))
@@ -2892,7 +3683,7 @@ suswa.local.e2e.reasoningOf = cases
 {{
 One of each record in the answers of the service. `Service.ask` needs them.
 }}
-suswa.local.e2e.records : [ChatView]
+suswa.local.e2e.records : ([ChatView], [Invitation])
 suswa.local.e2e.records =
   turn =
     ClosedTurn
@@ -2905,7 +3696,14 @@ suswa.local.e2e.records =
   open =
     OpenView
       {attempts: 0, elapsed: 0, reasoning: "", size: 0, text: "", turn: ""}
-  [ChatView {open: Some open, problem: None, turns: [turn], waiting: []}]
+  chat =
+    ChatView
+      { account: None,
+        open: Some open,
+        problem: None,
+        turns: [turn],
+        waiting: []}
+  ([chat], [Invitation {account: "", challenge: "", known: [], name: ""}])
 
 suswa.local.e2e.replyOf : ClosedTurn -> Text
 suswa.local.e2e.replyOf = cases ClosedTurn t -> Optional.getOrElse "" t@reply
@@ -3020,7 +3818,7 @@ suswa.local.e2e.Service.ask s base chat headers call =
   use testing http
   (HttpCall r) = Call.request chat call
   path = base Text.++ Text.join "/" r@path
-  if List.isEmpty e2e.records then bug "no records" else ()
+  if List.isEmpty (Tuple.at1 e2e.records) then bug "no records" else ()
   answer =
     match r@sent with
       None -> http (port s) "GET" path headers Bytes.empty
@@ -3077,6 +3875,45 @@ suswa.local.e2e.Service.during s f =
   match result with
     Right a -> a
     Left e  -> Exception.raise e
+
+{{
+Send a call about signing in to the service at `base`, as a browser would that
+has the page from `host`. Returns the status, and the cookie it got. For a call
+that gives a challenge, it returns that instead of a cookie.
+}}
+suswa.local.e2e.Service.enter :
+  e2e.Service -> Text -> Text -> Call a ->{IO, Exception} (Nat, Text)
+suswa.local.e2e.Service.enter s base host call =
+  use Call decode
+  use Optional getOrElse
+  use Resp status
+  use Text ++
+  use Value load
+  (HttpCall r) = Call.request 1 call
+  if List.isEmpty (Tuple.at2 e2e.records) then bug "no records" else ()
+  (kind, body) = getOrElse ("", Bytes.empty) r@sent
+  answer =
+    Service.send
+      s
+      (base ++ Text.join "/" r@path)
+      body
+      kind
+      [("Host", host), ("Origin", "https://" ++ host)]
+  cookie =
+    Text.takeWhile
+      (c -> c !== ?;)
+      (getOrElse "" (testing.header "set-cookie" (Resp.headers answer)))
+  found =
+    if status answer !== 200 then ""
+    else
+      match call with
+        Challenge -> getOrElse "" (decode load Challenge (Resp.body answer))
+        Invited t ->
+          match decode load (Invited t) (Resp.body answer) with
+            Some (Invitation i) -> i@challenge
+            None                -> ""
+        _         -> cookie
+  (status answer, found)
 
 {{
 Why summary jobs failed.
@@ -3250,6 +4087,118 @@ suswa.local.e2e.shoot s ready done = concurrent.fork_ do
     wait 0
     Service.kill s
   Ref.write done true
+
+{{
+Add a passkey with the program `passkeys`, and sign in and out with it. Returns
+the header of a browser that is signed in at the end.
+}}
+suswa.local.e2e.signingIn :
+  e2e.Service -> Text -> (Text, Text) ->{IO, Exception} (Text, Text)
+suswa.local.e2e.signingIn s passkeys box =
+  use Call Join
+  use Device make sign
+  use List +:
+  use Service send
+  use Text ++ contains toUtf8
+  use Tuple at1
+  check = testing.check
+  host = Tuple.at2 box
+  chat = e2e.chatPath
+  code path headers =
+    Resp.status
+      (testing.http (Service.port s) "GET" path (box +: headers) Bytes.empty)
+  does args =
+    (status, said) =
+      testing.capture
+        [ ("SUSWA_STATE", Service.state s)
+        , ("SUSWA_HOSTS", host)
+        , ("SUSWA_USER", "Ann")
+        ]
+        (passkeys +: args)
+    check (status === 0) ("passkeys " ++ Text.join " " args ++ ": " ++ said)
+    said
+  enter = Service.enter s "/" host
+  invite label =
+    match splitOnText ("https://" ++ host ++ "/#join=") (does ["add", label]) with
+      [_, rest] -> Text.takeWhile (c -> c !== ?\n) rest
+      _         -> raiseGeneric "FAIL: no link" ()
+  device = tests.device
+  challenged call = match enter call with
+    (200, c) -> c
+    (n, _)   -> raiseGeneric "FAIL: no challenge" n
+  token = invite "phone"
+  check (contains "No passkeys" (does ["list"])) "there is a passkey already"
+  check (at1 (enter (Invited "x")) === 403) "a made up invitation works"
+  made at = make at (challenged (Invited token)) device
+  check
+    (at1 (enter (Join token (made "evil.example"))) === 403)
+    "a passkey of another site was taken"
+  first = Join token (made host)
+  (joined, cookie) = enter first
+  check (joined === 200 && Text.size cookie === 77) ("no session: " ++ cookie)
+  signed c = ("Cookie", c)
+  check (code chat [signed cookie] === 200) "not signed in with a new passkey"
+  check
+    (code "/chats/2" [signed cookie] === 404)
+    "the account has a chat that isn't its own"
+  check
+    (at1 (enter (Invited token)) === 403
+      && at1 (enter first) === 403)
+    "an invitation worked twice"
+  answer = sign host (challenged Challenge) device
+  (entered, second) = enter (SignIn answer)
+  check
+    (entered === 200 && second !== cookie
+      && code chat [signed second] === 200)
+    "not signed in"
+  check (at1 (enter (SignIn answer)) === 403) "an answer worked twice"
+  name = match Service.ask s "/" 1 [box, signed second] (Call.Read None) with
+    Right (ChatView c) -> c@account
+    Left _             -> None
+  check (name === Some "Ann") "the chat doesn't say who is signed in"
+  mine headers =
+    Resp.status
+      (send
+        s
+        (chat ++ "/retry")
+        (toUtf8 "{}")
+        "application/json"
+        (box +: (signed second +: headers)))
+  check
+    (mine [("Origin", "https://evil.example")] === 403)
+    "a page of another site used the session"
+  check
+    (mine [("Origin", "https://" ++ host)] === 200)
+    "the page can't use its session"
+  out =
+    send
+      s "/auth/sign-out" (toUtf8 "{}") "application/json" [box, signed second]
+  gone = Optional.getOrElse "" (testing.header "set-cookie" (Resp.headers out))
+  check
+    (Resp.status out === 200
+      && gone
+        === "__Host-suswa=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
+    ("not signed out: " ++ gone)
+  check
+    (code chat [signed second] === 401
+      && code chat [signed cookie] === 200)
+    "signing out ended the wrong session"
+  listed = does ["list"]
+  check
+    (contains "phone" listed
+      && contains host listed)
+    ("not listed: " ++ listed)
+  _ = does ["remove", Text.take 8 (trim listed)]
+  check
+    (code chat [signed cookie] === 401)
+    "the passkey was removed, but not its session"
+  check
+    (at1 (enter (SignIn (sign host (challenged Challenge) device))) === 403)
+    "a removed passkey works"
+  again = invite "tablet"
+  (_, last) =
+    enter (Join again (make host (challenged (Invited again)) device))
+  signed last
 
 {{
 Does something with side effects under a type that says it doesn't.
@@ -3635,8 +4584,9 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
   use List :+ foreach last map size
   use Optional getOrElse
   use Ref read write
-  use Service kill start until
+  use Service enter kill start until
   use Text join
+  use Tuple at1
   use e2e.Step Said
   use testing capture
   check = testing.check
@@ -3663,7 +4613,6 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
   settings =
     [ ("SUSWA_MODEL", "scripted")
     , ("SUSWA_HOSTS", "box.example.ts.net")
-    , ("SUSWA_LOGINS", "ann@example.com")
     , ("SUSWA_MODEL_URL", url)
     ]
   s =
@@ -3705,7 +4654,7 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
       (Text.contains ("src=\"v/" ++ v ++ "/app.js\"") page)
       ("the page names no script: " ++ page)
     (v, text ("/v/" ++ v ++ "/app.js"))
-  version _ = Tuple.at1 loaded()
+  version _ = at1 loaded()
   chatPath = e2e.chatPath
   under v = "/v/" Text.++ v Text.++ chatPath
   ask v call = Service.ask s ("/v/" Text.++ v Text.++ "/") 1 [] call
@@ -3791,10 +4740,7 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
           (v ->
             check (status (under v) [h] === 403) ("answered " ++ Tuple.at2 h))
           [old, new, Text.repeat 12 "0"])
-      [ ("Host", "evil.example")
-      , ("Host", "box.example.ts.net")
-      , ("X-Forwarded-For", "100.1.1.1")
-      ]
+      [("Host", "evil.example"), ("Host", "127.0.0.1:1")]
     (code2, out2) = give testSwapper "foreign" web2 []
     check
       (code2 !== 0 && contains "needs a restart" out2
@@ -3816,29 +4762,45 @@ suswa.local.e2e.swap launcher swapper testSwapper webDir state =
     check
       (not (stamps lastRequest())) "the first version didn't take over again"
     box = ("Host", "box.example.ts.net")
-    ann = ("Tailscale-User-Login", "ann@example.com")
-    bob = ("Tailscale-User-Login", "bob@example.com")
-    asks v who = status (under v) [box, who]
-    check
-      (asks old ann === 200 && asks old bob === 403) "wrong logins at first"
-    (code4, out4) =
-      give
-        swapper
-        ""
-        webDir
-        [("SUSWA_EFFORT", "high"), ("SUSWA_LOGINS", "bob@example.com")]
+    store = auth.open state
+    account = auth.owner store nowMillis() "User"
+    device = tests.device
+    token = auth.invite store nowMillis() account "phone"
+    (_, challenge) = enter s "/" "box.example.ts.net" (Invited token)
+    (joined, known) =
+      enter
+        s
+        "/"
+        "box.example.ts.net"
+        (Call.Join token (Device.make "box.example.ts.net" challenge device))
+    asks v =
+      (status (under v) [box, ("Cookie", known)], status (under v) [box])
+    check (joined === 200 && asks old === (200, 401)) "wrong access at first"
+    (code4, out4) = give swapper "" webDir [("SUSWA_EFFORT", "high")]
     tuned = version()
     check
       (code4 === 0 && tuned !== old
         && tuned !== new)
       ("other settings gave no new version: " ++ out4)
     foreach
+      (v -> check (asks v === (200, 401)) ("wrong access in " ++ v))
+      [old, new, tuned]
+    base = "/v/" ++ old ++ "/"
+    (_, again) = enter s base "box.example.ts.net" Challenge
+    (back, _) =
+      enter
+        s
+        base
+        "box.example.ts.net"
+        (SignIn (Device.sign "box.example.ts.net" again device))
+    check (back === 200) "nobody can sign in on an old page"
+    foreach (k -> auth.remove store (at1 k)) (passkeys store)
+    foreach
       (v ->
         check
-          (asks v ann === 403)
-          ("the login that was taken away still works in " ++ v))
+          (asks v === (401, 401))
+          ("the passkey that was removed still works in " ++ v))
       [old, new, tuned]
-    check (asks tuned bob === 200) "the new login is refused"
     say old "tuned"
     answeredTurns old 5 "an answer with other settings"
     check
@@ -4044,8 +5006,8 @@ suswa.local.e2e.waitingOf = cases
 {{
 The page's routes, access checks and retry, with a scripted model.
 }}
-suswa.local.e2e.web : Text -> Text -> Text ->{IO, Exception} ()
-suswa.local.e2e.web launcher webDir state =
+suswa.local.e2e.web : Text -> Text -> Text -> Text ->{IO, Exception} ()
+suswa.local.e2e.web launcher passkeys webDir state =
   use Bytes fromList take
   use List foreach isEmpty last map sort
   use Nat <
@@ -4066,7 +5028,6 @@ suswa.local.e2e.web launcher webDir state =
       , ("SUSWA_WEB", webDir)
       , ("SUSWA_IMAGES", "yes")
       , ("SUSWA_HOSTS", "box.example.ts.net")
-      , ("SUSWA_LOGINS", "ann@example.com")
       , ("SUSWA_MODEL_URL", url)
       ]
   get path headers = testing.http (port s) "GET" path headers Bytes.empty
@@ -4120,19 +5081,27 @@ suswa.local.e2e.web launcher webDir state =
       ]
     box = ("Host", "box.example.ts.net")
     ann = ("Tailscale-User-Login", "ann@example.com")
-    bob = ("Tailscale-User-Login", "bob@example.com")
-    check (code "/" [box, ann] === 200) "an allowed login was refused"
     foreach
       (h ->
         check
-          (code chatPath h === 403)
+          (code chatPath h === 401 && code "/health" h === 401
+            && code "/images/x" h === 401)
           ("answered " Text.++ join ", " (map Tuple.at2 h)))
       [ [box]
-      , [box, bob]
-      , [bob]
+      , [box, ann]
+      , [ann]
       , [("X-Forwarded-For", "100.1.1.1")]
-      , [ann, ("Host", "evil.example")]
+      , [box, ("Cookie", "__Host-suswa=")]
+      , [box, ("Cookie", "__Host-suswa=x")]
       ]
+    check
+      (code chatPath [ann, ("Host", "evil.example")] === 403)
+      "a foreign Host was answered"
+    check
+      (code "/" [box] === 200
+        && code "/app.js" [box] === 200)
+      "there is no page to sign in with"
+    known = signingIn s passkeys box
     evil = [("Origin", "https://evil.example")]
     x = "{\"text\":\"x\",\"key\":\"x\"}"
     check (postTo "/messages" x evil === 403) "a foreign Origin was accepted"
@@ -4221,9 +5190,9 @@ suswa.local.e2e.web launcher webDir state =
       (t ->
         check (code (prompts Text.++ t) [] === 404) ("a prompt for " Text.++ t))
       ["t1", "x", "..%2Fstate", "t1%2F..%2F..%2Fstate"]
+    check (code (prompts Text.++ "t1") [box] === 401) "a prompt for a stranger"
     check
-      (code (prompts Text.++ "t1") [box, bob] === 403)
-      "a prompt for another login"
+      (code chatPath [box, known] === 200) "a restart signed the browser out"
     wasm = get "/app.wasm" []
     check
       (header "content-type" (Resp.headers wasm) === Some "application/wasm"
@@ -4238,8 +5207,13 @@ suswa.local.e2e.web launcher webDir state =
         && contains "personal assistant" (Given.system g))
       "the prompt is another one"
     check
-      (code (prompts Text.++ lastTurn) [box, bob] === 403)
-      "a prompt for another login"
+      (code (prompts Text.++ lastTurn) [box] === 401
+        && code (prompts Text.++ lastTurn) [box, known] === 200)
+      "a prompt for a stranger, or none for the account"
+    check
+      (code ("/images/" Text.++ name) [box] === 401
+        && code ("/images/" Text.++ name) [box, known] === 200)
+      "an image for a stranger, or none for the account"
     check
       (sent turns() === ["hello"]
         && isEmpty waiting())
@@ -5101,11 +6075,9 @@ suswa.local.ModelServer.listens port =
     Right _ -> true
     Left _  -> false
 
-{{
-How long a model may take to load, in milliseconds.
-}}
-suswa.local.ModelServer.loadMillis : Nat
-suswa.local.ModelServer.loadMillis = 600000
+suswa.local.ModelServer.loadMillis.doc : Doc
+suswa.local.ModelServer.loadMillis.doc =
+  {{ How long a model may take to load, in milliseconds. }}
 
 {{
 Stop the server that runs if nobody uses it and it's another one than `mine` or
@@ -5219,8 +6191,8 @@ suswa.local.ModelServer.start log m =
       match exitCode p with
         Some n -> failed ("exited with " ++ toText n)
         None ->
-          if nowMillis() - t0 > loadMillis then
-            failed ("not ready after " ++ toText (loadMillis / 1000) ++ " s")
+          if nowMillis() - t0 > inviteMillis then
+            failed ("not ready after " ++ toText (inviteMillis / 1000) ++ " s")
           else
             concurrent.sleep (milliseconds +100)
             wait()
@@ -5338,7 +6310,11 @@ suswa.local.programWith settings answer more =
             answer there limit hear req)
     rest = do ModelServer.rest sh@server (server s)
     site =
-      Site {inbox: Inbox.openWith sh@lock relay, settings: s, shared: shared}
+      Site
+        { auth: auth.open (stateDir s),
+          inbox: Inbox.openWith sh@lock relay,
+          settings: s,
+          shared: shared}
     work :
       '{IO} Boolean
       -> ((ChatId -> TurnId ->{IO} ()) ->{IO} ())
@@ -5819,8 +6795,8 @@ suswa.local.Settings.fromEnv =
 
 {{
 Read the settings from a lookup function. `SUSWA_MODEL`, `SUSWA_MODEL_KEY` and
-`SUSWA_STATE` are required, and `SUSWA_LOGINS` too if `SUSWA_HOSTS` is set.
-`Left` names the variable that is missing or wrong, never a value.
+`SUSWA_STATE` are required. `Left` names the variable that is missing or wrong,
+never a value.
 }}
 suswa.local.Settings.parse :
   (Text -> Optional Text) -> Either Text local.Settings
@@ -5829,10 +6805,10 @@ suswa.local.Settings.parse env =
   use Duration seconds
   use Nat * <= >= toText
   use Optional getOrElse
-  use Text ++
+  use Text ++ isEmpty
   get : Text -> Optional Text
   get k = match env k with
-    Some v | not (Text.isEmpty (trim v)) -> Some (trim v)
+    Some v | not (isEmpty (trim v)) -> Some (trim v)
     _      -> None
   required : Text ->{Throw Text} Text
   required k = match get k with
@@ -5841,7 +6817,7 @@ suswa.local.Settings.parse env =
   names : Text -> [Text]
   names k =
     List.filter
-      (h -> not (Text.isEmpty h))
+      (h -> not (isEmpty h))
       (List.map trim (Text.split ?, (getOrElse "" (get k))))
   number : Text -> Nat -> Nat -> Nat ->{Throw Text} Nat
   number k dflt lo hi =
@@ -5863,7 +6839,7 @@ suswa.local.Settings.parse env =
       match getOrElse "anthropic" (get "SUSWA_MODEL_API") with
         "openai" -> OpenAiApi (ModelApi.sampling sampling)
         "anthropic" ->
-          if Text.isEmpty sampling then AnthropicApi
+          if isEmpty sampling then AnthropicApi
           else throw "SUSWA_SAMPLING needs SUSWA_MODEL_API=openai"
         _ -> throw "SUSWA_MODEL_API must be anthropic or openai"
     limit = number "SUSWA_TURN_TIMEOUT_SECONDS" 1800 1 86400
@@ -5901,10 +6877,6 @@ suswa.local.Settings.parse env =
         _ -> None
     p = number "SUSWA_PORT" 8790 1 65535
     extra = names "SUSWA_HOSTS"
-    who = names "SUSWA_LOGINS"
-    if not (List.isEmpty extra) && List.isEmpty who then
-      throw "SUSWA_LOGINS must say who may use the names in SUSWA_HOSTS"
-    else ()
     local.Settings.Settings
       (anthropic.Config.Config
         key name address 1 (seconds (Nat.toInt limit)) level)
@@ -5917,7 +6889,6 @@ suswa.local.Settings.parse env =
       (seconds +5)
       3
       8192
-      who
       (get "SUSWA_WEB")
       api
       sees
@@ -5969,7 +6940,6 @@ suswa.local.Settings.variables =
   , "SUSWA_STATE"
   , "SUSWA_PORT"
   , "SUSWA_HOSTS"
-  , "SUSWA_LOGINS"
   , "SUSWA_USER"
   , "SUSWA_WEB"
   , "SUSWA_TURN_TIMEOUT_SECONDS"
@@ -6285,7 +7255,7 @@ suswa.local.swap.serve port dir page first =
           a = current@answer (probe req)
           if Status.code (HttpResponse.status a) === 200 then None else Some a
       match gate with
-        Some a -> a
+        Some _ -> current@answer req2
         None   -> r@answer req2
     match catchAll run with
       Right a -> a
@@ -6426,7 +7396,6 @@ suswa.local.swapWith version = do
 
 test> suswa.local.tests.access = 
   test.verify do
-    use List map
     use test ensureEqual
     s = tests.settings "/d" 8790
     with_ : [(Text, Text)] -> HttpRequest
@@ -6437,28 +7406,39 @@ test> suswa.local.tests.access =
           (Body.fromText "")
       step r = cases (k, v) -> setHeader k [v] r
       List.foldLeft step base hs
-    may hs = allowed s (with_ hs)
+    may hs = api.isLocal s (with_ hs)
     own = ("Host", "127.0.0.1:8790")
     box = ("Host", "box.example.ts.net")
     ann = ("Tailscale-User-Login", "Ann@example.com")
-    bob = ("Tailscale-User-Login", "bob@example.com")
-    ensureEqual (map may [[own], [box, ann], [own, ann]]) [true, true, true]
     ensureEqual
-      (map
+      (List.map may [[own], [("Host", "LOCALHOST:8790")]]) [true, true]
+    ensureEqual
+      (List.map
         may
         [ [box]
-        , [box, bob]
-        , [own, bob]
+        , [box, ann]
+        , [own, ann]
         , [own, ("X-Forwarded-For", "100.1.1.1")]
         ])
       [false, false, false, false]
+    account = Who.Member "t" (Account {chats: [2, 3], created: 0, name: "Ann"})
+    status = cases Refusal r -> r@status
+    refusal who chat = Optional.map status (barred who chat)
+    ensureEqual
+      (List.map (refusal account) [0, 1, 2, 3]) [None, Some 404, None, None]
+    ensureEqual (List.map (refusal Stranger) [0, 1]) [Some 401, Some 401]
+    ensureEqual (List.map (refusal OnThisMac) [0, 1]) [None, None]
+    token hs = tokenOf (with_ hs)
+    ensureEqual (token []) None
+    ensureEqual (token [("Cookie", "a=b; __Host-suswa=xy; c=d")]) (Some "xy")
+    ensureEqual (token [("Cookie", "x__Host-suswa=xy")]) None
     from o = sameOrigin s (with_ [own, ("Origin", o)])
     ensureEqual (sameOrigin s (with_ [own])) true
     ensureEqual
-      (map from ["http://127.0.0.1:8790", "https://box.example.ts.net"])
+      (List.map from ["http://127.0.0.1:8790", "https://box.example.ts.net"])
       [true, true]
     ensureEqual
-      (map from ["https://evil.example", "null", "http://127.0.0.1:9999"])
+      (List.map from ["https://evil.example", "null", "http://127.0.0.1:9999"])
       [false, false, false]
 
 {{
@@ -7234,7 +8214,7 @@ test> suswa.local.tests.portableSettings =
           , ("SUSWA_MODEL", "test-model")
           , ("SUSWA_MODEL_KEY", "theirs")
           , ("SUSWA_MODEL_URL", "http://127.0.0.1:1")
-          , ("SUSWA_LOGINS", "old@example.com")
+          , ("SUSWA_HOSTS", "old.example")
           , ("SUSWA_EFFORT", "nonsense")
           ]
             ++ more))
@@ -7248,7 +8228,7 @@ test> suswa.local.tests.portableSettings =
           ensureEqual
             (apiKey m, anthropic.Config.baseUrl m)
             ("theirs", "http://127.0.0.1:1")
-          ensureEqual (logins s) ["ann@example.com"]
+          ensureEqual (Settings.hosts s) ["box.example.ts.net"]
           ensureEqual (portable s) carried
     labeled "the key goes to no other address" do
       match complete (env [("SUSWA_MODEL_URL", "http://127.0.0.1:5")]) carried with
@@ -7368,7 +8348,6 @@ suswa.local.tests.settings dir port =
     (milliseconds +10)
     3
     1000
-    ["ann@example.com"]
     (Some (dir ++ "/web"))
     AnthropicApi
     true
@@ -7387,7 +8366,6 @@ test> suswa.local.tests.settingsParse =
         , ("SUSWA_MODEL_KEY", "SECRET")
         , ("SUSWA_STATE", "/s")
         , ("SUSWA_HOSTS", "a.ts.net, b")
-        , ("SUSWA_LOGINS", "ann@example.com")
         , ("SUSWA_WEB", "/w")
         , ("SUSWA_VAULTS", "life, work notes")
         , ("SUSWA_MODEL_URL", "http://127.0.0.1:9/")
@@ -7406,7 +8384,6 @@ test> suswa.local.tests.settingsParse =
         (seconds +5)
         3
         8192
-        ["ann@example.com"]
         (Some "/w")
         AnthropicApi
         sees
@@ -7434,9 +8411,6 @@ test> suswa.local.tests.settingsParse =
     ensureEqual
       (parse (insert "SUSWA_PORT" "0" env))
       (Left "SUSWA_PORT must be a whole number from 1 to 65535")
-    ensureEqual
-      (parse (delete "SUSWA_LOGINS" env))
-      (Left "SUSWA_LOGINS must say who may use the names in SUSWA_HOSTS")
     started =
       env
         |> insert "SUSWA_MODEL_SERVER" "bin/serve\nthe model\n--fast"

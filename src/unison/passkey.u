@@ -1,0 +1,445 @@
+unique[suswa.passkey.Made] type suswa.passkey.Made
+  = Made {client: Bytes, device: Bytes}
+
+unique[suswa.passkey.Passkey] type suswa.passkey.Passkey
+  = Passkey {id: Bytes, key: Bytes}
+
+unique[suswa.passkey.Signed] type suswa.passkey.Signed
+  = Signed {client: Bytes, device: Bytes, id: Bytes, signature: Bytes}
+
+unique[suswa.passkey.tests.Device] type suswa.passkey.tests.Device
+  = Device {id: Bytes, secret: Bytes}
+
+suswa.passkey.Made.doc = {{
+What a browser returns for a new passkey: `client` is what the browser saw
+(JSON), and `device` what the device says about itself and the key.
+}}
+
+suswa.passkey.Passkey.doc = {{
+A passkey as the service knows it: the ID that the device gave it, and its
+public key, a point on the curve P-256 in 65 bytes. The private key never
+leaves the device or its password manager.
+}}
+
+suswa.passkey.Signed.doc = {{
+What a browser returns when a passkey is used: the passkey's ID, what the
+browser and the device say, as in {type Made}, and the signature over both.
+}}
+
+suswa.passkey.tests.Device.doc = {{
+A stand-in for a device with one passkey: the private key and the passkey's ID.
+}}
+
+{{
+The challenge that a browser answered, from what it saw. `kind` is
+`webauthn.create` or `webauthn.get`, and `host` the address of the service. The
+browser fills this in, not the page, so a page of another site can't pass on
+what it got from the device.
+}}
+suswa.passkey.challengeOf : Text -> Text -> Bytes -> Either Text Text
+suswa.passkey.challengeOf kind host client =
+  use Text ++
+  use fromUtf8 impl
+  decoder : '{Decoder} (Text, Text, Text, Boolean)
+  decoder = do
+    use Decoder text
+    use object at!
+    t = at! "type" text
+    c = at! "challenge" text
+    o = at! "origin" text
+    x = Optional.getOrElse false (optionalAt! "crossOrigin" Decoder.boolean)
+    (t, c, o, x)
+  read = match impl client with
+    Left _  -> None
+    Right t -> Either.toOptional (remote.codec.run decoder t)
+  match read with
+    None -> Left "the browser's answer can't be read"
+    Some (t, c, origin, foreign) ->
+      if t !== kind then Left "the browser's answer is for something else"
+      else
+        if foreign
+          || origin !== ("https://" ++ host) then
+          Left "the browser's answer is for another address"
+        else
+          match fromBase64UrlUnpadded (Text.toUtf8 c) with
+            Left _ -> Left "the browser's answer can't be read"
+            Right b ->
+              Either.mapLeft
+                (_ -> "the browser's answer can't be read") (impl b)
+
+{{
+Bytes in JSON, as hexadecimal digits.
+}}
+suswa.passkey.codec.bytes : '{Decoder} Bytes
+suswa.passkey.codec.bytes = do match fromHex.impl Decoder.text() with
+  Right b -> b
+  Left e  -> Decoder.fail e
+
+suswa.passkey.codec.made : '{Decoder} Made
+suswa.passkey.codec.made = do
+  use codec bytes
+  use object at!
+  c = at! "client" bytes
+  d = at! "device" bytes
+  Made {client: c, device: d}
+
+suswa.passkey.codec.madeFields : Made -> [(Text, Json)]
+suswa.passkey.codec.madeFields = cases
+  Made m ->
+    [ ("client", Json.text (Bytes.toHex m@client))
+    , ("device", Json.text (Bytes.toHex m@device))
+    ]
+
+suswa.passkey.codec.signed : '{Decoder} Signed
+suswa.passkey.codec.signed = do
+  use codec bytes
+  use object at!
+  i = at! "id" bytes
+  c = at! "client" bytes
+  d = at! "device" bytes
+  s = at! "signature" bytes
+  Signed {client: c, device: d, id: i, signature: s}
+
+suswa.passkey.codec.signedJson : Signed -> Json
+suswa.passkey.codec.signedJson = cases
+  Signed s ->
+    text b = Json.text (Bytes.toHex b)
+    Json.object
+      [ ("id", text s@id)
+      , ("client", text s@client)
+      , ("device", text s@device)
+      , ("signature", text s@signature)
+      ]
+
+{{
+The new passkey in a browser's answer, for a service at `host`. {challengeOf}
+checks the other half of it.
+
+The key is a map in CBOR, and CTAP2 says to the byte how one for P-256 is
+written. So it is compared with that, and there is no parser for CBOR.
+}}
+suswa.passkey.created : Text -> Made -> Either Text Passkey
+suswa.passkey.created host = cases
+  Made m ->
+    match internal.device host m@device with
+      Left why -> Left why
+      Right (flags, rest) ->
+        use Bytes ++ drop flatten take
+        use Nat * + < >
+        byte n = Optional.getOrElse 0 (Bytes.at n rest)
+        size = byte 16 * 256 + byte 17
+        key = drop (18 + size) rest
+        id = flatten (take size (drop 18 rest))
+        x = take 32 (drop 10 key)
+        y = take 32 (drop 45 key)
+        if
+          Nat.and flags 64 === 0 || size === 0 || size > 1023
+            || Bytes.size key < 77 then
+          Left "the device's answer has no passkey"
+        else
+          if
+            take 10 key !== 0xsa5010203262001215820
+              || take 3 (drop 42 key) !== 0xs225820 then
+            Left "the passkey is of a kind that suswa doesn't know"
+          else Right (Passkey {id: id, key: flatten (0xs04 ++ x ++ y)})
+
+suswa.passkey.doc : Doc
+suswa.passkey.doc =
+  {{
+  The service's side of WebAuthn, as far as passkeys need it: signatures with
+  P-256 and SHA-256 only (`-7` in WebAuthn, which every passkey provider has),
+  and no attestation, so nothing here says what kind of device it is.
+  
+  Both checks want that the person was verified, by a fingerprint, a face or
+  the device's code. So a passkey is two factors in one.
+  
+  The counter of the device isn't compared. Passkeys that a password manager
+  syncs keep it at 0.
+  }}
+
+{{
+Check what a device says: the bytes are for this host, and it verified the
+person. Returns its flags and what follows the counter.
+}}
+suswa.passkey.internal.device : Text -> Bytes -> Either Text (Nat, Bytes)
+suswa.passkey.internal.device host device =
+  use Nat <
+  site = hashBytes Sha2_256 (Text.toUtf8 (siteOf host))
+  flags = Optional.getOrElse 0 (Bytes.at 32 device)
+  if Bytes.size device < 37 then Left "the device's answer is too short"
+  else
+    if Bytes.take 32 device !== site then
+      Left "the passkey is for another address"
+    else
+      if Nat.and flags 5 !== 5 then Left "the device didn't verify who you are"
+      else Right (flags, Bytes.drop 37 device)
+
+{{
+A signature in the 64 bytes that {verifySha256} reads, from the DER that
+WebAuthn has: a sequence of two numbers.
+}}
+suswa.passkey.internal.rawSignature : Bytes -> Optional Bytes
+suswa.passkey.internal.rawSignature der =
+  use Bytes ++ at drop size
+  use Nat + < >
+  number : Bytes -> Optional (Bytes, Bytes)
+  number b =
+    match (at 0 b, at 1 b) with
+      (Some 2, Some n)| n > 0 && n < 34 && size b > n + 1  ->
+        digits = Bytes.take n (drop 2 b)
+        short =
+          if n === 33 && at 0 digits === Some 0 then drop 1 digits else digits
+        if size short > 32 then None
+        else
+          Some
+            ( drop
+                (size short)
+                0xs0000000000000000000000000000000000000000000000000000000000000000
+                ++ short
+            , drop (n + 2) b
+            )
+      _ -> None
+  match (at 0 der, at 1 der) with
+    (Some 48, Some n) | n + 2 === size der ->
+      match number (drop 2 der) with
+        Some (r, rest) ->
+          match number rest with
+            Some (s, end) | size end === 0 -> Some (Bytes.flatten (r ++ s))
+            _             -> None
+        None           -> None
+    _                 -> None
+
+{{
+The name that a passkey belongs to: the host without its port.
+}}
+suswa.passkey.siteOf : Text -> Text
+suswa.passkey.siteOf host = Text.takeWhile (c -> c !== ?:) host
+
+test> suswa.passkey.tests.browser = 
+  test.verify do
+    use List foreach
+    use Text toUtf8
+    use test ensureEqual
+    use tests client
+    host = "box.example.ts.net:8443"
+    ask = challengeOf "webauthn.get" host
+    ensureEqual (ask (client "webauthn.get" host "c")) (Right "c")
+    ensureEqual
+      (ask (client "webauthn.create" host "c"))
+      (Left "the browser's answer is for something else")
+    elsewhere = Left "the browser's answer is for another address"
+    foreach
+      (h -> ensureEqual (ask (client "webauthn.get" h "c")) elsewhere)
+      [ "box.example.ts.net"
+      , "evil.example"
+      , "box.example.ts.net:8443.evil.example"
+      , ""
+      ]
+    framed =
+      "{\"type\":\"webauthn.get\",\"challenge\":\"Yw\",\"origin\":\"https://box.example.ts.net:8443\",\"crossOrigin\":true}"
+    ensureEqual (ask (toUtf8 framed)) elsewhere
+    foreach
+      (t ->
+        ensureEqual
+          (ask (toUtf8 t)) (Left "the browser's answer can't be read"))
+      [ ""
+      , "{}"
+      , "[]"
+      , "{\"type\":\"webauthn.get\",\"challenge\":\"?\",\"origin\":\"https://box.example.ts.net:8443\"}"
+      ]
+
+{{
+What the browser saw, as it writes it.
+}}
+suswa.passkey.tests.client : Text -> Text -> Text -> Bytes
+suswa.passkey.tests.client kind host challenge =
+  use Json text
+  use Text ++ toUtf8
+  coded = fromUtf8.impl (toBase64UrlUnpadded (toUtf8 challenge))
+  toUtf8
+    (Json.toText
+      (Json.object
+        [ ("type", text kind)
+        , ("challenge", text (Either.fold (_ -> "") Function.id coded))
+        , ("origin", text ("https://" ++ host))
+        , ("crossOrigin", Json.boolean false)
+        ]))
+
+{{
+A signature of 64 bytes as DER, with numbers as short as they can be.
+}}
+suswa.passkey.tests.der : Bytes -> Bytes
+suswa.passkey.tests.der raw =
+  use Bytes ++ at drop size
+  use Nat >
+  short b = match at 0 b with
+    Some 0 | size b > 1 -> short (drop 1 b)
+    _      -> b
+  number b =
+    s = short b
+    n = if Optional.getOrElse 0 (at 0 s) > 127 then 0xs00 ++ s else s
+    0xs02 ++ encodeNat8 (size n) ++ n
+  both = number (Bytes.take 32 raw) ++ number (drop 32 raw)
+  Bytes.flatten (0xs30 ++ encodeNat8 (size both) ++ both)
+
+suswa.passkey.tests.device : Device
+suswa.passkey.tests.device =
+  Device
+    { id: 0xs000102030405060708090a0b0c0d0e0f10111213,
+      secret: 0xs0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20}
+
+{{
+The device makes its passkey, for a service at a host.
+}}
+suswa.passkey.tests.Device.make : Text -> Text -> Device ->{Exception} Made
+suswa.passkey.tests.Device.make host challenge = cases
+  Device d ->
+    use Bytes ++ drop take
+    public = publicKeyFromPrivateKey d@secret
+    key =
+      0xsa5010203262001215820
+        ++ take 32 (drop 1 public)
+        ++ 0xs225820
+        ++ drop 33 public
+    n = Bytes.size d@id
+    device =
+      tests.head host 69
+        ++ take
+             16
+             0xs0000000000000000000000000000000000000000000000000000000000000000
+        ++ encodeNat16be n
+        ++ d@id
+        ++ key
+    Made
+      { client: tests.client "webauthn.create" host challenge,
+        device: Bytes.flatten device}
+
+{{
+The device signs in to a service at a host.
+}}
+suswa.passkey.tests.Device.sign : Text -> Text -> Device ->{Exception} Signed
+suswa.passkey.tests.Device.sign host challenge = cases
+  Device d ->
+    use Bytes ++ flatten
+    client = tests.client "webauthn.get" host challenge
+    device = flatten (tests.head host 5)
+    raw = signSha256 d@secret (flatten (device ++ hashBytes Sha2_256 client))
+    Signed {client: client, device: device, id: d@id, signature: der raw}
+
+suswa.passkey.tests.head : Text -> Nat -> Bytes
+suswa.passkey.tests.head host flags =
+  use Bytes ++
+  hashBytes Sha2_256 (Text.toUtf8 (siteOf host))
+    ++ encodeNat8 flags
+    ++ 0xs00000000
+
+test> suswa.passkey.tests.newPasskeys = 
+  test.verify do
+    use Bytes ++ drop size take
+    use Nat + -
+    use test ensureEqual
+    use tests head
+    host = "box.example.ts.net"
+    (Made m) = Device.make host "c" tests.device
+    try device =
+      Either.mapRight
+        (_ -> ()) (created host (Made m@{device: Bytes.flatten device}))
+    ensureEqual (try m@device) Right()
+    labeled "extensions may follow" do
+      ensureEqual (try (m@device ++ 0xsa0)) Right()
+    none = Left "the device's answer has no passkey"
+    ensureEqual (try (take (size m@device - 1) m@device)) none
+    ensureEqual (try (head host 69)) none
+    ensureEqual (try (head host 5 ++ drop 37 m@device)) none
+    labeled "another algorithm" do
+      at = size m@device - 77
+      ensureEqual
+        (try
+          (take at m@device
+            ++ 0xsa5010203382001215820
+            ++ drop (at + 10) m@device))
+        (Left "the passkey is of a kind that suswa doesn't know")
+
+test> suswa.passkey.tests.openssl = 
+  test.verify do
+    key =
+      0xs045d0bce48dd2d14dd229aed25d589e11f95a34a8120eddd55a5c9b2f3cda3650a8ac31b9659aedcffc5a5e5f3d173fc94d198a7e150c665b709172a99c7202cfc
+    signature =
+      0xs30450220566e7ee40b34c476ea816bc931c75852f15f6d3f29f006bad72ba8190a5baaa9022100d537b1a1a72318a77c374375108bf9f7c3ad7bc4ae61db6ca72145c6942c509e
+    raw = Optional.getOrElse 0xs (rawSignature signature)
+    test.ensureEqual
+      (verifySha256.impl key (Text.toUtf8 "suswa") raw) (Right true)
+
+test> suswa.passkey.tests.signsIn = 
+  test.verify do
+    use Device sign
+    use Nat -
+    use passkey verify
+    use test ensureEqual
+    use tests head
+    host = "box.example.ts.net"
+    d = tests.device
+    made = Device.make host "c1" d
+    (Made m) = made
+    (Passkey p) =
+      Either.toException
+        (Either.mapLeft (t -> Generic.failure t ()) (created host made))
+    (Device it) = d
+    ensureEqual (challengeOf "webauthn.create" host m@client) (Right "c1")
+    ensureEqual p@id it@id
+    ensureEqual p@key (publicKeyFromPrivateKey it@secret)
+    many n =
+      use Text ++
+      signed = sign host ("c" ++ Nat.toText n) d
+      ensureEqual (verify host p@key signed) Right()
+    List.foreach many (Nat.range 0 40)
+    signed = sign host "c2" d
+    (Signed s) = signed
+    use Bytes ++
+    ensureEqual (challengeOf "webauthn.get" host s@client) (Right "c2")
+    wrong = Left "the signature is wrong"
+    ensureEqual
+      (verify
+        host p@key (Signed s@{client: tests.client "webauthn.get" host "c3"}))
+      wrong
+    ensureEqual (verify host p@key (Signed s@{device: head host 13})) wrong
+    ensureEqual (verify host p@key (Signed s@{signature: 0xs})) wrong
+    ensureEqual
+      (verify
+        host
+        p@key
+        (Signed
+          s@{signature: Bytes.take (Bytes.size s@signature - 1) s@signature}))
+      wrong
+    ensureEqual
+      (verify host p@key (Signed s@{signature: s@signature ++ 0xs00})) wrong
+    other =
+      publicKeyFromPrivateKey
+        0xs02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021
+    ensureEqual (verify host other signed) wrong
+    ensureEqual
+      (verify "evil.example" p@key signed)
+      (Left "the passkey is for another address")
+    ensureEqual
+      (verify host p@key (Signed s@{device: head host 1}))
+      (Left "the device didn't verify who you are")
+    ensureEqual
+      (verify host p@key (Signed s@{device: 0xs00}))
+      (Left "the device's answer is too short")
+
+{{
+Whether a browser's answer was signed with the passkey that has this public
+key, for a service at `host`. {challengeOf} checks what was signed.
+}}
+suswa.passkey.verify : Text -> Bytes -> Signed -> Either Text ()
+suswa.passkey.verify host key = cases
+  Signed s ->
+    match internal.device host s@device with
+      Left why -> Left why
+      Right _ ->
+        use Bytes ++
+        said = Bytes.flatten (s@device ++ hashBytes Sha2_256 s@client)
+        match Optional.map
+          (raw -> verifySha256.impl key said raw) (rawSignature s@signature) with
+          Some (Right true) -> Right()
+          _                 -> Left "the signature is wrong"
