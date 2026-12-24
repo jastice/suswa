@@ -2138,6 +2138,34 @@ suswa.local.e2e.chatPath : Text
 suswa.local.e2e.chatPath = "/chats/1"
 
 {{
+A kill between the two writes that close a turn ({Inbox.close}), at the turn's
+last start: its file is there, and the state still has it open. The restarted
+service has to close it, not give it up, or its messages are answered again.
+}}
+suswa.local.e2e.closesHalfClosed : e2e.Service ->{IO, Exception} ()
+suswa.local.e2e.closesHalfClosed s =
+  use Service turns
+  use Text ++
+  Service.kill s
+  i = Inbox.open (Service.state s ++ "/relay")
+  chat = ChatId +1
+  before = turns s
+  match Inbox.history i chat 1 with
+    [ClosedTurn t] ->
+      reopen : Nat -> ChatState -> (ChatState, ())
+      reopen _ = cases
+        ChatState r ->
+          open =
+            OpenTurn {attempts: 3, name: t@name, size: List.size t@messages}
+          (ChatState r@{inbox: t@messages, open: Some open}, ())
+      Inbox.update i chat reopen
+    _ -> raiseGeneric "FAIL: no closed turn" ()
+  Service.start s
+  Service.until s 30 "a turn with its reply saved to close" do
+    Boolean.not (Service.waiting s)
+  testing.check (turns s === before) "a turn with its reply saved ran again"
+
+{{
 `run`: programs that work, that don't compile, and that try to get out, with
 the real UCM. With `limits`, programs and compilations that never end.
 }}
@@ -2572,6 +2600,7 @@ suswa.local.e2e.crash launcher state =
     use Text ++
     check (code === 0) ("git fsck: " ++ said)
     until s 120 "the summary jobs" do isEmpty (jobs s "pending")
+    closesHalfClosed s
     k = read kills
     b = read busy
     check
@@ -6131,12 +6160,21 @@ suswa.local.Inbox.closed i chat turn =
   else None
 
 {{
-Give up on a turn ({ChatState.giveUp}).
+Give up on a turn ({ChatState.giveUp}). A turn whose file is there was
+answered, and only the state's part of {Inbox.close} is missing: that is done
+instead, or its messages would be answered a second time.
 }}
 suswa.local.Inbox.giveUp :
   Inbox -> ChatId -> TurnId -> Text ->{IO, Exception} ()
 suswa.local.Inbox.giveUp i chat tid why =
-  Inbox.update i chat (now st -> (ChatState.giveUp now tid why st, ()))
+  (TurnId t) = tid
+  answered = isSome (Inbox.closed i chat t)
+  change : Nat -> ChatState -> (ChatState, ())
+  change now st =
+    if answered then
+      (Optional.fold (do st) Tuple.at1 (ChatState.close now tid st), ())
+    else (ChatState.giveUp now tid why st, ())
+  Inbox.update i chat change
 
 {{
 The last `limit` closed turns of a chat, oldest first.
