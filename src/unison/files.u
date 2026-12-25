@@ -1,5 +1,20 @@
+unique[suswa.files.Disk] ability suswa.files.Disk where
+  change : FileChange ->{Disk} Either Text Text
+
+unique[suswa.files.Disk.internal.Spot] type suswa.files.Disk.internal.Spot
+  = { inFolder : Boolean, here : Text, link : Text, real : Text, kind : Text }
+
 unique[suswa.files.File] type suswa.files.File
   = { path : Text, changed : Text, size : Nat, excerpt : Text }
+
+unique[suswa.files.FileChange] type suswa.files.FileChange
+  = Create Text Text
+  | Replace Text Text
+  | Append Text Text
+  | Copy Text Text
+  | Move Text Text
+  | Folder Text
+  | Trash Text
 
 unique[suswa.files.Files] ability suswa.files.Files where
   list : Text -> Text -> Nat ->{Files} Either Text [File]
@@ -14,6 +29,24 @@ unique[suswa.files.Seen] type suswa.files.Seen
       day : Text,
       problem : Nat }
 
+suswa.files.Disk.doc = {{
+Changes to the files on this Mac, each of them a {type FileChange}.
+
+`Right` says what was done, and `Left` why not. What it doesn't do says
+{{ docLink (docEmbedTermLink do Disk.apply) }}. A program that uses it has to
+declare that ({suswa.code.tool}).
+}}
+
+suswa.files.Disk.internal.Spot.doc = {{
+What is at a path, for a change there.
+
+* `inFolder`: whether the folder it is in exists.
+* `here`: the path, with symbolic links followed up to its last part.
+* `link`: what is there: `f` a file, `d` a folder, `l` a symbolic link, `o`
+  something else, `n` nothing.
+* `real` and `kind`: the same with a link there followed too.
+}}
+
 suswa.files.File.doc = {{
 A file that a search or a list found: its whole path, the day it was changed,
 such as `2026-10-30`, its size in bytes, and what its text says around the
@@ -22,6 +55,19 @@ words. The excerpt is empty for a folder and for a file without text.
 In a list, the path of a folder ends with `/`, and the excerpt is a remark,
 such as why what is in a folder is missing. It is empty for all that is as
 usual.
+}}
+
+suswa.files.FileChange.doc = {{
+One change to the files on this Mac, for {type Disk}.
+
+* `Create path text`: a new text file. It fails if something is there.
+* `Replace path text`: new text for a text file. The old file goes to the
+  Trash.
+* `Append path text`: more text at the end of a text file.
+* `Folder path`: a new folder, with those above it that are missing.
+* `Copy from to` and `Move from to`: a file or a folder. `to` is the whole new
+  path, and they fail if something is there.
+* `Trash path`: a file or folder to the Trash. Nothing deletes for good.
 }}
 
 suswa.files.Files.doc = {{
@@ -51,6 +97,380 @@ What the system says about a path.
 }}
 
 {{
+More text at the end of a text file. Raises if it can't be done.
+}}
+suswa.files.Disk.append : Text -> Text ->{Exception, Disk} ()
+suswa.files.Disk.append path text = internal.must (FileChange.Append path text)
+
+{{
+Does one change to the files on this Mac, or says why not. All is checked
+before anything changes.
+
+* Nothing is written over: a new file, a copy or what is moved needs a free
+  path, in a folder that exists.
+* {Replace} and {FileChange.Append} are for text files. The old file goes to
+  the Trash first, and only then the new text takes its place. A text that is
+  only the start of a long file ({suswa.files.open}) isn't taken.
+* Some places are left alone ({suswa.files.Disk.internal.refused}).
+
+`closed` are folders of the service itself. `trash` moves a path to the Trash
+and gives its new one ({suswa.files.Disk.internal.trashed}, or a stand-in for
+it).
+}}
+suswa.files.Disk.apply :
+  Text
+  -> [Text]
+  -> (Text ->{IO, Exception} Either Text Text)
+  -> FileChange
+  ->{IO, Exception} Either Text Text
+suswa.files.Disk.apply home closed trash change =
+  use Spot kind link
+  use Text ++ toLowercase
+  at given = spot (internal.place home given)
+  root = real (spot home)
+  own = List.map (c -> real (at c)) closed
+  ok : Either Text a ->{Throw Text} a
+  ok = cases
+    Right a  -> a
+    Left why -> throw why
+  allow : Boolean -> Text ->{Throw Text} ()
+  allow takes p = match internal.refused root own takes p with
+    Some why -> throw (p ++ " isn't changed: " ++ why)
+    None     -> ()
+  free : Spot ->{Throw Text} ()
+  free s =
+    allow false (here s)
+    allow false (real s)
+    if Boolean.not (inFolder s) then
+      throw
+        ("there is no folder for "
+          ++ here s
+          ++ ". If the path is right, make the folder first with Disk.folder")
+    else
+      if link s !== "n" then
+        throw
+          (here s
+            ++ " is already there"
+            ++ (if kind s === "d" then
+                 ". To put something into that folder, give the whole new path"
+               else ""))
+      else ()
+  there : Spot ->{Throw Text} ()
+  there s =
+    if link s === "n" then throw ("there is nothing at " ++ here s) else ()
+  plain : Spot ->{IO, Exception, Throw Text} ()
+  plain s =
+    there s
+    allow false (real s)
+    if kind s !== "f" then throw (here s ++ " isn't a file")
+    else
+      if isDocument (real s)
+        || endsWith ".pdf" (toLowercase (real s)) then
+        throw (here s ++ " is a document, not a text file")
+      else
+        match internal.body (real s) with
+          Left why -> throw (here s ++ ": " ++ why)
+          Right _  -> ()
+  apart : Spot -> Spot ->{Throw Text} ()
+  apart from to =
+    if startsWith (here from ++ "/") (here to ++ "/") then
+      throw "a folder can't go into itself"
+    else ()
+  toEither do
+    match change with
+      Create path text ->
+        s = at path
+        free s
+        ok (did "create" [here s] text)
+        "created " ++ here s
+      Replace path text ->
+        s = at path
+        plain s
+        when (endsWith "\n[the rest of the file is left out]" text) do
+          throw
+            "this text is only the start of a longer file, so the rest would be lost"
+        old =
+          testing.withDir
+            (dir ->
+              let
+                name =
+                  Optional.getOrElse "old" (List.last (Text.split ?/ (real s)))
+                kept = dir ++ "/" ++ name
+                match did "copy" [real s, kept] "" with
+                  Left why -> Left why
+                  Right _  -> trash kept)
+        bin = ok old
+        ok (did "replace" [real s] text)
+        "replaced " ++ real s ++ ", the old one is " ++ bin
+      FileChange.Append path text ->
+        s = at path
+        plain s
+        ok (did "append" [real s] text)
+        "added to " ++ real s
+      Folder path ->
+        s = at path
+        allow false (here s)
+        if link s !== "n" then throw (here s ++ " is already there") else ()
+        ok (did "folder" [here s] "")
+        "made the folder " ++ here s
+      FileChange.Copy from to ->
+        a = at from
+        b = at to
+        there a
+        if secret (here a) || secret (real a) then throw secretText else ()
+        apart a b
+        free b
+        ok (did "copy" [here a, here b] "")
+        "copied " ++ here a ++ " to " ++ here b
+      Move from to ->
+        a = at from
+        b = at to
+        there a
+        allow true (here a)
+        renames =
+          toLowercase (here a) === toLowercase (here b) && here a !== here b
+        if renames then ()
+        else
+          apart a b
+          free b
+        ok (did "move" [here a, here b] "")
+        "moved " ++ here a ++ " to " ++ here b
+      Trash path ->
+        s = at path
+        there s
+        allow true (here s)
+        bin = ok (trash (here s))
+        "moved " ++ here s ++ " to " ++ bin
+
+{{
+A copy of a file or folder. The second path is the whole path of the copy.
+Raises if it can't be done.
+}}
+suswa.files.Disk.copy : Text -> Text ->{Exception, Disk} ()
+suswa.files.Disk.copy from to = internal.must (FileChange.Copy from to)
+
+{{
+A new text file at a path. Raises if it can't be done.
+}}
+suswa.files.Disk.create : Text -> Text ->{Exception, Disk} ()
+suswa.files.Disk.create path text = internal.must (Create path text)
+
+{{
+A new folder, with those above it that are missing. Raises if it can't be done.
+}}
+suswa.files.Disk.folder : Text ->{Exception, Disk} ()
+suswa.files.Disk.folder path = internal.must (Folder path)
+
+{{
+Runs {{ docLink (docEmbedTermLink do Disk.internal.script) }}. `Left` has the
+reason for the model.
+}}
+suswa.files.Disk.internal.did :
+  Text -> [Text] -> Text ->{IO, Exception} Either Text ()
+suswa.files.Disk.internal.did what paths text =
+  use Optional getOrElse
+  (_, out) =
+    fed
+      7200
+      10000
+      (Text.toUtf8 text)
+      (["/usr/bin/perl", "-e", Disk.internal.script, what] List.++ paths)
+  match Text.split ?\0 (getOrElse "" (internal.utf8 10000 out)) with
+    ["ok"] -> Right()
+    ["no", n, why] ->
+      use Text ++
+      path = getOrElse "" (List.last paths)
+      Left
+        (getOrElse
+          (why ++ ": " ++ path)
+          (internal.closed path (getOrElse 0 (Nat.fromText n))))
+    _ -> Left "it was stopped, so it may be done in part"
+
+suswa.files.Disk.internal.must : FileChange ->{Exception, Disk} ()
+suswa.files.Disk.internal.must c = match Disk.change c with
+  Right _  -> ()
+  Left why -> pack.internal.fail why
+
+{{
+Why nothing is changed at a path, or `None` if that is fine. These are the
+accidents that can't be undone from the Trash, and places that would give a
+program more than {type Disk}. `takes` says whether what is there goes away.
+
+* Keys and passwords ({suswa.files.secret}).
+* `closed`: folders of the service itself.
+* What the system starts by itself, such as `LaunchAgents` and `.zshrc`.
+* To move or trash: the home folder, the folders that are always in it, a whole
+  disk, and what is right in `/`.
+
+It goes by names, and all paths have to be real ones.
+}}
+suswa.files.Disk.internal.refused :
+  Text -> [Text] -> Boolean -> Text -> Optional Text
+suswa.files.Disk.internal.refused home closed takes path =
+  use List any size
+  use Nat <
+  use Text ++ toLowercase
+  p = toLowercase path
+  h = toLowercase home
+  within folder x = x === folder || startsWith (folder ++ "/") x
+  parts = List.drop 1 (Text.split ?/ p)
+  name = Optional.getOrElse "" (List.last parts)
+  own c =
+    f = toLowercase c
+    within f p || takes && within p f
+  startup =
+    any
+      (x -> List.contains x parts)
+      ["launchagents", "launchdaemons", "startupitems"]
+      || List.contains
+        name
+        [ ".zshrc"
+        , ".zshenv"
+        , ".zprofile"
+        , ".zlogin"
+        , ".zlogout"
+        , ".bashrc"
+        , ".bash_profile"
+        , ".bash_login"
+        , ".profile"
+        , ".gitconfig"
+        ]
+      || any (x -> Text.contains x p) ["/.git/hooks/", "/.config/fish/"]
+      || endsWith "/.git/config" p
+  usual =
+    [ "applications"
+    , "desktop"
+    , "documents"
+    , "downloads"
+    , "library"
+    , "library/mobile documents"
+    , "library/mobile documents/com~apple~clouddocs"
+    , "movies"
+    , "music"
+    , "pictures"
+    , "public"
+    ]
+  tooMuch =
+    within p h || size parts < 2 || p === "/"
+      || List.head parts === Some "volumes" && size parts === 2
+      || List.contains p (List.map (u -> h ++ "/" ++ u) usual)
+  if List.contains ".." parts then Some "write the path without .."
+  else
+    if secret path then Some "keys or passwords are kept there"
+    else
+      if any own closed then Some "this service keeps its own data there"
+      else
+        if startup then
+          Some
+            "the system runs what is in there by itself, which is more than Disk may do"
+        else
+          if takes && tooMuch then
+            Some "that is too much to move or trash at once"
+          else None
+
+{{
+The Perl script that does a change: what to do, one or two paths, and a text as
+its input. It never writes over anything but the file to replace, and gives
+that its new text in one step. It prints `ok`, or `no`, the number of the
+system's error and what it says, with a NUL between.
+}}
+suswa.files.Disk.internal.script : Text
+suswa.files.Disk.internal.script =
+  Text.join
+    "\n"
+    [ "use Fcntl; use POSIX 'EXDEV'; use File::Path 'make_path';"
+    , "my ($do, $p, $q) = @ARGV; local $/;"
+    , "sub fail { my ($n, $why) = @_ ? (0, @_) : ($!+0, \"$!\"); print \"no\\0$n\\0$why\"; exit }"
+    , "sub fresh { my ($f, $mode) = @_; my $t = <STDIN>; sysopen(my $h, $f, O_WRONLY | O_CREAT | O_EXCL, $mode) or fail();"
+    , "  (print $h $t and close $h) or do { my $e = $!; unlink $f; $! = $e; fail() } }"
+    , "if ($do eq 'create') { fresh($p, 0666) }"
+    , "elsif ($do eq 'replace') {"
+    , "  my @s = stat $p or fail(); my $n = \"$p.suswa-$$\"; fresh($n, 0600); chmod $s[2] & 07777, $n;"
+    , "  rename $n, $p or do { my $e = $!; unlink $n; $! = $e; fail() } }"
+    , "elsif ($do eq 'append') { my $t = <STDIN>; open(my $h, '>>', $p) or fail(); (print $h $t and close $h) or fail() }"
+    , "elsif ($do eq 'folder') { make_path($p, { error => \\my $e }); fail((values %{$e->[0]})[0]) if @$e }"
+    , "elsif ($do eq 'copy') { system('/bin/cp', '-cRp', $p, $q) == 0 or fail('not all of it could be copied') }"
+    , "elsif ($do eq 'move') { rename($p, $q) or ($!+0 == EXDEV ? system('/bin/mv', '-n', $p, $q) == 0 || fail('it could not be moved to the other disk') : fail()) }"
+    , "else { fail('unknown') }"
+    , "print 'ok';"
+    ]
+
+{{
+What is at a whole path. It opens nothing, so macOS has nothing to ask.
+}}
+suswa.files.Disk.internal.spot : Text ->{IO, Exception} Spot
+suswa.files.Disk.internal.spot path =
+  use Text ++
+  out = printed 30 100000 ["/usr/bin/perl", "-e", spotScript, path]
+  match Text.split ?\0 (Optional.getOrElse "" (internal.utf8 100000 out)) with
+    inFolder +: (here +: (link +: (real +: (kind +: _)))) ->
+      Spot (inFolder === "1") here link real kind
+    _ -> pack.internal.fail ("the path can't be read: " ++ path)
+
+suswa.files.Disk.internal.spotScript : Text
+suswa.files.Disk.internal.spotScript =
+  Text.join
+    "\n"
+    [ "use Cwd 'realpath'; my $p = shift; $p =~ s{(?<=.)/+\\z}{}s;"
+    , "sub kind { -f _ ? 'f' : -d _ ? 'd' : 'o' }"
+    , "my ($d, $n) = $p =~ m{^(.*)/([^/]*)\\z}s; $d = '/' if $d eq '';"
+    , "my $r = -d $d ? realpath($d) : undef;"
+    , "my $here = !defined $r ? $p : $n eq '' || $n eq '.' || $n eq '..' ? realpath($p) : ($r eq '/' ? '' : $r) . \"/$n\";"
+    , "my $link = !lstat($here) ? 'n' : -l _ ? 'l' : kind(); my $real = realpath($here); $real = $here if !defined $real;"
+    , "my $kind = stat($real) ? kind() : 'n';"
+    , "print join(\"\\0\", defined $r ? 1 : 0, $here, $link, $real, $kind), \"\\0\";"
+    ]
+
+{{
+Moves something to the Trash, and gives its path there.
+}}
+suswa.files.Disk.internal.trashed : Text ->{IO, Exception} Either Text Text
+suswa.files.Disk.internal.trashed path =
+  use Text ++
+  (done, out) = internal.finished 600 100000 ["/usr/bin/trash", "-v", path]
+  said = trimEnd (Optional.getOrElse "" (internal.utf8 100000 out))
+  if done then
+    Right match splitOnText "\" to \"" said with
+      [_, to] -> Text.dropEnd 1 to
+      _       -> "the Trash"
+  else Left ("macOS didn't move it to the Trash: " ++ path)
+
+{{
+Another path for a file or folder, also to give it another name. Raises if it
+can't be done.
+}}
+suswa.files.Disk.move : Text -> Text ->{Exception, Disk} ()
+suswa.files.Disk.move from to = internal.must (Move from to)
+
+{{
+New text for a text file, by its path. The old file goes to the Trash. Raises
+if it can't be done.
+}}
+suswa.files.Disk.replace : Text -> Text ->{Exception, Disk} ()
+suswa.files.Disk.replace path text = internal.must (Replace path text)
+
+{{
+Answer {type Disk} with a function.
+}}
+suswa.files.Disk.run :
+  (FileChange ->{g} Either Text Text) -> '{g, Disk} a ->{g} a
+suswa.files.Disk.run f thunk = handle thunk() with Disk.run.handler f
+
+suswa.files.Disk.run.handler :
+  (FileChange ->{g} Either Text Text) -> abilities.Request {Disk} a ->{g} a
+suswa.files.Disk.run.handler f = cases
+  { a }                       -> a
+  { Disk.change c -> resume } ->
+    r = f c
+    handle resume r with suswa.files.Disk.run.handler f
+
+{{
+A file or folder to the Trash. Raises if it can't be done.
+}}
+suswa.files.Disk.trash : Text ->{Exception, Disk} ()
+suswa.files.Disk.trash path = internal.must (Trash path)
+
+{{
 A file as text: path, day, size and excerpt. A folder of a list has no size.
 }}
 suswa.files.File.toText : File -> Text
@@ -64,6 +484,19 @@ suswa.files.File.toText f =
     ++ (if endsWith "/" (path f) then "" else ", " ++ sizeText (File.size f))
     ++ ")"
     ++ (if Text.isEmpty said then "" else "\n" ++ said)
+
+{{
+A change in a few words, without the text that is written.
+}}
+suswa.files.FileChange.toText : FileChange -> Text
+suswa.files.FileChange.toText = cases
+  Create path _            -> "create " Text.++ path
+  Replace path _           -> "replace " Text.++ path
+  FileChange.Append path _ -> "add to " Text.++ path
+  Folder path              -> "make the folder " Text.++ path
+  FileChange.Copy from to  -> "copy " Text.++ from Text.++ " to " Text.++ to
+  Move from to             -> "move " Text.++ from Text.++ " to " Text.++ to
+  Trash path               -> "trash " Text.++ path
 
 {{
 All files and folders under a folder that have something in their name, such as
@@ -220,12 +653,12 @@ suswa.files.internal.excerpt words path =
     _ -> ""
 
 {{
-Runs a program for at most `seconds`: whether it did its work, and at most
-`most` bytes of what it printed, also if it was stopped.
+Runs a program with an input for at most `seconds`: whether it did its work,
+and at most `most` bytes of what it printed, also if it was stopped.
 }}
-suswa.files.internal.finished :
-  Nat -> Nat -> [Text] ->{IO, Exception} (Boolean, Bytes)
-suswa.files.internal.finished seconds most command =
+suswa.files.internal.fed :
+  Nat -> Nat -> Bytes -> [Text] ->{IO, Exception} (Boolean, Bytes)
+suswa.files.internal.fed seconds most input command =
   use Handle close
   use List ++
   (inp, out, err, p) =
@@ -236,6 +669,7 @@ suswa.files.internal.finished seconds most command =
       , Nat.toText seconds
       ]
         ++ command)
+  _ = catch do putBytes inp input
   close inp
   got = getBytes out most
   full = Bytes.size got === most
@@ -244,6 +678,14 @@ suswa.files.internal.finished seconds most command =
   close err
   code = Process.wait p
   (full || code === 0, got)
+
+{{
+{{ docLink (docEmbedTermLink do fed) }} without an input.
+}}
+suswa.files.internal.finished :
+  Nat -> Nat -> [Text] ->{IO, Exception} (Boolean, Bytes)
+suswa.files.internal.finished seconds most command =
+  fed seconds most Bytes.empty command
 
 {{
 What a file gets for being new: 2 for one of today, 1 after a year, and so on.
@@ -1069,6 +1511,102 @@ test> suswa.files.tests.asTools =
     ensureEqual
       (none do Files.list "/a" "" 1) (Left "there is no access to files")
 
+{{
+Changes to real files in a temporary folder, with a stand-in for the Trash:
+`bazel test //:disk_test`.
+}}
+suswa.files.tests.changes : '{IO, Exception} ()
+suswa.files.tests.changes =
+  do
+    use FileChange Copy
+    use Text ++
+    use testing capture check
+    testing.withDir
+      (dir ->
+        let
+          at name = dir ++ "/" ++ name
+          run command =
+            (code, said) = capture [] command
+            check (code === 0) (Text.join " " command ++ ": " ++ said)
+          run ["/bin/mkdir", at "bin", at "state", at "sub"]
+          count = IO.ref 0
+          trash path =
+            use Nat +
+            use Ref read
+            Ref.write count (read count + 1)
+            to = at ("bin/" ++ Nat.toText (read count))
+            run ["/bin/mv", path, to]
+            Right to
+          does c = Disk.apply dir [at "state", "~/kept"] trash c
+          done what c = match does c with
+            Left why -> raiseGeneric (what ++ ": " ++ why) ()
+            Right _  -> ()
+          fails what part c = match does c with
+            Left why -> check (Text.contains part why) (what ++ ": " ++ why)
+            Right t  -> check false (what ++ " was done: " ++ t)
+          has name text =
+            is = readFileUtf8 (FilePath (at name))
+            check (is === text) (name ++ " has " ++ is)
+          gone name =
+            check
+              (Boolean.not (FilePath.exists (FilePath (at name))))
+              (name ++ " is still there")
+          done "create" (Create "~/a b.txt" "Käse\n")
+          has "a b.txt" "Käse\n"
+          fails "create again" "already there" (Create "a b.txt" "no")
+          has "a b.txt" "Käse\n"
+          fails "a missing folder" "Disk.folder" (Create "x/y/z.txt" "no")
+          done "folder" (Folder "x/y")
+          done "create in it" (Create "x/y/z.txt" "z")
+          fails "folder again" "already there" (Folder "x/y")
+          run ["/bin/chmod", "640", at "a b.txt"]
+          done "replace" (Replace "a b.txt" "new")
+          has "a b.txt" "new"
+          has "bin/1" "Käse\n"
+          (_, mode) = capture [] ["/usr/bin/stat", "-f", "%Lp", at "a b.txt"]
+          check (trim mode === "640") ("the mode is now " ++ mode)
+          fails "replace nothing" "nothing at" (Replace "none.txt" "x")
+          fails
+            "a cut text"
+            "only the start"
+            (Replace "a b.txt" "ne\n[the rest of the file is left out]")
+          writeFile (FilePath (at "data.bin")) (Bytes.fromList [1, 0, 2])
+          fails "replace data" "isn't text" (Replace "data.bin" "x")
+          fails "replace a folder" "isn't a file" (Replace "sub" "x")
+          done "append" (FileChange.Append "a b.txt" "er")
+          has "a b.txt" "newer"
+          run ["/bin/ln", "-s", "a b.txt", at "link"]
+          done "replace through a link" (Replace "link" "linked")
+          has "a b.txt" "linked"
+          done "copy" (Copy "x" "sub/x")
+          has "sub/x/y/z.txt" "z"
+          fails "copy onto" "whole new path" (Copy "x" "sub")
+          fails "into itself" "into itself" (Move "x" "x/y/x")
+          done "move" (Move "sub/x" "moved")
+          gone "sub/x"
+          has "moved/y/z.txt" "z"
+          fails "move onto" "already there" (Move "a b.txt" "moved/y/z.txt")
+          done "another case" (Move "moved" "Moved")
+          done "trash a link" (Trash "link")
+          gone "link"
+          has "a b.txt" "linked"
+          done "trash" (Trash "x/")
+          gone "x"
+          fails "trash nothing" "nothing at" (Trash "x")
+          fails "trash home" "isn't changed" (Trash "~")
+          fails "a secret" "passwords" (Create ".env" "x")
+          fails "own data" "its own data" (Create "state/a" "x")
+          run ["/bin/mkdir", at "kept"]
+          fails
+            "own data by its short path" "its own data" (Create "kept/a" "x")
+          fails "own data in a folder" "its own data" (Trash "state")
+          run ["/bin/ln", "-s", "state", at "alias"]
+          fails "own data by a link" "its own data" (Create "alias/a" "x")
+          run ["/bin/chmod", "500", at "sub"]
+          fails "no permission" "ermission" (Create "sub/a" "x")
+          run ["/bin/chmod", "700", at "sub"])
+    printLine "OK: changes to files"
+
 test> suswa.files.tests.leftOut = 
   test.verify do
     use List ++
@@ -1429,6 +1967,55 @@ suswa.files.tests.reads =
             "a web address isn't a file")
     printLine "OK: files"
 
+test> suswa.files.tests.refusals = 
+  test.verify do
+    use List filter
+    use test ensureEqual
+    no takes p =
+      isSome (internal.refused "/Users/ida" ["/Users/ida/.state"] takes p)
+    ensureEqual
+      (filter
+        (no false)
+        [ "/Users/ida/a.txt"
+        , "/Users/ida/Documents/plan.md"
+        , "/Users/ida/.ssh/config"
+        , "/Users/ida/.state"
+        , "/Users/ida/.State/chat.json"
+        , "/Users/ida/.stately"
+        , "/Users/ida/Library/LaunchAgents/x.plist"
+        , "/Users/ida/.zshrc"
+        , "/w/.git/hooks/pre-commit"
+        , "/w/../x"
+        ])
+      [ "/Users/ida/.ssh/config"
+      , "/Users/ida/.state"
+      , "/Users/ida/.State/chat.json"
+      , "/Users/ida/Library/LaunchAgents/x.plist"
+      , "/Users/ida/.zshrc"
+      , "/w/.git/hooks/pre-commit"
+      , "/w/../x"
+      ]
+    ensureEqual
+      (filter
+        (no true)
+        [ "/"
+        , "/Users"
+        , "/Users/ida"
+        , "/Users/ida/Documents"
+        , "/Users/ida/Documents/old"
+        , "/Users/ida/work"
+        , "/Volumes/Disk"
+        , "/Volumes/Disk/a"
+        , "/opt"
+        ])
+      [ "/"
+      , "/Users"
+      , "/Users/ida"
+      , "/Users/ida/Documents"
+      , "/Volumes/Disk"
+      , "/opt"
+      ]
+
 test> suswa.files.tests.workbook = 
   test.verify do
     use List map
@@ -1512,9 +2099,10 @@ suswa.files.tools allowed =
           )
         ])
   if allowed then
-    [ Tool {effect: Reads, most: Some 20000, run: callSearch, spec: search}
-    , Tool {effect: Reads, most: Some 20000, run: callList, spec: list}
-    , Tool {effect: Reads, most: Some 20000, run: callRead, spec: read}
+    [ Tool
+        {effect: _ -> Reads, most: Some 20000, run: callSearch, spec: search}
+    , Tool {effect: _ -> Reads, most: Some 20000, run: callList, spec: list}
+    , Tool {effect: _ -> Reads, most: Some 20000, run: callRead, spec: read}
     ]
   else []
 

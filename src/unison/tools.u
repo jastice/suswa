@@ -15,7 +15,8 @@ unique[suswa.tools.Journal] type suswa.tools.Journal g
 
 unique[suswa.tools.Tool] type suswa.tools.Tool g
   = Tool
-      { effect: tools.Effect,
+      { effect: Json
+      -> tools.Effect,
         most: Optional Nat,
         run: Json
       ->{g, Exception} Text,
@@ -48,7 +49,7 @@ suswa.tools.Tool.doc = {{
 A tool the model may call.
 
 * `spec`: what the model is told about it.
-* `effect`: whether a call changes anything.
+* `effect`: whether a call with these arguments changes anything.
 * `most`: the longest result in characters. A longer one is cut. `None` for a
   tool that limits its results itself.
 * `run`: does the work, from the JSON arguments. A failure it raises becomes an
@@ -117,7 +118,7 @@ suswa.tools.internal.callOne journal ts left name input =
       )
     Some tool ->
       (tools.Tool.Tool t) = tool
-      match t@effect with
+      match t@effect input with
         Reads -> (perform tool input, left)
         Acts  ->
           match find same left with
@@ -431,7 +432,7 @@ suswa.tools.tests.tool name effect most =
     Stream.emit ("run " ++ arg)
     if arg === "bad" then pack.internal.fail "broken" else "did " ++ arg
   tools.Tool.Tool
-    { effect: effect,
+    { effect: _ -> effect,
       most: most,
       run: run,
       spec: ToolSpec name "" (Json.object [])}

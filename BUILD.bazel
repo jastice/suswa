@@ -297,6 +297,15 @@ unison_program_test(
     target_compatible_with = ["@platforms//os:macos"],
 )
 
+# Changes to files (suswa.files.Disk), with a stand-in for the Trash.
+unison_program_test(
+    name = "disk_test",
+    codebase = "//codebase:suswa",
+    local = True,
+    main = "suswa.files.tests.changes",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
 # Files found with Spotlight, through the service, with the real UCM and a
 # scripted model. Manual, since it waits for Spotlight's index and makes a folder
 # in the home folder for it.

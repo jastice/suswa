@@ -527,7 +527,7 @@ suswa.testing.worker.chats r s =
     use Json Text boolean object text
     use List :+
     use Nat - >
-    use State replies
+    use State refusals replies
     use json get
     reply = match get "reply" req with
       Some (Text t) -> Some (Some t)

@@ -137,7 +137,7 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_HOSTS` | none | further `Host` values to answer, comma-separated (the Tailscale name). From there one has to sign in |
 | `SUSWA_WEB` | none | directory with the page's files, read once at the start; without it there is only the JSON API |
 | `SUSWA_USER` | `User` | sender name of the messages, and the name of the first account |
-| `SUSWA_TURN_TIMEOUT_SECONDS` | 1800 | limit for one attempt at a turn |
+| `SUSWA_TURN_TIMEOUT_SECONDS` | 1800 | limit for one attempt at a turn, not counting the time that its programs run |
 | `SUSWA_VAULTS` | none | names of the Obsidian vaults the agent may search and read, comma-separated, the default one first. Without it there are no knowledge tools |
 | `SUSWA_OBSIDIAN` | `/usr/local/bin/obsidian` | Obsidian's command line program |
 | `SUSWA_OBSIDIAN_START` | `/usr/bin/open`, `-g`, `-b`, `md.obsidian` | the command that starts Obsidian if it doesn't run, one line for the program and for each argument |
@@ -148,6 +148,7 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_KEENABLE_URL`, `SUSWA_EXA_URL` | the engine's own | another address for an engine. It gets the key too |
 | `SUSWA_BROWSER` | none; Chrome in the env files | the program of the Chrome that the agent may read pages with (see [Browser](#browser)). `none`, unset or not there: no browser |
 | `SUSWA_FILES` | `no`; `yes` in the env files | whether the agent may search and read the files on this Mac (see [Files](#files-on-this-mac)). macOS only |
+| `SUSWA_CHANGES` | `no`; `yes` in the env files | whether its programs may also change files (see [Changes to files](#changes-to-files)). Only with `SUSWA_FILES=yes` |
 | `SUSWA_CODEBASE` | none | the codebase that the agent's programs are compiled against, a `unison.sqlite3`. `run.sh` and `swap.sh` set it to this build's. Without it, or if it's empty, there is no `run` tool |
 | `UNISON_UCM` | set by the launcher | the UCM that Bazel pins and ships with the build. It compiles the programs. Nothing on the machine's `PATH` is used |
 
@@ -301,8 +302,8 @@ longest result, and the tool's effect.
 - **`Reads`** changes nothing. `search` and `read` do that. `note` counts as
   such too, because it only writes to the agent's own memory.
 - **`Acts`** changes something, so a call isn't repeated when its turn is started
-  again. The service has no such tool yet (a program in `run` can change nothing but
-  the agent's memory), only `append` in the test service.
+  again. That is a call of `run` that declares an effect (see [Effects](#effects)), and
+  `append` in the test service. The effect of a tool depends on the arguments of the call.
 
 What is recorded, in `relay/chats/<chat>/actions/<turn ID>/<number>.json`:
 `{tool, input, startedAt, endedAt, result}`. The file is on disk before the tool
@@ -444,7 +445,8 @@ network, and for files and folders on this machine (`file:///Users/...`). A page
 
 `suswa.files.Files` lets programs search and read the files on this Mac, if `SUSWA_FILES`
 is `yes`. Without `run`, the tools `files_search`,
-`files_list` and `files_read` do the same. All of it only reads.
+`files_list` and `files_read` do the same. All of it only reads. For changes see
+[below](#changes-to-files).
 
 | Operation | Result |
 |---|---|
@@ -506,7 +508,7 @@ the service. Only the person can do this, and undo it in the same place.
 
 - **It stays** with `update`, `rollback` and `install`, as long as the UCM is the same. Another
   UCM version is another program for macOS, so it has to be added again.
-- **The agent still only reads,** and only through `Files` and `Browser`, with the same rules
+- **The agent reads** only through `Files` and `Browser`, with the same rules
   for keys and passwords. It can't read databases, such as that of Messages: they aren't text.
 - **More can leak.** A text that misleads the model can have it read private mail as well as
   any other file, and put that into an address on the web. To rule that out, set
@@ -514,6 +516,35 @@ the service. Only the person can do this, and undo it in the same place.
 - **Not only the agent gets it.** The programs that the service starts, such as Chrome and the
   model server, have the same access. And `unison` runs any program that it is given, so
   whatever runs as this user can start it and read as much.
+
+## Changes to files
+
+`suswa.files.Disk` lets programs change files, if `SUSWA_CHANGES` is `yes`. It has one operation,
+`Disk.change : FileChange -> Either Text Text`, so each change is a value that says what it is.
+There is a function for each kind, which ends the program if it fails:
+
+| Function | What it does |
+|---|---|
+| `Disk.create path text` | a new text file |
+| `Disk.replace path text` | new text for a text file. The old file goes to the Trash first |
+| `Disk.append path text` | more text at the end of a text file |
+| `Disk.folder path` | a new folder, with those above it |
+| `Disk.copy from to`, `Disk.move from to` | a file or folder at another path |
+| `Disk.trash path` | a file or folder to the Trash |
+
+This is against accidents (`suswa.files.Disk.apply`):
+
+- **Nothing is written over or deleted.** A new file, a copy and what is moved need a free path.
+  What is replaced or removed is in the Trash of the Mac. `append` keeps no old version.
+- **Only text is written to text files.** PDFs, Office documents and data are refused, and so is a
+  text that `Files.text` cut off, since replacing the file with it would lose the rest.
+- **What is left alone:** keys and passwords (`suswa.files.secret`), the service's own
+  directories, and what the system runs by itself, such as `LaunchAgents`, `.zshrc` and git
+  hooks, because writing there would be running programs. Whole disks, the home folder, and
+  Documents, Library and the like can't be moved or trashed. It goes by names, so it isn't a
+  guarantee.
+- **The model gets a list** of what was changed at the end of the result, also if the program failed
+  or was stopped.
 
 ## Code
 
@@ -528,7 +559,8 @@ have any type: a text is shown as it is, a list of texts with a line for each,
 anything else as Unison writes it (`suswa.code.show`).
 
 **What a program may do** is the type that its `main` must fit,
-`'{Exception, Output, Memory, Knowledge, Web, Browser, Files, Codebase} a`. The service answers these
+`'{Exception, Output, Memory, Knowledge, Web, Browser, Files, Codebase} a`, and also `Disk` if
+the call declares it (see [Effects](#effects)). The service answers these
 abilities, and it alone decides which there are. `Knowledge` is the one of the
 section above, with the same limits, and `Knowledge.find` and
 `Knowledge.document` put its operations together. `Web`, `Browser` and `Files` have
@@ -554,6 +586,31 @@ sections of their own ([Web](#web), [Browser](#browser), [Files](#files-on-this-
 `suswa.code.internal.contract` and in `suswa.code.internal.abilities`, which the
 model reads. It is not a new tool.
 
+### Effects
+
+A program that changes something says so: the call of `run` has `"effects": "Disk"` besides the
+source. Without it, a program that uses `Disk` doesn't compile, and the error says what to
+declare. `Disk` is the only effect so far.
+
+- **The declaration holds** also if a program hides from the types what it does
+  (`unsafe.coerceAbilities`): then its first change ends it.
+- **The page shows it** above the source of the program and while it runs.
+- **It isn't repeated.** Such a call is one that `Acts` (see [Tools](#tools)), so a turn that is
+  started again gets the recorded result.
+
+### Stopping a program
+
+A program has no time limit. The page shows that one runs: for how long, what it may change, what
+is being done for it now, such as `Files.list ~/work`, and how many requests it made. The person
+judges whether that is reasonable for what it is for, and can stop it with a button (`Stop`).
+
+- **What stops it** is the end of its thread, which also ends a loop. A request that is being
+  done is finished first, such as a page that loads or a folder that is copied.
+- **The model is told** that the person stopped it, with what the program said until then.
+- **The time doesn't count** for the limit of the turn. Until the program ends or is stopped, the turn
+  and the messages after it wait.
+- `suswa.code.Limits` can still limit the time and the requests, but the service sets neither.
+
 **Mistakes from other languages.** A small model writes some Haskell or Python into
 its Unison. If a source doesn't compile, it is tried again with what is known of
 that rewritten (`suswa.code.repair.rewrite`): lambdas with a backslash, an
@@ -573,7 +630,7 @@ Three steps, each with its own protection:
    what one of them does from the types. So it runs in macOS's sandbox, without
    network, other programs, the keychain, files in home directories or writing
    outside its own temporary directory, and without the service's environment.
-   After 30 s it and all it started are killed. `Codebase` uses the same
+   After 30 s it and all it started are killed. That limit stays. `Codebase` uses the same
    sessions, about a second each.
 2. **Loading** the compiled program into the service (`suswa.code.internal.load`)
    checks that each definition has the hash of its code (`Code.validateLinks`),
@@ -581,9 +638,8 @@ Three steps, each with its own protection:
    effects, C calls included (`Value.validateSandboxed`). Nothing of the program
    runs before that.
 3. **Running** happens in a thread of its own (`suswa.code.execute`). It is killed
-   after 20 s of computing, or after 200 requests. What it asks for is done in the
-   turn's thread, so nothing is cut off in the middle, and that time doesn't
-   count. `Threads.timeout` can't stop a loop.
+   when the person stops it (see [above](#stopping-a-program)). What it asks for is done in the
+   turn's thread, so nothing is cut off in the middle. `Threads.timeout` can't stop a loop.
 
 - **A program that doesn't compile** gives the model the compiler's errors and the
   signatures of the names on the lines they are about.
@@ -653,6 +709,7 @@ bazel run //:passkey -- remove <ID>    # also ends its sessions
 | `POST /chats/<number>/messages` `{"key":.., "text":..}` | `Send`: answered once the message is on disk. `key` has 1 to 100 characters |
 | `POST /chats/<number>/notes` `{"from":.., "note":..}` | `Note`: a note's ID and Markdown. `note` is its ID, or if `from` is the ID of a note, what a link in that one says |
 | `POST /chats/<number>/retry` `{}` | `Retry`: starts a given-up turn again |
+| `POST /chats/<number>/stop` `{"program":..}` | `Stop`: stops the program that runs, if it still is the one with that `id` in the chat |
 | `POST /images`, a PNG or JPEG file as `image/png` or `image/jpeg` | `Keep`: the image's name. At most 10 MB (413). 501 if the model can't see images |
 | `POST /auth/challenge` `{}` | `Challenge`: something to sign |
 | `POST /auth/sign-in` `{"id", "client", "device", "signature"}` | `SignIn`: sets the cookie. The fields are the browser's bytes in hexadecimal |
@@ -839,14 +896,16 @@ narrow screen. It can only be read.
   `run` and as a tool, with a scripted model. macOS only and manual.
 - `bazel test //:files_test`: awkward files read with macOS's programs: encodings, PDFs,
   documents, folders, lists, pipes, and secrets behind links. macOS only.
+- `bazel test //:disk_test`: changes to files in a temporary folder, with a stand-in for the Trash:
+  what is refused, links, permissions. macOS only.
 - `bazel test //:local_files_test`: files found with the real Spotlight through the service,
   for a program in `run` and as tools, with a scripted model. macOS only and manual: it makes
   a folder in the home folder and waits for the index.
 - `bazel test //:local_code_test`: programs in `run`, with the real UCM: the
   example of the instructions, lookups, errors, and attempts to get out of the
   types, the compiler's sandbox and the check at loading. macOS only.
-- `bazel test //:local_code_limits_test`: endless loops in a program and in the
-  compiler. macOS only.
+- `bazel test //:local_code_limits_test`: endless loops in a program, which is stopped as from the
+  page, and in the compiler. macOS only.
 - `bazel test //:local_knowledge_test`: `search` and `read` with a
   scripted model and a stand-in for Obsidian's program: ranking, Obsidian not
   running, a vault that opens slowly, refused paths, page limits, and that nothing else is called.

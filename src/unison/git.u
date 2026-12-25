@@ -2089,8 +2089,8 @@ suswa.git.pack.tests.build.expected source instrs =
   List.foldLeft
     (acc i ->
       acc ++ (match i with
-        Copy off sz     -> Bytes.take sz (Bytes.drop off source)
-        Instr.Insert bs -> bs)) Bytes.empty instrs
+        Instr.Copy off sz -> Bytes.take sz (Bytes.drop off source)
+        Instr.Insert bs   -> bs)) Bytes.empty instrs
 
 {{
 An `.idx` version 2 for the given `(id, crc, offset)` entries, with the pack's
@@ -2151,8 +2151,8 @@ suswa.git.pack.tests.build.insert bs =
 
 suswa.git.pack.tests.build.instr : Instr -> Bytes
 suswa.git.pack.tests.build.instr = cases
-  Copy off sz     -> build.copy off sz
-  Instr.Insert bs -> build.insert bs
+  Instr.Copy off sz -> build.copy off sz
+  Instr.Insert bs   -> build.insert bs
 
 {{
 Git's OFS_DELTA distance encoding: big-endian 7-bit groups, each higher group
@@ -2280,6 +2280,7 @@ test> suswa.git.pack.tests.config =
 test> suswa.git.pack.tests.delta.basic = test.verify do
   use Bytes ++
   use Delta apply
+  use Instr Copy
   use Nat %
   use Text toUtf8
   use build copy
@@ -2301,6 +2302,7 @@ test> suswa.git.pack.tests.delta.errors =
   test.verify do
     use Bytes ++
     use Delta apply
+    use Instr Copy
     use Text toUtf8
     use build delta
     src = toUtf8 "hello world"
@@ -2406,7 +2408,7 @@ suswa.git.pack.tests.gen.instr srcSize =
   if natIn 0 2 == 0 then
     off = natIn 0 srcSize
     sz = natIn 1 (srcSize - off + 1)
-    Copy off sz
+    Instr.Copy off sz
   else Instr.Insert (Random.bytes (natIn 1 200))
 
 suswa.git.pack.tests.gen.instrs : Nat ->{Random} [Instr]
@@ -2845,6 +2847,7 @@ suswa.git.pack.tests.io.hb.broken : [Broken]
 suswa.git.pack.tests.io.hb.broken =
   use Bytes ++ size
   use Entry Plain Raw
+  use Instr Copy
   use Text toUtf8
   use build delta entryHeader
   use hb base
@@ -2957,7 +2960,7 @@ suswa.git.pack.tests.io.hb.chain n =
   use List ++ +: map
   use Nat - range
   tiny = Text.toUtf8 "0123456789"
-  d = build.delta 10 10 [Copy 0 10]
+  d = build.delta 10 10 [Instr.Copy 0 10]
   entries = Entry.Plain 3 tiny +: map (k -> OfsDelta k d) (range 0 n)
   junk = map (k -> sha1Id (Nat.toText k)) (range 0 (n - 1))
   (entries, sha1Id "base" +: (junk ++ [RawObject.id (hb.blob tiny)]))
@@ -3023,6 +3026,7 @@ suswa.git.pack.tests.io.hb.install dir force entries ids override =
 
 suswa.git.pack.tests.io.hb.instrs1 : [Instr]
 suswa.git.pack.tests.io.hb.instrs1 =
+  use Instr Copy
   use Nat -
   [ Copy 0 1000
   , Instr.Insert (Text.toUtf8 "inserted one\n")
@@ -3031,6 +3035,7 @@ suswa.git.pack.tests.io.hb.instrs1 =
 
 suswa.git.pack.tests.io.hb.instrs2 : [Instr]
 suswa.git.pack.tests.io.hb.instrs2 =
+  use Instr Copy
   use Nat -
   [ Copy 0 500
   , Instr.Insert (Text.toUtf8 "two")

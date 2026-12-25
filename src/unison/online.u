@@ -905,12 +905,12 @@ suswa.online.tools engines =
   if List.isEmpty engines then []
   else
     [ Tool
-        { effect: Reads,
+        { effect: _ -> Reads,
           most: Some 20000,
           run: search,
           spec: online.tools.searchSpec}
     , Tool
-        { effect: Reads,
+        { effect: _ -> Reads,
           most: Some 20000,
           run: read,
           spec: online.tools.readSpec}

@@ -832,5 +832,7 @@ suswa.browser.tools there =
         ])
   read input = Browser.page (textArg "url" input)
   if there then
-    [tools.Tool.Tool {effect: Reads, most: Some 20000, run: read, spec: spec}]
+    [ tools.Tool.Tool
+        {effect: _ -> Reads, most: Some 20000, run: read, spec: spec}
+    ]
   else []

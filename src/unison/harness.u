@@ -529,8 +529,8 @@ suswa.harness.loop.internal.memoryTools tcfg chat t =
     use Text ++
     h = turn.note tcfg chat (Some t) (textArg "text" input)
     "noted " ++ ObjectId.toHex h
-  zoom = Tool {effect: Reads, most: None, run: look, spec: toolSpecs.zoom}
-  note = Tool {effect: Reads, most: None, run: keep, spec: toolSpecs.note}
+  zoom = Tool {effect: _ -> Reads, most: None, run: look, spec: toolSpecs.zoom}
+  note = Tool {effect: _ -> Reads, most: None, run: keep, spec: toolSpecs.note}
   [zoom, note]
 
 suswa.harness.loop.internal.nonEmpty : Text -> Text

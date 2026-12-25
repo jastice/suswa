@@ -486,7 +486,7 @@ suswa.knowledge.Obsidian.whole o from note =
     else map (cases (v, p) -> (v, p, note)) (cut from)
   match given with
     Some (source, origin, link) | List.contains source (vaults o) ->
-      root = folder o source
+      root = internal.folder o source
       paths = internal.notes root
       match text.linked origin link paths with
         None      -> None
@@ -825,13 +825,16 @@ suswa.knowledge.tools sources =
   use tools.Tool Tool
   search =
     Tool
-      { effect: Reads,
+      { effect: _ -> Reads,
         most: Some 20000,
         run: runSearch,
         spec: knowledge.tools.searchSpec sources}
   read =
     Tool
-      {effect: Reads, most: None, run: runRead, spec: knowledge.tools.readSpec}
+      { effect: _ -> Reads,
+        most: None,
+        run: runRead,
+        spec: knowledge.tools.readSpec}
   if List.isEmpty sources then [] else [search, read]
 
 {{
