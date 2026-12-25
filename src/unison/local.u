@@ -350,7 +350,9 @@ Settings of the local service, from environment variables
   one first (`SUSWA_VAULTS`, comma-separated names; none if unset), and
   Obsidian's command line program (`SUSWA_OBSIDIAN`, `/usr/local/bin/obsidian`
   if unset), and the command that starts Obsidian if it doesn't run
-  (`SUSWA_OBSIDIAN_START`, a line for the program and one for each argument).
+  (`SUSWA_OBSIDIAN_START`, a line for the program and one for each argument),
+  and the file with Obsidian's list of vaults (`SUSWA_OBSIDIAN_LIST`), which is
+  usually in the home directory (`HOME`).
 
 * `server`: the model server that the service starts when it needs one
   (`SUSWA_MODEL_SERVER`, a line for the program and one for each argument;
@@ -3285,6 +3287,7 @@ directory has a file `closed`, the script answers as if Obsidian didn't run.
 }}
 suswa.local.e2e.installObsidian : Text -> Text ->{IO, Exception} Text
 suswa.local.e2e.installObsidian self root =
+  use Json object
   use Text ++
   cli = root ++ "/obsidian"
   runfiles = match getEnv.impl "RUNFILES_DIR" with
@@ -3305,6 +3308,11 @@ suswa.local.e2e.installObsidian self root =
       ++ "' fake-obsidian '"
       ++ root
       ++ "' \"$@\"\n")
+  entry v = (v, object [("path", Json.text (root ++ "/" ++ v))])
+  writeFileUtf8
+    (FilePath (root ++ "/list.json"))
+    (Json.toText
+      (object [("vaults", object (List.map entry ["life", "work", "secret"]))]))
   _ = testing.capture [] ["/bin/chmod", "755", cli]
   cli
 
@@ -3337,6 +3345,7 @@ suswa.local.e2e.killer s delay done = concurrent.fork_ do
 suswa.local.e2e.knowledge : Text -> Text -> Text ->{IO, Exception} ()
 suswa.local.e2e.knowledge self launcher state =
   use Boolean not
+  use FilePath exists
   use Int -
   use Json nat object
   use List +: at foreach map
@@ -3413,6 +3422,7 @@ suswa.local.e2e.knowledge self launcher state =
       , ("SUSWA_MODEL_URL", Tooled.url m)
       , ("SUSWA_OBSIDIAN", cli)
       , ("SUSWA_OBSIDIAN_START", "/bin/rm\n-f\n" Text.++ closed)
+      , ("SUSWA_OBSIDIAN_LIST", root Text.++ "/list.json")
       , ("SUSWA_VAULTS", "life,work")
       ]
   tools _ = toolNames (Ref.read (Tooled.asked m))
@@ -3441,7 +3451,7 @@ suswa.local.e2e.knowledge self launcher state =
     check
       (tools() === ["zoom", "note", "search", "read"])
       ("wrong tools: " ++ join ", " tools())
-    check (not (FilePath.exists (FilePath closed))) "Obsidian wasn't started"
+    check (not (exists (FilePath closed))) "Obsidian wasn't started"
     visa = text 0 found
     check
       (not (failed 0 found)
@@ -3527,9 +3537,11 @@ suswa.local.e2e.knowledge self launcher state =
       (failed 4 pages
         && contains "pages 1 to 6" (text 4 pages))
       ("a page past the end: " ++ text 4 pages)
+    writeFileUtf8 (FilePath closed) ""
+    seen = readFileUtf8 (FilePath (root ++ "/calls"))
     note from name = Service.ask s "/" 1 [] (Note from name)
     is what got expected = check (got === expected) (what ++ ": ")
-    view id text = Right (NoteView {id: id, text: text ++ "\n"})
+    view id text = Right (NoteView {id: id, text: text})
     kenya =
       """
       # Flight
@@ -3558,6 +3570,14 @@ suswa.local.e2e.knowledge self launcher state =
           (Left Missing))
       ["Link", "Undead", "Key", "../outside", ".trash/old", "app"]
     is "a link from a secret note" (note "secret:Key.md" "Key") (Left Missing)
+    is
+      "a note with an umlaut"
+      (note "life:Long.md" "Käse")
+      (view "life:Käse.md" "Der Käse liegt im Kühlschrank.\n")
+    check
+      (exists (FilePath closed)
+        && readFileUtf8 (FilePath (root ++ "/calls")) === seen)
+      "reading a note on the page used Obsidian"
     is
       "another chat"
       (Service.ask s "/" 1 [("Host", "evil.example")] (Note "" "life:Käse.md"))
@@ -4189,7 +4209,7 @@ suswa.local.e2e.programs self launcher codebase envFile server state =
     (cases
       (path, t) ->
         writeFileUtf8 (FilePath (root Text.++ "/life/" Text.++ path)) t)
-    notes
+    programs.notes
   cli = installObsidian self root
   more =
     [ ("SUSWA_CODEBASE", codebase)
@@ -7944,6 +7964,11 @@ suswa.local.Settings.parse env =
     start =
       getOrElse
         "/usr/bin/open\n-g\n-b\nmd.obsidian" (get "SUSWA_OBSIDIAN_START")
+    list =
+      getOrElse
+        (getOrElse "" (get "HOME")
+          ++ "/Library/Application Support/obsidian/obsidian.json")
+        (get "SUSWA_OBSIDIAN_LIST")
     code =
       match (get "SUSWA_CODEBASE", get "UNISON_UCM") with
         (Some file, Some program) ->
@@ -7980,7 +8005,7 @@ suswa.local.Settings.parse env =
       (get "SUSWA_WEB")
       api
       sees
-      (Obsidian cli (names "SUSWA_VAULTS") (lines start))
+      (Obsidian cli (names "SUSWA_VAULTS") (lines start) list)
       server
       code
       engines
@@ -8042,6 +8067,8 @@ suswa.local.Settings.variables =
   , "SUSWA_VAULTS"
   , "SUSWA_OBSIDIAN"
   , "SUSWA_OBSIDIAN_START"
+  , "SUSWA_OBSIDIAN_LIST"
+  , "HOME"
   , "SUSWA_CODEBASE"
   , "UNISON_UCM"
   , "SUSWA_SEARCH"
@@ -9499,7 +9526,7 @@ suswa.local.tests.settings dir port =
     (Some (dir ++ "/web"))
     AnthropicApi
     true
-    (Obsidian "/nowhere/obsidian" [] [])
+    (Obsidian "/nowhere/obsidian" [] [] "/nowhere/list")
     None
     None
     []
@@ -9517,6 +9544,7 @@ test> suswa.local.tests.settingsParse =
         [ ("SUSWA_MODEL", "m")
         , ("SUSWA_MODEL_KEY", "SECRET")
         , ("SUSWA_STATE", "/s")
+        , ("HOME", "/h")
         , ("SUSWA_HOSTS", "a.ts.net, b")
         , ("SUSWA_WEB", "/w")
         , ("SUSWA_VAULTS", "life, work notes")
@@ -9542,7 +9570,8 @@ test> suswa.local.tests.settingsParse =
         (Obsidian
           "/usr/local/bin/obsidian"
           ["life", "work notes"]
-          ["/usr/bin/open", "-g", "-b", "md.obsidian"])
+          ["/usr/bin/open", "-g", "-b", "md.obsidian"]
+          "/h/Library/Application Support/obsidian/obsidian.json")
         None
         None
         []

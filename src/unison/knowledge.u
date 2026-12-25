@@ -9,7 +9,7 @@ unique[suswa.knowledge.Knowledge] ability suswa.knowledge.Knowledge where
   search : Optional Text -> Text -> Nat ->{Knowledge} Either Text [Hit]
 
 unique[suswa.knowledge.Obsidian] type suswa.knowledge.Obsidian
-  = { cli : Text, vaults : [Text], start : [Text] }
+  = { cli : Text, vaults : [Text], start : [Text], list : Text }
 
 unique[suswa.knowledge.Page] type suswa.knowledge.Page
   = { id : DocId, number : Nat, pages : Nat, text : Text }
@@ -182,6 +182,26 @@ suswa.knowledge.Obsidian.internal.call o vault args =
   internal.output 60 ([cli o, "vault=" Text.++ vault] List.++ args)
 
 {{
+The folder of a vault, from the list that Obsidian keeps in a file. Unlike
+{{ docLink (docEmbedTermLink do internal.root) }}, this doesn't need Obsidian.
+}}
+suswa.knowledge.Obsidian.internal.folder :
+  Obsidian -> Text ->{IO, Exception} Text
+suswa.knowledge.Obsidian.internal.folder o vault =
+  use Text ++
+  use anthropic.internal field
+  known = Json.fromText (readFileUtf8 (FilePath (Obsidian.list o)))
+  entries = match field "vaults" known with
+    Some (Object vs) -> List.map Tuple.at2 vs
+    _                -> []
+  pick v = match field "path" v with
+    Some (Json.Text p) | endsWith ("/" ++ vault) p -> Some p
+    _                  -> None
+  match List.filterMap pick entries with
+    p +: _ -> p
+    []     -> raiseGeneric ("Obsidian has no vault " ++ vault) ()
+
+{{
 Of some paths in a vault, those that are plain names of notes and whose files,
 with every symbolic link followed, are still in the vault and not in a hidden
 folder of it.
@@ -235,6 +255,22 @@ suswa.knowledge.Obsidian.internal.note o vault path =
   out = Obsidian.internal.call o vault ["read", "path=" ++ path]
   if trim out === ("Error: File \"" ++ path ++ "\" not found.") then None
   else Some out
+
+{{
+The paths of the notes in a vault's folder, with links followed and without
+what is hidden, as Obsidian lists them: letters such as `ä` are one character,
+however the disk has them.
+}}
+suswa.knowledge.Obsidian.internal.notes : Text ->{IO, Exception} [Text]
+suswa.knowledge.Obsidian.internal.notes root =
+  use Text ++
+  script =
+    "alarm shift; my $r = shift; opendir(my $d, $r) or die; "
+      ++ "open(my $f, '-|', '/usr/bin/find', '-L', $r, qw(-mindepth 1 -name .* -prune -o -type f -name *.md -print0)) or die; "
+      ++ "$/ = \"\\0\"; while (<$f>) { chomp; print encode_utf8(NFC(decode_utf8(substr($_, 1 + length $r)))), \"\\0\" }"
+  perl ["-MUnicode::Normalize=NFC", "-MEncode", "-e", script, "60", root]
+    |> Text.split ?\0
+    |> List.filter (p -> p !== "")
 
 {{
 Runs a program for at most `seconds` and returns its output.
@@ -433,6 +469,9 @@ if `from` isn't empty, the one that the link `note` in the note `from` leads
 to. `None` if there is none that may be read. Only the vaults of `o` are looked
 at, and what {{ docLink (docEmbedTermLink do Obsidian.open) }} can't read isn't
 found here either.
+
+This reads the files themselves. Obsidian's program would start Obsidian, and
+open a window for the vault, over the page that the person reads the note on.
 }}
 suswa.knowledge.Obsidian.whole :
   Obsidian -> Text -> Text ->{IO, Exception} Optional (DocId, Text)
@@ -446,19 +485,18 @@ suswa.knowledge.Obsidian.whole o from note =
     if from === "" then map (cases (v, p) -> (v, "", p)) (cut note)
     else map (cases (v, p) -> (v, p, note)) (cut from)
   match given with
-    Some (source, origin, link)| List.contains source (vaults o)  ->
-      _ = internal.ready o source
-      paths = Text.lines (Obsidian.internal.call o source ["files", "ext=md"])
+    Some (source, origin, link) | List.contains source (vaults o) ->
+      root = folder o source
+      paths = internal.notes root
       match text.linked origin link paths with
-        None -> None
+        None      -> None
         Some path ->
-          match inside (internal.root o source) [path] with
+          match inside root [path] with
             [] -> None
-            _ ->
-              map
-                (t -> (DocId (source ++ ":" ++ path), t))
-                (internal.note o source path)
-    _ -> None
+            _  ->
+              text = readFileUtf8 (FilePath (root ++ "/" ++ path))
+              Some (DocId (source ++ ":" ++ path), text)
+    _                           -> None
 
 {{
 Answer {type Knowledge} with two functions. All pages read in one run may have

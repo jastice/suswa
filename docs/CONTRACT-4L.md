@@ -137,6 +137,7 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_VAULTS` | none | names of the Obsidian vaults the agent may search and read, comma-separated, the default one first. Without it there are no knowledge tools |
 | `SUSWA_OBSIDIAN` | `/usr/local/bin/obsidian` | Obsidian's command line program |
 | `SUSWA_OBSIDIAN_START` | `/usr/bin/open`, `-g`, `-b`, `md.obsidian` | the command that starts Obsidian if it doesn't run, one line for the program and for each argument |
+| `SUSWA_OBSIDIAN_LIST` | `~/Library/Application Support/obsidian/obsidian.json` | Obsidian's own file with its vaults and their folders, for the notes that a person opens |
 | `SUSWA_SEARCH` | none; `keenable,exa` in the env files | the search engines the agent may use, in the order in which they are asked (see [Web](#web)). `none` or unset: no access to the web |
 | `SUSWA_KEENABLE_KEY`, `SUSWA_EXA_KEY` | none | an engine's API key. Without it the engine's free access without an account is used |
 | `SUSWA_KEENABLE_MONTHLY`, `SUSWA_EXA_MONTHLY` | 100000, 1000 | the most requests in a month with the key. Raise it to allow requests that cost money |
@@ -331,7 +332,7 @@ it, or without `run` the model gets two tools; documents are named `vault:folder
   only talks to the running app. Only `vaults`, `files`,
   `search` and `read` are called; it could also change notes.
 - **Obsidian is started if it doesn't run**, in the background, when the model
-  first searches or reads, or a person opens a note (`SUSWA_OBSIDIAN_START`).
+  first searches or reads (`SUSWA_OBSIDIAN_START`).
 - **A vault that isn't open gets opened, with a window on the Mac**, when the
   model first searches or reads it. Its answers are wrong until it is open, so
   the handler waits until `files total` gives a number, at most about 20 s.
@@ -350,8 +351,10 @@ it, or without `run` the model gets two tools; documents are named `vault:folder
   or in such a folder. Search leaves these out too.
 - The program exits with 0 after an error. The handler goes by the output.
 - **A person reads notes on the page** (see [Notes](#notes)), through
-  `Obsidian.whole`. It has the same rules about what can't be read. It finds what a
-  link in a note leads to with `files ext=md` and `knowledge.text.linked`.
+  `Obsidian.whole`. It has the same rules about what can't be read, but it reads the
+  files themselves (`SUSWA_OBSIDIAN_LIST` says where), because Obsidian's program would
+  start Obsidian and open the vault's window over the page. `knowledge.text.linked`
+  finds what a link in a note leads to.
 
 ## Web
 
@@ -708,16 +711,19 @@ Firefox 121 or Safari 18.2. The tests use Chrome only.
 - A message stays in `localStorage` until the service has confirmed it. The page asks for
   news every 0.4 seconds while a turn runs, every 5 seconds otherwise, and not at
   all while the page is hidden.
-- A second small icon there opens what the model was given for that answer, in
-  sections: system prompt, tools, memory (its lines), messages
-  whose line isn't written yet, this message and tool calls. Each picture is
-  where the model saw it; answers from before that was kept list them at the
+- A second small icon there opens the message context: what the model was given for
+  that answer, in sections: system prompt, tools, memory, messages
+  whose line isn't written yet, this message and tool calls. The memory's lines are
+  in columns: ID, role and text. An ID opens what is under its line, down to the
+  message in full, also when the memory of today no longer shows the line. Each picture is
+  where the model saw it, with its name under it, and opens in full size; answers from before that was kept list them at the
   end. Answers from before anything was kept say so. The service sorts the kept
   prompt (`given.ofPrompt`).
 - While the model writes, the page shows its text as it comes. A small icon
   above each answer, also for past turns, shows all that happened before it, in
   order (`given.work`): the reasoning, what the model wrote between tool calls,
-  and each tool call, which opens to the program or arguments and the result. It
+  and each tool call, which opens to the program or arguments and the result.
+  Programs keep their lines and have colors (`suswa.web.unison.words`). It
   sits beside the question, so it takes no line of its own. The reasoning comes
   with the chat, the rest is loaded when it is opened. Of a turn that was tried
   again, it shows the last attempt. The
@@ -738,7 +744,7 @@ narrow screen. It can only be read.
   about 1500 characters, so it is what the note says now and not the model's copy.
   `#^name` is a block, and without a heading it is how the note starts. The passages of
   the newest reply are open; older ones are read when they are opened, because each asks
-  Obsidian. The model is told about IDs and passages (`loopConfigWith`).
+  the service. The model is told about IDs and passages (`loopConfigWith`).
 - **A note's Markdown** goes the same way as a reply's, so nothing in it runs or loads.
   Then `note.dress` adds links to notes, callouts, tags and highlights. Frontmatter is
   folded, and `%%comments%%` and the names of blocks are left out. Images and other

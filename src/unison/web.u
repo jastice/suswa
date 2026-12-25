@@ -4965,8 +4965,7 @@ suswa.web.page.noteView part place =
             "The service has a newer version than this page. Reload the page."
         Some (Left _) ->
           el.p [class "quiet"] do
-            text
-              "The note can't be read. Obsidian may still be opening the vault. "
+            text "The note can't be read. "
             button [class "text", type' "button", onClick again] do
               text "Try again"
         Some (Right found) ->
@@ -5356,7 +5355,7 @@ suswa.web.page.PageState.unanswered = cases
 {{
 A passage of a note in the reply of `turn`. It is read from the note when it is
 opened. In the newest reply it is open from the start; in older ones it isn't,
-because each one asks Obsidian.
+because each one asks the service.
 }}
 suswa.web.page.passageView :
   Text
