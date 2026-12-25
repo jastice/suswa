@@ -6,6 +6,7 @@
 # restart; `rollback` restarts it with the copy from before the last update.
 # Usage: local/launchd.sh install [serve|serve_nano]
 #        local/launchd.sh update | rollback | uninstall
+#        local/launchd.sh access    shows how to give the service Full Disk Access
 # Settings belong in service.env in the state directory (CONTRACT-4L.md), since
 # launchd doesn't pass on your shell's environment.
 set -euo pipefail
@@ -14,11 +15,15 @@ label=local.suswa
 plist="$HOME/Library/LaunchAgents/$label.plist"
 log="$HOME/.local/state/suswa/service.log"
 app="$HOME/.local/share/suswa/service" # the deployed runfiles tree
+# The UCM runtime, to which each copy has a link. macOS knows the program that was
+# given access to files by its path and its hash, so it can't be in $app: update
+# moves that.
+runtime="$HOME/.local/share/suswa/ucm"
 domain="gui/$(id -u)"
 path=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 usage() {
-  echo "usage: $0 install [serve|serve_nano] | update | rollback | uninstall" >&2
+  echo "usage: $0 install [serve|serve_nano] | update | rollback | access | uninstall" >&2
   exit 2
 }
 
@@ -70,6 +75,21 @@ stage() {
   done
 }
 
+# Moves the UCM runtime of the new build to $runtime, and puts a link to it in
+# $app.new. With `keep`, a runtime that is already there stays.
+share_runtime() {
+  local dir
+  dir="$(echo "$app.new"/+ucm*)"
+  [[ -d "$dir" && ! -L "$dir" ]] || { echo "There isn't one UCM in $app.new" >&2; exit 1; }
+  if [[ "${1:-}" == keep && -d "$runtime" ]]; then
+    rm -rf "$dir"
+  else
+    rm -rf "$runtime"
+    mv "$dir" "$runtime"
+  fi
+  ln -s "../${runtime##*/}" "$dir"
+}
+
 install() {
   local target="$1" arg args=""
   stage "$target"
@@ -81,6 +101,7 @@ install() {
     exit 1
   fi
   rm -rf "$app" "$app.old" "$app.started" # an older copy may not fit the new agent
+  share_runtime
   mv "$app.new" "$app"
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
   cat >"$plist" <<EOF
@@ -154,6 +175,7 @@ update() {
     echo "This build has another UCM, which needs a restart. Use install." >&2
     exit 1
   fi
+  share_runtime keep
   # The new copy goes where the old one was before the swap, so that the version
   # that is swapped in names the same paths as after a restart.
   remove_old
@@ -181,6 +203,23 @@ rollback() {
   echo "Restarted with the earlier copy"
 }
 
+# Only the person can give Full Disk Access. This shows the program that needs it
+# and the list in System Settings.
+access() {
+  local program="$runtime/unison/unison"
+  [[ -x "$program" ]] || { echo "$program isn't there yet. Use install or update first." >&2; exit 1; }
+  cat <<END
+1. In System Settings, Privacy & Security, Full Disk Access, add this program and
+   switch it on. Drag it there from the Finder window, or use +:
+   $program
+2. Restart the service: launchctl kickstart -k $domain/$label
+
+Any program that you run can start this one too, and then read what it may read.
+END
+  open -R "$program"
+  open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+}
+
 case "${1:-}" in
   install)
     case "${2:-serve}" in
@@ -190,9 +229,10 @@ case "${1:-}" in
     ;;
   update) update ;;
   rollback) rollback ;;
+  access) access ;;
   uninstall)
     unload
-    rm -rf "$plist" "$app" "$app.new" "$app.old" "$app.started"
+    rm -rf "$plist" "$app" "$app.new" "$app.old" "$app.started" "$runtime"
     echo "Removed $label"
     ;;
   *) usage ;;

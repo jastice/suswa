@@ -56,6 +56,10 @@ Stop a service that was started by hand first, since both want port 8790.
 - `local/launchd.sh rollback` restarts the service with the copy from before the
   last `update`, for a build that swapped in but doesn't work. `install` drops
   that copy.
+- The UCM runtime is in `~/.local/share/suswa/ucm`, and each copy has a link to it, so
+  that the running program keeps its path. Permissions of macOS depend on that.
+- `local/launchd.sh access` shows how to let the service read the whole disk (see
+  [Full Disk Access](#full-disk-access)).
 - `bazel run //:swap` also works, but only until the next restart, and the version
   it loads uses files in Bazel's directories.
 
@@ -286,7 +290,7 @@ operation that a program calls, so it can combine several in one call. A new
 capability is an ability for programs, not another tool.
 
 Without a codebase, or on another system than macOS, there is no `run`. Then
-the model gets `note`, `search`, `read`, `web_search`, `web_read`, `browser_read`, `files_search` and `files_read` as tools instead. They and the
+the model gets `note`, `search`, `read`, `web_search`, `web_read`, `browser_read`, `files_search`, `files_list` and `files_read` as tools instead. They and the
 programs' operations are the same code.
 
 The loop has `zoom` and `note` of its own (`LoopConfig.noteTool` turns `note`
@@ -439,13 +443,15 @@ network, and for files and folders on this machine (`file:///Users/...`). A page
 ## Files on this Mac
 
 `suswa.files.Files` lets programs search and read the files on this Mac, if `SUSWA_FILES`
-is `yes`. Without `run`, the tools `files_search` and `files_read` do the same.
+is `yes`. Without `run`, the tools `files_search`,
+`files_list` and `files_read` do the same. All of it only reads.
 
 | Operation | Result |
 |---|---|
 | `Files.search : Optional Text -> Text -> Nat -> Either Text [File]` | the best files for some words, in a folder or the whole home folder |
+| `Files.list : Text -> Text -> Nat -> Either Text [File]` | all that is in a folder, by a part of the name and the number of levels, whether it's in an index or not |
 | `Files.read : Text -> Either Text Text` | a file as text, at most 400,000 characters, or what is in a folder, the newest first |
-| `Files.find : Text -> [File]`, `Files.text : Text -> Text` | the same (8 files), but a failure ends the program |
+| `Files.find : Text -> [File]`, `Files.all : Text -> Text -> [File]`, `Files.text : Text -> Text` | the same (8 files, 100 levels), but a failure ends the program |
 
 A `File` has its `path`, the day it was `changed`, its `size` and an `excerpt` of about 300
 characters around the words. A path may start with `~`, or be a `file:` address.
@@ -470,22 +476,44 @@ characters around the words. A path may start with `~`, or be a `file:` address.
 - **What search leaves out:** hidden files and folders, which aren't in Spotlight's index,
   what the person excluded from it, and what apps keep in `~/Library` (not iCloud Drive and
   other cloud storage), unless the search is in a folder in there.
+- **Lists** come from the disk itself (`suswa.files.walk`), so they have what search leaves
+  out. The nearest come first. A name can have `*` and `?`. A list has at most 5000 entries
+  and takes at most about 30 s. Files aren't opened, and symbolic links aren't followed. What
+  is missing is said in the results: folders that can't be opened, and that a list was cut.
 - **Keys and passwords** are never read (`suswa.files.secret`): `.ssh`, `.gnupg`, `.aws`,
-  keychains, `.env` files, private keys, browsers' cookies and logins and so on, also
-  through a symbolic link. The same holds for `file:` addresses in the browser. It goes by
+  keychains, `.env` files, private keys, `credentials.json` and the like, shell histories,
+  browsers' cookies and logins and so on, also through a symbolic link. A list names such a
+  file or folder, but not what is in the folder. The same holds for `file:` addresses in the browser. It goes by
   names, so a password in an ordinary file isn't protected.
 - **What isn't prevented:** as with the browser, text that misleads the model can have it
   read another file and put that into an address on the web. It is only told not to.
 - **macOS asks** the person, once for each of Documents, Desktop, Downloads and iCloud Drive,
   whether `unison` may read it: that is the program that launchd's job runs. The question
-  comes up on the Mac's screen with the first search or read that needs the folder. The
-  answer can be changed in System Settings, Privacy & Security, Files & Folders. Another
-  UCM version is another program for macOS, so it asks again. A service started in a
-  terminal has the terminal's permissions.
+  comes up on the Mac's screen with the first request that needs the folder. The
+  answer can be changed in System Settings, Privacy & Security, Files & Folders. A service
+  started in a terminal has the terminal's permissions.
 - **Until the person answers,** a call waits at most 30 seconds, once in a turn. Spotlight
   leaves out what is in a folder that may not be read, without saying so. So a search has
   such folders at the end of its results, with "not searched" as the excerpt, and the
-  model is told what that means.
+  model is told what that means. A list does the same.
+
+### Full Disk Access
+
+Without it, macOS keeps the service out of Mail, Messages, Safari, other apps' data and
+backups, and asks for the folders above. `local/launchd.sh access` shows the list in System
+Settings and the program to put there, `~/.local/share/suswa/ucm/unison/unison`. Then restart
+the service. Only the person can do this, and undo it in the same place.
+
+- **It stays** with `update`, `rollback` and `install`, as long as the UCM is the same. Another
+  UCM version is another program for macOS, so it has to be added again.
+- **The agent still only reads,** and only through `Files` and `Browser`, with the same rules
+  for keys and passwords. It can't read databases, such as that of Messages: they aren't text.
+- **More can leak.** A text that misleads the model can have it read private mail as well as
+  any other file, and put that into an address on the web. To rule that out, set
+  `SUSWA_SEARCH=none` and `SUSWA_BROWSER=none`.
+- **Not only the agent gets it.** The programs that the service starts, such as Chrome and the
+  model server, have the same access. And `unison` runs any program that it is given, so
+  whatever runs as this user can start it and read as much.
 
 ## Code
 
@@ -810,7 +838,7 @@ narrow screen. It can only be read.
 - `bazel test //:local_browser_test`: the same Chrome through the service, for a program in
   `run` and as a tool, with a scripted model. macOS only and manual.
 - `bazel test //:files_test`: awkward files read with macOS's programs: encodings, PDFs,
-  documents, folders, pipes, and secrets behind links. macOS only.
+  documents, folders, lists, pipes, and secrets behind links. macOS only.
 - `bazel test //:local_files_test`: files found with the real Spotlight through the service,
   for a program in `run` and as tools, with a scripted model. macOS only and manual: it makes
   a folder in the home folder and waits for the index.

@@ -6,7 +6,7 @@ unique[suswa.code.Codebase] ability suswa.code.Codebase where
 
 unique[suswa.code.internal.Event] type suswa.code.internal.Event
   = Asked
-      ('{IO, Files, Exception, Web, Memory, Browser, Codebase, Knowledge} ())
+      ('{IO, Exception, Web, Memory, Browser, Files, Codebase, Knowledge} ())
   | Ended (Either Failure ())
 
 unique[suswa.code.internal.Piece] type suswa.code.internal.Piece
@@ -111,7 +111,7 @@ suswa.code.compile :
   -> Text
   ->{IO, Exception} Either
     Text
-    ( '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} (),
+    ( '{Exception, Web, Memory, Browser, Files, Codebase, Output, Knowledge} (),
       [Text])
 suswa.code.compile ucm source =
   use Boolean not
@@ -205,8 +205,8 @@ said, and why it failed if it did.
 suswa.code.execute :
   code.Limits
   -> [Text]
-  -> '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
-  ->{IO, Files, Exception, Web, Memory, Browser, Codebase, Knowledge} ( [internal.Piece],
+  -> '{Exception, Web, Memory, Browser, Files, Codebase, Output, Knowledge} ()
+  ->{IO, Exception, Web, Memory, Browser, Files, Codebase, Knowledge} ( [internal.Piece],
     Optional Failure)
 suswa.code.execute limits results program =
   use Nat >=
@@ -233,7 +233,7 @@ suswa.code.execute limits results program =
   go :
     Nat
     -> Nat
-    ->{IO, Files, Exception, Web, Memory, Browser, Codebase, Knowledge} Optional
+    ->{IO, Exception, Web, Memory, Browser, Files, Codebase, Knowledge} Optional
       Failure
   go left asked =
     use Nat + - / toText
@@ -364,6 +364,8 @@ suswa.code.internal.abilities notes web browser files =
         [ [ "  Files.find : Text ->{Files, Exception} [File]   (the best 8 files on the person's Mac that have all of some words in their name or text, PDFs and Office documents too. If none has all, those with all but one)"
           , "  Files.text : Text ->{Files, Exception} Text   (a file as text, by its path, such as ~/Documents/plan.pdf. For a folder a list of what is in it, the newest first. It can be 400000 characters: pick out the lines you need)"
           , "  Files.search : Optional Text -> Text -> Nat ->{Files} Either Text [File]   (a folder or None for all, words, limit: Files.search (Some \"~/Downloads\") \"boat ticket\" 20)"
+          , "  Files.all : Text -> Text ->{Files, Exception} [File]   (all files and folders under a folder with something in their name, at most 5000: Files.all \"~/Library/Logs\" \"*.log\", or \"\" for every name. It also gives what is hidden or what a search doesn't find. The path of a folder ends with /. A File.excerpt that isn't empty says what is missing)"
+          , "  Files.list : Text -> Text -> Nat ->{Files} Either Text [File]   (like Files.all, but it doesn't fail, and with the levels of folders: Files.list \"~\" \"\" 1 is what is right in the home folder)"
           , "  Files.read : Text ->{Files} Either Text Text   (like Files.text, but it doesn't fail)"
           , "  File.path, File.changed (a day, such as 2026-10-30) and File.excerpt : File -> Text, File.size : File -> Nat (bytes), File.toText : File -> Text (all of it)"
           ]
@@ -542,13 +544,13 @@ ability that isn't in it is a type error. Its result can have any type, and is
 said last.
 }}
 suswa.code.internal.emit :
-  '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} a
+  '{Exception, Web, Memory, Browser, Files, Codebase, Output, Knowledge} a
   -> '{IO, Exception} ()
 suswa.code.internal.emit main =
   do
     use Value value
     program :
-      '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
+      '{Exception, Web, Memory, Browser, Files, Codebase, Output, Knowledge} ()
     program = do
       a = main()
       if toDebugText a === "()" then () else Output.say a
@@ -712,11 +714,11 @@ which is allowed.
 }}
 suswa.code.internal.load :
   Bytes
-  ->{IO, Exception} '{Files,
-  Exception,
+  ->{IO, Exception} '{Exception,
   Web,
   Memory,
   Browser,
+  Files,
   Codebase,
   Output,
   Knowledge} ()
@@ -861,7 +863,7 @@ suswa.code.internal.perform :
   MVar internal.Event
   -> Ref {IO} [internal.Piece]
   -> [Text]
-  -> '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
+  -> '{Exception, Web, Memory, Browser, Files, Codebase, Output, Knowledge} ()
   ->{IO} ()
 suswa.code.internal.perform events said results program =
   run : '{IO, Exception} ()
@@ -889,7 +891,7 @@ the turn ends the program.
 }}
 suswa.code.internal.perform.ask :
   MVar internal.Event
-  -> '{IO, Files, Exception, Web, Memory, Browser, Codebase, Knowledge} a
+  -> '{IO, Exception, Web, Memory, Browser, Files, Codebase, Knowledge} a
   ->{IO, Exception} a
 suswa.code.internal.perform.ask events work =
   use MVar put
@@ -928,6 +930,9 @@ suswa.code.internal.perform.files events = cases
   { a }                                     -> a
   { Files.search folder words n -> resume } ->
     r = perform.ask events do Files.search folder words n
+    handle resume r with suswa.code.internal.perform.files events
+  { Files.list folder name n -> resume }    ->
+    r = perform.ask events do Files.list folder name n
     handle resume r with suswa.code.internal.perform.files events
   { Files.read p -> resume }                ->
     r = perform.ask events do Files.read p
@@ -2314,7 +2319,7 @@ and if it failed the reason after that.
 }}
 suswa.code.tests.outcome :
   code.Limits
-  -> '{Files, Exception, Web, Memory, Browser, Codebase, Output, Knowledge} ()
+  -> '{Exception, Web, Memory, Browser, Files, Codebase, Output, Knowledge} ()
   ->{IO} Either Text Text
 suswa.code.tests.outcome limits program =
   use Failure message
@@ -2395,7 +2400,7 @@ suswa.code.tool :
   -> ChatId
   -> TurnId
   -> tools.Tool
-    {g, IO, Files, Exception, Web, MemStore, Relay, Browser, Knowledge}
+    {g, IO, Exception, Web, MemStore, Relay, Browser, Files, Knowledge}
 suswa.code.tool ucm results cfg chat t =
   use Ref read
   use Text ++ take
@@ -2425,7 +2430,7 @@ suswa.code.tool ucm results cfg chat t =
         fail (changed ++ before ++ take most (Failure.message e))
   go :
     Json
-    ->{g, IO, Files, Exception, Web, MemStore, Relay, Browser, Knowledge} Text
+    ->{g, IO, Exception, Web, MemStore, Relay, Browser, Files, Knowledge} Text
   go input =
     match compile ucm (textArg "source" input) with
       Left why ->

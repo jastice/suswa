@@ -2,6 +2,7 @@ unique[suswa.files.File] type suswa.files.File
   = { path : Text, changed : Text, size : Nat, excerpt : Text }
 
 unique[suswa.files.Files] ability suswa.files.Files where
+  list : Text -> Text -> Nat ->{Files} Either Text [File]
   read : Text ->{Files} Either Text Text
   search : Optional Text -> Text -> Nat ->{Files} Either Text [File]
 
@@ -14,9 +15,13 @@ unique[suswa.files.Seen] type suswa.files.Seen
       problem : Nat }
 
 suswa.files.File.doc = {{
-A file that a search found: its whole path, the day it was changed, such as
-`2026-10-30`, its size in bytes, and what its text says around the words. The
-excerpt is empty for a folder and for a file without text.
+A file that a search or a list found: its whole path, the day it was changed,
+such as `2026-10-30`, its size in bytes, and what its text says around the
+words. The excerpt is empty for a folder and for a file without text.
+
+In a list, the path of a folder ends with `/`, and the excerpt is a remark,
+such as why what is in a folder is missing. It is empty for all that is as
+usual.
 }}
 
 suswa.files.Files.doc = {{
@@ -24,7 +29,10 @@ Read-only access to the files on this Mac.
 
 * `search folder words limit` finds files that have all of the words in their
   name or their text, the best first. Without a folder it searches the person's
-  home folder.
+  home folder. It only finds what is in Spotlight's index.
+* `list folder name depth` gives all that is in a folder, also what is hidden
+  or in no index, by name: with depth 1 what is right in it, with 2 also what
+  is in its folders, and so on ({suswa.files.walk}).
 * `read path` gives a file as text, also a PDF or an Office document, and of a
   folder what is in it.
 
@@ -43,25 +51,35 @@ What the system says about a path.
 }}
 
 {{
-A file as text: path, day, size and excerpt.
+A file as text: path, day, size and excerpt. A folder of a list has no size.
 }}
 suswa.files.File.toText : File -> Text
 suswa.files.File.toText f =
+  use File path
   use Text ++
   said = File.excerpt f
-  File.path f
+  path f
     ++ " ("
     ++ changed f
-    ++ ", "
-    ++ sizeText (File.size f)
+    ++ (if endsWith "/" (path f) then "" else ", " ++ sizeText (File.size f))
     ++ ")"
     ++ (if Text.isEmpty said then "" else "\n" ++ said)
+
+{{
+All files and folders under a folder that have something in their name, such as
+`Files.all "~/work" "*.log"`. An empty name fits all. Raises if the folder
+can't be read. Like {Files.list}, it says in the results if some are missing.
+}}
+suswa.files.Files.all : Text -> Text ->{Exception, Files} [File]
+suswa.files.Files.all folder name = match Files.list folder name 100 with
+  Right files -> files
+  Left why    -> pack.internal.fail why
 
 {{
 The best files for some words, from the person's home folder. Raises if it
 can't be searched.
 }}
-suswa.files.Files.find : Text ->{Files, Exception} [File]
+suswa.files.Files.find : Text ->{Exception, Files} [File]
 suswa.files.Files.find words = match Files.search None words 8 with
   Right files -> files
   Left why    -> pack.internal.fail why
@@ -69,7 +87,7 @@ suswa.files.Files.find words = match Files.search None words 8 with
 {{
 A file as text. Raises if it can't be read.
 }}
-suswa.files.Files.text : Text ->{Files, Exception} Text
+suswa.files.Files.text : Text ->{Exception, Files} Text
 suswa.files.Files.text path = match Files.read path with
   Right text -> text
   Left why   -> pack.internal.fail why
@@ -138,7 +156,7 @@ problems.
 suswa.files.internal.closed : Text -> Nat -> Optional Text
 suswa.files.internal.closed path problem =
   use Text ++
-  settings = "System Settings, Privacy & Security, Files & Folders"
+  settings = "System Settings, Privacy & Security, Full Disk Access"
   match problem with
     1 ->
       Some
@@ -486,13 +504,21 @@ suswa.files.internal.secretText =
 
 suswa.files.internal.seen : Text -> [Text] ->{IO, Exception} [Seen]
 suswa.files.internal.seen how paths =
-  use List ++ :+
-  use Optional getOrElse
+  use List ++
   (_, out) =
     internal.finished
       30
       20000000
       (["/usr/bin/perl", "-e", files.internal.script, how] ++ paths)
+  seenFrom out
+
+{{
+What a script printed about paths. What is cut off at the end is left out.
+}}
+suswa.files.internal.seenFrom : Bytes -> [Seen]
+suswa.files.internal.seenFrom out =
+  use List :+
+  use Optional getOrElse
   nat t = getOrElse 0 (Nat.fromText t)
   go : [Text] -> [Seen] -> [Seen]
   go fields acc =
@@ -502,7 +528,8 @@ suswa.files.internal.seen how paths =
           rest
           (acc :+ Seen.Seen path kind (nat size) (nat time) day (nat problem))
       _ -> acc
-  go (Text.split ?\0 (getOrElse "" (internal.utf8 20000000 out))) []
+  fields = Text.split ?\0 (getOrElse "" (internal.utf8 20000000 out))
+  go (List.dropEnd 1 fields) []
 
 suswa.files.internal.sizeText : Nat -> Text
 suswa.files.internal.sizeText n =
@@ -528,6 +555,22 @@ suswa.files.internal.unanswered : Text -> Seen
 suswa.files.internal.unanswered path = Seen.Seen path "o" 0 0 "" 60
 
 {{
+Why a path can't be opened, for the model: from what was asked for and the
+number of the system's error.
+}}
+suswa.files.internal.unopened : Text -> Nat -> Text
+suswa.files.internal.unopened path = cases
+  2 ->
+    "there is no file "
+      Text.++ path
+      Text.++ ". Search for it, or read the folder to see what is there"
+  13 -> "this user may not read " Text.++ path
+  n ->
+    Optional.getOrElse
+      (path Text.++ " can't be opened: error " Text.++ Nat.toText n)
+      (internal.closed path n)
+
+{{
 Text from the output of a program that was taken up to `most` bytes, so its
 last character may be cut off. `None` if it isn't UTF-8.
 }}
@@ -540,6 +583,109 @@ suswa.files.internal.utf8 most b =
     Right t -> Some t
     Left _  -> if n >= odd then None else go (n + 1)
   go 0
+
+{{
+What a script saw under a folder, as the results of
+{{ docLink (docEmbedTermLink do walk) }}.
+
+Of a folder with keys or passwords only the folder itself stays, with a remark.
+Folders that couldn't be opened have the reason, also those whose name doesn't
+fit, since what was looked for may be in there: 20 of these, and then how many
+more. `closed` are folders that weren't even tried, because macOS doesn't allow
+it. If the list was cut, the last result says so.
+}}
+suswa.files.internal.walked : Text -> [Seen] -> [Seen] -> [File]
+suswa.files.internal.walked root closed all =
+  use Boolean not
+  use File File
+  use List filter map
+  use Nat - >
+  use Seen day kind path problem
+  under p = Text.join "/" (List.dropEnd 1 (Text.split ?/ p))
+  isOpen s = not (secret (under (path s)))
+  isMark s = kind s === "x" || kind s === "e"
+  why s = unopened (path s) (problem s)
+  unread = filter (s -> kind s === "x" && isOpen s) all List.++ closed
+  reasons = Map.fromList (map (s -> (path s, why s)) unread)
+  found = filter (s -> not (isMark s) && isOpen s) all
+  one s =
+    use Text ++
+    said =
+      if secret (path s) then secretText
+      else
+        match Map.get (path s) reasons with
+          Some reason -> reason
+          None        
+            | kind s === "l"  -> "a symbolic link, which isn't followed"
+            | problem s !== 0 -> why s
+            | kind s === "o"  -> "neither a file nor a folder"
+            | otherwise       -> ""
+    File
+      (if kind s === "d" then path s ++ "/" else path s)
+      (day s)
+      (if kind s === "d" then 0 else Seen.size s)
+      said
+  named = Set.fromList (map path found)
+  others =
+    filter (s -> not (Set.contains (path s) named || secret (path s))) unread
+  other s = File (path s Text.++ "/") (day s) 0 (why s)
+  remark t = File (root Text.++ "/") "" 0 t
+  more = List.size others - 20
+  rest =
+    if more > 0 then
+      [ remark
+          (Nat.toText more Text.++ " more folders in here couldn't be opened")
+      ]
+    else []
+  cut =
+    if List.any (s -> kind s === "e") all then []
+    else
+      [ remark
+          "this list isn't complete: there is too much in here, or it took too long. List one of the folders in it, or ask for a name"
+      ]
+  map one found
+    List.++ map other (List.take 20 others)
+    List.++ rest
+    List.++ cut
+
+{{
+The Perl script that lists a folder and what is under it, one level after the
+other. Its arguments: the most entries, the depth, the seconds it may take,
+what has to be in the name, the folder, and folders to stay out of. It only
+reads folders, never a file, and doesn't follow symbolic links.
+
+It prints the fields of {type Seen} with a NUL after each. `kind` can also be
+`l` for a symbolic link, `x` for a folder that can't be opened, with the error
+as the `problem`, and `e` at the end if nothing was left out.
+}}
+suswa.files.internal.walkScript : Text
+suswa.files.internal.walkScript =
+  Text.join
+    "\n"
+    [ "use POSIX 'strftime'; use Encode 'decode'; use Unicode::Normalize 'NFC';"
+    , "$| = 1; my ($most, $depth, $seconds, $name, $root, @skip) = @ARGV;"
+    , "my $end = time + $seconds; my %skip = map { $_ => 1 } @skip;"
+    , "sub plain { lc NFC(decode('UTF-8', $_[0])) }"
+    , "sub say { my ($p, $k, $size, $time, $e) = @_; print join(\"\\0\", $p, $k, $size || 0, $time || 0, strftime('%Y-%m-%d', localtime($time || 0)), $e || 0), \"\\0\" }"
+    , "my $fits = quotemeta plain($name);"
+    , "if ($name =~ /[*?]/) { $fits =~ s/\\\\\\*/.*/g; $fits =~ s/\\\\\\?/./g; $fits = \"^$fits\\\\z\" }"
+    , "my @todo = ([$root, 1]); my $n = 0;"
+    , "while (my $next = shift @todo) {"
+    , "  my ($d, $level) = @$next; my $h;"
+    , "  exit if time > $end;"
+    , "  if (!opendir($h, $d)) { say($d, 'x', 0, 0, $!+0); next }"
+    , "  my $in = $d eq '/' ? '' : $d;"
+    , "  for my $f (sort readdir $h) {"
+    , "    next if $f eq '.' || $f eq '..';"
+    , "    exit if time > $end;"
+    , "    my $p = \"$in/$f\"; my @s = lstat $p; my $e = @s ? 0 : $!+0;"
+    , "    my $k = !@s ? 'o' : -l _ ? 'l' : -f _ ? 'f' : -d _ ? 'd' : 'o';"
+    , "    if ($name eq '' || plain($f) =~ /$fits/s) { exit if $n++ >= $most; say($p, $k, $s[7], $s[9], $e) }"
+    , "    push @todo, [$p, $level + 1] if $k eq 'd' && $level < $depth && !$skip{$p};"
+    , "  }"
+    , "}"
+    , "say('', 'e');"
+    ]
 
 {{
 Whether a file belongs in the results of a search in `root`.
@@ -562,6 +708,7 @@ Without files: every request gets an error.
 suswa.files.none : '{g, Files} a ->{g} a
 suswa.files.none thunk =
   files.runWith
+    (_ _ _ -> Left "there is no access to files")
     (_ _ _ -> Left "there is no access to files")
     (_ -> Left "there is no access to files")
     thunk
@@ -598,29 +745,19 @@ suswa.files.open home ask given =
             else
               if kind s === "o" then Left "this is neither a file nor a folder"
               else internal.body (Seen.path s)
-          2 ->
-            Left
-              ("there is no file "
-                ++ path
-                ++ ". Search for it, or read the folder to see what is there")
-          13 -> Left ("this user may not read " ++ path)
-          n ->
-            Left
-              (Optional.getOrElse
-                (path ++ " can't be opened: error " ++ Nat.toText n)
-                (internal.closed path n))
+          n -> Left (unopened path n)
     _ -> Left ("the path can't be read: " ++ given)
 
 {{
 Answer {type Files} from this Mac, if it's allowed: with Spotlight's index
-({suswa.files.search}) and the programs that come with macOS
-({suswa.files.open}). A failure becomes an error for the model.
+({suswa.files.search}), the disk ({suswa.files.walk}) and the programs that
+come with macOS ({suswa.files.open}). A failure becomes an error for the model.
 
 While the person doesn't answer macOS's question whether a folder may be read,
 only the first request of a turn waits for it.
 }}
 suswa.files.run :
-  Boolean -> '{g, IO, Files, Exception} a ->{g, IO, Exception} a
+  Boolean -> '{g, IO, Exception, Files} a ->{g, IO, Exception} a
 suswa.files.run allowed thunk =
   use internal home
   safely : '{IO, Exception} Either Text x ->{IO, Exception} Either Text x
@@ -644,34 +781,40 @@ suswa.files.run allowed thunk =
     files.runWith
       (folder words limit ->
         safely do files.search home() ask folder words limit)
+      (folder name depth -> safely do walk home() ask folder name depth)
       (path -> safely do files.open home() ask path)
       thunk
   else files.none thunk
 
 {{
-Answer {type Files} with two functions.
+Answer {type Files} with three functions.
 }}
 suswa.files.runWith :
   (Optional Text -> Text -> Nat ->{g} Either Text [File])
+  -> (Text -> Text -> Nat ->{g} Either Text [File])
   -> (Text ->{g} Either Text Text)
   -> '{g, Files} a
   ->{g} a
-suswa.files.runWith search open thunk =
-  handle thunk() with files.runWith.handler search open
+suswa.files.runWith search list open thunk =
+  handle thunk() with files.runWith.handler search list open
 
 suswa.files.runWith.handler :
   (Optional Text -> Text -> Nat ->{g} Either Text [File])
+  -> (Text -> Text -> Nat ->{g} Either Text [File])
   -> (Text ->{g} Either Text Text)
   -> abilities.Request {Files} a
   ->{g} a
-suswa.files.runWith.handler search open = cases
+suswa.files.runWith.handler search list open = cases
   { a }                                         -> a
   { Files.search folder words limit -> resume } ->
     r = search folder words limit
-    handle resume r with suswa.files.runWith.handler search open
+    handle resume r with suswa.files.runWith.handler search list open
+  { Files.list folder name depth -> resume }    ->
+    r = list folder name depth
+    handle resume r with suswa.files.runWith.handler search list open
   { Files.read path -> resume }                 ->
     r = open path
-    handle resume r with suswa.files.runWith.handler search open
+    handle resume r with suswa.files.runWith.handler search list open
 
 {{
 Find files with Spotlight, which has names and contents in its index, those of
@@ -777,8 +920,8 @@ suswa.files.search home ask folder query limit =
 {{
 Whether a path is one where keys and passwords are kept. Neither {type Files}
 nor {type Browser} reads these: a page or a file that misleads the model could
-otherwise have it put them into a web address. It goes by names only, so it
-isn't a guarantee.
+otherwise have it put them into a web address. A list names them, no more. It
+goes by names only, so it isn't a guarantee.
 }}
 suswa.files.secret : Text -> Boolean
 suswa.files.secret path =
@@ -797,6 +940,8 @@ suswa.files.secret path =
     , ".password-store"
     , "keychains"
     , "gcloud"
+    , "com.apple.tcc"
+    , ".zsh_sessions"
     ]
   names =
     [ ".netrc"
@@ -812,6 +957,17 @@ suswa.files.secret path =
     , "key4.db"
     , "cookies.sqlite"
     , "cookies.binarycookies"
+    , "credentials"
+    , "credentials.json"
+    , ".credentials.json"
+    , "credentials.toml"
+    , "auth.json"
+    , "secrets.json"
+    , "secrets.yaml"
+    , "secrets.yml"
+    , "secrets.toml"
+    , ".zsh_history"
+    , ".bash_history"
     ]
   endings =
     [ ".env"
@@ -825,6 +981,8 @@ suswa.files.secret path =
     , ".keychain"
     , ".keychain-db"
     , ".mobileprovision"
+    , ".tfstate"
+    , ".ovpn"
     ]
   samples = ["example", "sample", "template", "dist"]
   isEnv =
@@ -852,17 +1010,21 @@ suswa.files.secretAt url =
 
 test> suswa.files.tests.asTools = 
   test.verify do
-    use Json text
+    use File File
+    use Json nat text
     use List :+
-    use files tools
+    use files none tools
     use test ensureEqual
     long = Text.join "\n" (List.replicate 2000 do "a line of text")
-    file = File.File "/a/plan.pdf" "2026-10-30" 1234567 "by ferry"
+    file = File "/a/plan.pdf" "2026-10-30" 1234567 "by ferry"
     search folder words n =
       if words === "ferry" then Right [file]
       else
         if words === "none" then Right []
         else Left (toDebugText (folder, words, n))
+    list folder name depth =
+      if depth === 1 then Right [File "/a/b/" "2026-10-30" 0 "", file]
+      else Left (toDebugText (folder, name, depth))
     open path =
       if path === "/long" then Right long else Left "there is no file"
     call name input =
@@ -872,11 +1034,13 @@ test> suswa.files.tests.asTools =
         Right a -> Right a
         Left e  -> Left (Failure.message e)
       spec = cases Tool t -> t@spec
-      files.runWith search open do
+      files.runWith search list open do
         match tools true with
-          [Tool s, Tool r] ->
+          [Tool s, Tool l, Tool r] ->
             outcome do
-              (if name === "search" then s@run else r@run) (Json.object input)
+              (if name === "search" then s@run
+              else if name === "list" then l@run else r@run)
+                (Json.object input)
           _ -> Left "no tools"
     words t = [("query", text t)]
     ensureEqual
@@ -886,7 +1050,14 @@ test> suswa.files.tests.asTools =
     ensureEqual
       (call "search" (words "x" :+ ("folder", text "~/d")))
       (Left (toDebugText (Some "~/d", "x", 8)))
-    match call "read" [("path", text "/long"), ("page", Json.nat 2)] with
+    ensureEqual
+      (call "list" [("folder", text "/a")])
+      (Right "/a/b/ (2026-10-30)\n/a/plan.pdf (2026-10-30, 1 MB)\nby ferry")
+    ensureEqual
+      (call
+        "list" [("folder", text "/a"), ("name", text "*.md"), ("depth", nat 3)])
+      (Left (toDebugText ("/a", "*.md", 3)))
+    match call "read" [("path", text "/long"), ("page", nat 2)] with
       Right t -> ensure (startsWith "[page 2 of 2]" t)
       Left e  -> test.raiseFailure "no page" e
     ensureEqual
@@ -894,8 +1065,9 @@ test> suswa.files.tests.asTools =
     noTools : [tools.Tool {Files}]
     noTools = tools false
     ensureEqual (List.size noTools) 0
+    ensureEqual (none do Files.read "/a") (Left "there is no access to files")
     ensureEqual
-      (files.none do Files.read "/a") (Left "there is no access to files")
+      (none do Files.list "/a" "" 1) (Left "there is no access to files")
 
 test> suswa.files.tests.leftOut = 
   test.verify do
@@ -911,6 +1083,8 @@ test> suswa.files.tests.leftOut =
       , "/k/id_ed25519"
       , "/Users/ida/Library/Application Support/Google/Chrome/Default/Cookies"
       , "/k/server.pem"
+      , "/Users/ida/.claude/.credentials.json"
+      , "/Users/ida/.zsh_history"
       ]
     open =
       [ "/Users/ida/Documents/plan.pdf"
@@ -919,9 +1093,52 @@ test> suswa.files.tests.leftOut =
       , "/Users/ida/Talk.key"
       , "/Users/ida/cookies.md"
       , "/w/environment.ts"
+      , "/w/credentials.md"
       , "/Users/ida"
       ]
     test.ensureEqual (List.filter secret (kept ++ open)) kept
+
+test> suswa.files.tests.listed = 
+  test.verify do
+    use File excerpt path
+    use List :+
+    use Text ++ contains
+    use test ensureEqual
+    seen p kind problem = Seen.Seen p kind 5 1 "2026-10-30" problem
+    all =
+      [ seen "/h/.ssh" "d" 0
+      , seen "/h/a.txt" "f" 0
+      , seen "/h/closed" "d" 0
+      , seen "/h/link" "l" 0
+      , seen "/h/.ssh/id_rsa" "f" 0
+      , seen "/h/.ssh/deep" "x" 13
+      , seen "/h/closed" "x" 1
+      , seen "/h/other" "x" 13
+      ]
+    files = walked "/h" [seen "/h/Documents" "o" 60] all
+    remark p =
+      Optional.fold (do "none") excerpt (List.find (f -> path f === p) files)
+    ensureEqual
+      (List.map path files)
+      [ "/h/.ssh/"
+      , "/h/a.txt"
+      , "/h/closed/"
+      , "/h/link"
+      , "/h/other/"
+      , "/h/Documents/"
+      , "/h/"
+      ]
+    ensureEqual (remark "/h/a.txt") ""
+    ensureEqual (remark "/h/.ssh/") secretText
+    ensure (contains "Full Disk Access" (remark "/h/closed/"))
+    ensure (contains "Mac's screen" (remark "/h/Documents/"))
+    ensure (contains "isn't complete" (remark "/h/"))
+    done = seen "" "e" 0
+    ensureEqual (walked "/h" [] [done]) []
+    many = List.map (i -> seen ("/h/" ++ Nat.toText i) "x" 13) (Nat.range 0 25)
+    ensureEqual
+      (Optional.map excerpt (List.last (walked "/h" [] (many :+ done))))
+      (Some "5 more folders in here couldn't be opened")
 
 test> suswa.files.tests.order = 
   test.verify do
@@ -1012,12 +1229,13 @@ suswa.files.tests.reads =
   do
     use Boolean not
     use Bytes fromList
-    use List map
+    use File excerpt path
+    use List all map
     use Text ++ contains take
     use files open
-    use testing check
+    use testing capture check
     run command =
-      (code, said) = testing.capture [("LANG", "en_US.UTF-8")] command
+      (code, said) = capture [("LANG", "en_US.UTF-8")] command
       check (code === 0) (Text.join " " command ++ ": " ++ said)
     testing.withDir
       (dir ->
@@ -1105,6 +1323,66 @@ suswa.files.tests.reads =
             Right t ->
               check (not (contains ".env" t)) "a hidden file is listed"
             Left why -> raiseGeneric why ()
+          run
+            [ "/bin/mkdir"
+            , "-p"
+            , at "tree/.hidden/deep"
+            , at "tree/.ssh"
+            , at "tree/shut"
+            ]
+          write "tree/.hidden/deep/One.log" "1"
+          write "tree/.hidden/Käse.log" "2"
+          write "tree/.ssh/config" "hidden"
+          write "tree/a [1].txt" "3"
+          run ["/bin/ln", "-s", "..", at "tree/up"]
+          run ["/bin/chmod", "0", at "tree/shut"]
+          (_, real) = capture [] ["/bin/realpath", at "tree"]
+          under = trim real ++ "/"
+          listed what name depth wanted =
+            match walk dir look what name depth with
+              Left why -> raiseGeneric (what ++ ": " ++ why) ()
+              Right fs ->
+                got = map (f -> replaceAll under "" (path f)) fs
+                check
+                  (got === wanted)
+                  ("wrong list of "
+                    ++ what
+                    ++ " "
+                    ++ name
+                    ++ ": "
+                    ++ toDebugText fs)
+          listed "tree" "" 1 [".hidden/", ".ssh/", "a [1].txt", "shut/", "up"]
+          listed
+            "tree"
+            ""
+            9
+            [ ".hidden/"
+            , ".ssh/"
+            , "a [1].txt"
+            , "shut/"
+            , "up"
+            , ".hidden/Käse.log"
+            , ".hidden/deep/"
+            , ".hidden/deep/One.log"
+            ]
+          listed
+            "tree"
+            "*.LOG"
+            9
+            [".hidden/Käse.log", ".hidden/deep/One.log", "shut/"]
+          listed "tree" "käs?.log" 2 [".hidden/Käse.log", "shut/"]
+          listed "tree" "[1]" 1 ["a [1].txt"]
+          listed "tree" ".*" 1 [".hidden/", ".ssh/"]
+          listed "sub" "" 9 []
+          notListed what name part = match walk dir look what name 1 with
+            Left why -> check (contains part why) (what ++ ": " ++ why)
+            Right fs -> check false (what ++ " was listed: " ++ toDebugText fs)
+          notListed "tree/.ssh" "" "left out"
+          notListed "tree/a [1].txt" "" "isn't a folder"
+          notListed "gone" "" "there is no file"
+          notListed "tree" "a/b" "can't have a /"
+          notListed "tree/shut" "" "may not read"
+          run ["/bin/chmod", "700", at "tree/shut"]
           run ["/bin/mkdir", at "Documents", at "Desktop"]
           ask paths =
             map
@@ -1116,15 +1394,23 @@ suswa.files.tests.reads =
           match files.search dir answer None "boat" 8 with
             Right files ->
               check
-                (map File.path files
+                (map path files
                   === [ dir ++ "/Documents"
                   , dir ++ "/Downloads"
                   , dir ++ "/Library/Mobile Documents/com~apple~CloudDocs"
                   ])
                 ("wrong folders: " ++ toDebugText files)
               check
-                (List.all (x -> contains "not searched" (File.excerpt x)) files)
+                (all (x -> contains "not searched" (excerpt x)) files)
                 "a folder that wasn't searched isn't named"
+            Left why -> raiseGeneric why ()
+          write "Documents/inside.txt" "4"
+          match walk dir answer "~" "inside" 9 with
+            Right fs ->
+              check
+                (all (f -> not (contains "inside" (path f))) fs
+                  && List.any (f -> contains "Mac's screen" (excerpt f)) fs)
+                ("a closed folder in a list: " ++ toDebugText fs)
             Left why -> raiseGeneric why ()
           match open dir ask "Documents" with
             Left why -> check (contains "Mac's screen" why) why
@@ -1169,8 +1455,8 @@ test> suswa.files.tests.workbook =
       ["Rent & heat |  | 90.9", "2026-01-01 |  | x<y | TRUE"]
 
 {{
-The tools `files_search` and `files_read`, for an agent that can't run
-programs.
+The tools `files_search`, `files_list` and `files_read`, for an agent that
+can't run programs.
 }}
 suswa.files.tools : Boolean -> [tools.Tool {g, Files}]
 suswa.files.tools allowed =
@@ -1192,6 +1478,27 @@ suswa.files.tools allowed =
           )
         , ("limit", "integer", "Most results, 1 to 30. Default: 8", false)
         ])
+  list =
+    ToolSpec
+      "files_list"
+      "List what is in a folder on the person's Mac, also hidden files, what apps keep and all else that files_search doesn't find. Files aren't opened."
+      (schemaOf
+        [ ( "folder"
+          , "string"
+          , "The folder, such as ~/Library/Logs, or / for the whole disk"
+          , true
+          )
+        , ( "name"
+          , "string"
+          , "Only what has this in its name, or fits it with * for any characters, such as *.log. Default: everything"
+          , false
+          )
+        , ( "depth"
+          , "integer"
+          , "How many levels of folders, 1 to 100. Default: 1, only what is right in the folder"
+          , false
+          )
+        ])
   read =
     ToolSpec
       "files_read"
@@ -1206,11 +1513,24 @@ suswa.files.tools allowed =
         ])
   if allowed then
     [ Tool {effect: Reads, most: Some 20000, run: callSearch, spec: search}
+    , Tool {effect: Reads, most: Some 20000, run: callList, spec: list}
     , Tool {effect: Reads, most: Some 20000, run: callRead, spec: read}
     ]
   else []
 
-suswa.files.tools.callRead : Json ->{Files, Exception} Text
+suswa.files.tools.callList : Json ->{Exception, Files} Text
+suswa.files.tools.callList input =
+  use pack.internal fail
+  name = match optionalArg "name" input with
+    None               -> ""
+    Some (Json.Text t) -> t
+    Some _             -> fail "the argument \"name\" must be a string"
+  match Files.list (textArg "folder" input) name (natArg "depth" 1 100 input) with
+    Left why    -> fail why
+    Right []    -> "There is nothing."
+    Right files -> Text.join "\n" (List.map File.toText files)
+
+suswa.files.tools.callRead : Json ->{Exception, Files} Text
 suswa.files.tools.callRead input =
   use Nat - toText
   use Text ++
@@ -1223,7 +1543,7 @@ suswa.files.tools.callRead input =
       else "[page " ++ toText n ++ " of " ++ toText count ++ "]\n\n" ++ body
     None -> pack.internal.fail ("the text has pages 1 to " ++ toText count)
 
-suswa.files.tools.callSearch : Json ->{Files, Exception} Text
+suswa.files.tools.callSearch : Json ->{Exception, Files} Text
 suswa.files.tools.callSearch input =
   use pack.internal fail
   folder = match optionalArg "folder" input with
@@ -1234,6 +1554,86 @@ suswa.files.tools.callSearch input =
     Left why -> fail why
     Right [] -> "Nothing found. Try fewer or other words, or another language."
     Right files -> Text.join "\n\n" (List.map File.toText files)
+
+{{
+All that is in a folder, from the disk itself, so also what is hidden, what
+apps keep in `Library` and what isn't in Spotlight's index. `depth` is how many
+levels of folders, at least 1. The nearest come first, and in a folder it goes
+by name.
+
+`name` has to be in the name of a file or folder. With `*` for any characters
+or `?` for one it has to fit the whole name, such as `*.log`. Upper and lower
+case are the same. If it's empty, all fit.
+
+It gives at most 5000 results and takes at most about 30 seconds. If that isn't
+enough, the last result says so. Files aren't opened, and symbolic links aren't
+followed, so nothing leads out of the folder or around in a circle. Folders
+with keys and passwords ({suswa.files.secret}) are named, but not what is in
+them.
+
+`ask` is {{ docLink (docEmbedTermLink do look) }}, or a stand-in for it. It is
+asked first about the folders that macOS guards, since listing one would wait
+for the person's answer.
+}}
+suswa.files.walk :
+  Text
+  -> ([Text] ->{IO, Exception} [Seen])
+  -> Text
+  -> Text
+  -> Nat
+  ->{IO, Exception} Either Text [File]
+suswa.files.walk home ask given name depth =
+  use List filter map
+  use Nat >
+  use Seen path problem
+  base = internal.place home given
+  fits = trim name
+  match ask [base] with
+    [s]
+      | secret base || secret (path s)  -> Left secretText
+      | problem s !== 0                 -> Left (unopened base (problem s))
+      | Seen.kind s !== "d"             ->
+        Left (base Text.++ " isn't a folder. Read it instead")
+      | Text.contains "/" fits          ->
+        Left "the name can't have a / in it: give the folder in the path"
+      | otherwise                       ->
+        root = path s
+        inRoot p =
+          List.any (r -> startsWith (r Text.++ "/") p) [root, base]
+            || root === "/"
+        guarded =
+          if depth > 1 then filter inRoot (internal.guarded home) else []
+        real p =
+          if startsWith (base Text.++ "/") p then
+            root Text.++ Text.drop (Text.size base) p
+          else p
+        closed =
+          map
+            (s -> Seen.path.modify real s)
+            (filter
+              (s -> isSome (internal.closed "" (problem s)))
+              (if List.isEmpty guarded then [] else ask guarded))
+        system =
+          filter
+            (p -> Boolean.not (startsWith (p Text.++ "/") (root Text.++ "/")))
+            ["/dev", "/System/Volumes"]
+        (_, out) =
+          internal.finished
+            35
+            20000000
+            ([ "/usr/bin/perl"
+            , "-e"
+            , walkScript
+            , "5000"
+            , Nat.toText (Nat.max 1 depth)
+            , "25"
+            , fits
+            , root
+            ]
+              List.++ map path closed
+              List.++ system)
+        Right (walked root closed (seenFrom out))
+    _ -> Left ("the path can't be read: " Text.++ given)
 
 {{
 An Excel workbook as text: for each sheet a line `[sheet name]`, and then a
