@@ -4090,7 +4090,13 @@ suswa.local.e2e.online launcher state =
   expect what calls to parts =
     (results, reqs) = ask calls
     use Text ++
-    check (paths reqs === to) (what ++ ": asked " ++ join ", " (paths reqs))
+    check
+      (paths reqs === to)
+      (what
+        ++ ": asked "
+        ++ join ", " (paths reqs)
+        ++ "\nand got\n"
+        ++ join "\n" (map Tuple.at1 results))
     one = cases
       ((said, failed), (wanted, part)) ->
         check

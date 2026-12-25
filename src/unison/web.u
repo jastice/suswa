@@ -7321,7 +7321,8 @@ suswa.web.tests.replies.known =
 Show all of {replies.known}, {attacks} and {{
 docLink (docEmbedTermLink do replies.slow) }} in the browser, the last two also
 as notes, with {{ docLink (docEmbedTermLink do slowNotes) }}. Returns what is
-wrong.
+wrong. The box is emptied before a slow one is timed, since replacing the
+thousands of elements of the one before can take longer than showing it.
 }}
 suswa.web.tests.replies.run : JSValue ->{JS} [Text]
 suswa.web.tests.replies.run box =
@@ -7398,6 +7399,7 @@ suswa.web.tests.replies.run box =
   slow clean md =
     use Float - <
     use Text ++
+    _ = show asReply ""
     began = clock()
     done = JS.catchRuntimeErrors do show clean md
     took = clock() - began
