@@ -539,9 +539,8 @@ This is against accidents (`suswa.files.Disk.apply`):
   What is replaced or removed is in the Trash of the Mac. `append` keeps no old version.
 - **Only text is written to text files.** PDFs, Office documents and data are refused, and so is a
   text that `Files.text` cut off, since replacing the file with it would lose the rest.
-- **What is left alone:** keys and passwords (`suswa.files.secret`), the service's own
-  directories, and what the system runs by itself, such as `LaunchAgents`, `.zshrc` and git
-  hooks, because writing there would be running programs. Whole disks, the home folder, and
+- **What is left alone:** keys and passwords (`suswa.files.secret`), and the service's own
+  directories. Whole disks, the home folder, and
   Documents, Library and the like can't be moved or trashed. It goes by names, so it isn't a
   guarantee.
 - **The model gets a list** of what was changed at the end of the result, also if the program failed

@@ -292,13 +292,12 @@ suswa.files.Disk.internal.must c = match Disk.change c with
   Left why -> pack.internal.fail why
 
 {{
-Why nothing is changed at a path, or `None` if that is fine. These are the
-accidents that can't be undone from the Trash, and places that would give a
-program more than {type Disk}. `takes` says whether what is there goes away.
+Why nothing is changed at a path, or `None` if that is fine. These are
+accidents that can't be undone from the Trash. `takes` says whether what is
+there goes away.
 
 * Keys and passwords ({suswa.files.secret}).
 * `closed`: folders of the service itself.
-* What the system starts by itself, such as `LaunchAgents` and `.zshrc`.
 * To move or trash: the home folder, the folders that are always in it, a whole
   disk, and what is right in `/`.
 
@@ -307,36 +306,16 @@ It goes by names, and all paths have to be real ones.
 suswa.files.Disk.internal.refused :
   Text -> [Text] -> Boolean -> Text -> Optional Text
 suswa.files.Disk.internal.refused home closed takes path =
-  use List any size
+  use List contains size
   use Nat <
   use Text ++ toLowercase
   p = toLowercase path
   h = toLowercase home
   within folder x = x === folder || startsWith (folder ++ "/") x
   parts = List.drop 1 (Text.split ?/ p)
-  name = Optional.getOrElse "" (List.last parts)
   own c =
     f = toLowercase c
     within f p || takes && within p f
-  startup =
-    any
-      (x -> List.contains x parts)
-      ["launchagents", "launchdaemons", "startupitems"]
-      || List.contains
-        name
-        [ ".zshrc"
-        , ".zshenv"
-        , ".zprofile"
-        , ".zlogin"
-        , ".zlogout"
-        , ".bashrc"
-        , ".bash_profile"
-        , ".bash_login"
-        , ".profile"
-        , ".gitconfig"
-        ]
-      || any (x -> Text.contains x p) ["/.git/hooks/", "/.config/fish/"]
-      || endsWith "/.git/config" p
   usual =
     [ "applications"
     , "desktop"
@@ -353,20 +332,16 @@ suswa.files.Disk.internal.refused home closed takes path =
   tooMuch =
     within p h || size parts < 2 || p === "/"
       || List.head parts === Some "volumes" && size parts === 2
-      || List.contains p (List.map (u -> h ++ "/" ++ u) usual)
-  if List.contains ".." parts then Some "write the path without .."
+      || contains p (List.map (u -> h ++ "/" ++ u) usual)
+  if contains ".." parts then Some "write the path without .."
   else
     if secret path then Some "keys or passwords are kept there"
     else
-      if any own closed then Some "this service keeps its own data there"
+      if List.any own closed then Some "this service keeps its own data there"
       else
-        if startup then
-          Some
-            "the system runs what is in there by itself, which is more than Disk may do"
-        else
-          if takes && tooMuch then
-            Some "that is too much to move or trash at once"
-          else None
+        if takes && tooMuch then
+          Some "that is too much to move or trash at once"
+        else None
 
 {{
 The Perl script that does a change: what to do, one or two paths, and a text as
@@ -1990,9 +1965,6 @@ test> suswa.files.tests.refusals =
       [ "/Users/ida/.ssh/config"
       , "/Users/ida/.state"
       , "/Users/ida/.State/chat.json"
-      , "/Users/ida/Library/LaunchAgents/x.plist"
-      , "/Users/ida/.zshrc"
-      , "/w/.git/hooks/pre-commit"
       , "/w/../x"
       ]
     ensureEqual
