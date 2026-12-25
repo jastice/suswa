@@ -12,6 +12,7 @@ unique[suswa.web.Call] type suswa.web.Call a where
   SignIn : Signed -> Call ()
   Steps : Text -> Call [given.Step]
   Stop : Nat -> Call ()
+  Allow : Nat -> Call ()
   Zoom : Text -> Call [Row]
 
 unique[suswa.web.ChatView] type suswa.web.ChatView
@@ -265,7 +266,9 @@ unique[suswa.web.ProgramView] type suswa.web.ProgramView
         elapsed: Nat,
         id: Nat,
         requests: Nat,
-        stopping: Boolean}
+        source: Text,
+        stopping: Boolean,
+        waiting: Boolean}
 
 unique[suswa.web.Refusal] type suswa.web.Refusal
   = Refusal {status: Nat, why: Text}
@@ -587,6 +590,10 @@ person can judge whether it takes too long: for how many milliseconds it has
 run, what it declared to change, what is being done for it (empty while it
 computes), how many times it asked for something, and whether it was told to
 stop. `id` is for {Stop}.
+
+If it is `waiting`, it runs only once the person allows it ({Allow}), and
+`source` is what they have to judge. Otherwise that is empty. After their
+answer it is `stopping` until something comes of it.
 }}
 
 suswa.web.Refusal.doc = {{
@@ -656,7 +663,7 @@ suswa.web.Call.answer :
 suswa.web.Call.answer run = cases
   HttpCall r ->
     use Call Read
-    use Decoder text
+    use Decoder nat text
     use Either toOptional
     use Nat <= >
     use Tuple at1 at2
@@ -730,9 +737,14 @@ suswa.web.Call.answer run = cases
               (n ->
                 json kind body do
                   parsed
-                    (do at! "program" Decoder.nat)
-                    body
-                    (p -> done (run n (Stop p))))
+                    (do at! "program" nat) body (p -> done (run n (Stop p))))
+          ["chats", c, "allow"] ->
+            chat
+              c
+              (n ->
+                json kind body do
+                  parsed
+                    (do at! "program" nat) body (p -> done (run n (Allow p))))
           ["chats", c, "notes"] ->
             chat
               c
@@ -794,6 +806,7 @@ suswa.web.Call.path chat call =
     Send _        -> ["chats", n, "messages"]
     Retry         -> ["chats", n, "retry"]
     Stop _        -> ["chats", n, "stop"]
+    Allow _       -> ["chats", n, "allow"]
     Call.Keep _ _ -> ["images"]
     Challenge     -> ["auth", "challenge"]
     SignIn _      -> ["auth", "sign-in"]
@@ -813,14 +826,15 @@ What is sent with a call, and its content type. `None` if the call only reads.
 }}
 suswa.web.Call.sent : Call a -> Optional (Text, Bytes)
 suswa.web.Call.sent call =
-  use Json object text
+  use Json nat object text
   use List +:
   json j = Some ("application/json", Text.toUtf8 (Json.toText j))
   match call with
     Note from name -> json (object [("from", text from), ("note", text name)])
     Send m -> json (Outgoing.json m)
     Retry -> json (object [])
-    Stop program -> json (object [("program", Json.nat program)])
+    Stop program -> json (object [("program", nat program)])
+    Allow program -> json (object [("program", nat program)])
     Call.Keep kind bytes -> Some (mediaType kind, bytes)
     Challenge -> json (object [])
     SignIn s -> json (signedJson s)
@@ -864,6 +878,8 @@ test> suswa.web.Call.tests.requests =
       Note from name -> Right (NoteView {id: from, text: name})
       Send _ -> Right()
       Retry -> Right()
+      Allow p ->
+        if p === 18 then Right() else Left (Refusal {status: 404, why: "no"})
       Stop p ->
         if p === 17 then Right() else Left (Refusal {status: 404, why: "no"})
       Keep _ b -> Right (Bytes.toHex b)
@@ -901,6 +917,7 @@ test> suswa.web.Call.tests.requests =
     answers (Zoom "0a") [Row "0a" "" []]
     answers Retry ()
     answers (Stop 17) ()
+    answers (Allow 18) ()
     answers (Keep Png 0xs00ff) "00ff"
     answers Challenge "c"
     answers (SignIn (Signed signed)) ()
@@ -1321,7 +1338,7 @@ suswa.web.given.rowView images r =
     use attr class
     use el div
     (isOpen, setOpen) = useState do false
-    toggle : '{Update, Host, Parser, Held} ()
+    toggle : '{Host, Update, Parser, Held} ()
     toggle = do setOpen Boolean.not
     div [class "line"] do
       when (id r !== "") do
@@ -1577,7 +1594,7 @@ suswa.web.given.underView images id =
   do
     use attr class
     (answer, update) = useState do None
-    load : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+    load : '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
     load = do
       got = Suspend.await (Host.ask (Zoom id))
       update (_ -> Some got)
@@ -1613,7 +1630,7 @@ suswa.web.given.view images turn =
     use attr class
     use el div
     (answer, update) = useState do None
-    load : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+    load : '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
     load = do
       got = Suspend.await (Host.ask (Prompt turn))
       update (_ -> Some got)
@@ -4105,7 +4122,7 @@ suswa.web.page.accountView page =
   do
     use Text ++
     (PageState p) = page
-    leave : '{Update, Host, Parser, Held} ()
+    leave : '{Host, Update, Parser, Held} ()
     leave =
       do page.change cases PageState p -> PageState p@{errand: Some Leaving}
     match p@account with
@@ -4120,6 +4137,65 @@ suswa.web.page.accountView page =
         ]
           do Render.text "Sign out"
       _ -> ()
+
+{{
+A button that tells the service something about a program. It goes away once
+the service says that it was heard.
+}}
+suswa.web.page.answerView :
+  Text
+  -> Text
+  -> Call ()
+  -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
+suswa.web.page.answerView label look call =
+  do
+    (asked, setAsked) = useState do false
+    tell : '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
+    tell = do
+      match Suspend.await (Host.ask call) with
+        Left trouble -> page.change (PageState.fail trouble)
+        Right _      -> ()
+      setAsked (_ -> false)
+      wake
+    press : '{Host, Update, Parser, Held} ()
+    press = do setAsked (_ -> true)
+    when asked do useEffect tell
+    button
+      [ type' "button"
+    , attr.class look
+    , booleanAttribute "disabled" asked
+    , onClick press
+    ]
+      do Render.text label
+
+{{
+A program that waits for the person's approval: what it could do, its source,
+and the answer.
+}}
+suswa.web.page.approvalView :
+  ProgramView -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
+suswa.web.page.approvalView = cases
+  ProgramView p ->
+    do
+      use Render text
+      use Text ++
+      use attr class
+      use el div
+      may = cases
+        "Disk" ->
+          "It can change files. What it replaces or removes goes to the Trash."
+        "Command" ->
+          "It can start other programs, with all that you may do on this Mac."
+        "IO" ->
+          "It can do anything that you may do on this Mac. Nothing else checks it, and what it changes doesn't go to the Trash."
+        other -> "It uses " ++ other ++ "."
+      div [class "ask"] do
+        el.p [class "title"] do text "Allow this program to run?"
+        List.foreach (e -> el.p [] do text (may e)) p@effects
+        codeView p@source ()
+        div [class "answers"] do
+          region "allow" (answerView "Allow once" "yes" (Allow p@id))
+          region "refuse" (answerView "Don't allow" "no" (Stop p@id))
 
 {{
 Put back the text that was being written the last time.
@@ -4796,7 +4872,7 @@ Change the page. What has to outlive it is kept, and if the reader follows what
 comes in, it scrolls ({PageState.follow}). Nothing happens if nothing changes.
 }}
 suswa.web.page.change :
-  (PageState -> PageState) ->{Update, Host, Parser, Held} ()
+  (PageState -> PageState) ->{Host, Update, Parser, Held} ()
 suswa.web.page.change f =
   use Host act keep
   before = page.current()
@@ -4819,6 +4895,7 @@ suswa.web.page.chatView :
   Text -> PageState -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.chatView images page =
   do
+    use Boolean not
     use List foreach
     use attr id
     use el div
@@ -4870,8 +4947,14 @@ suswa.web.page.chatView images page =
       div [id "state", attribute "role" "status"] do
         match (p@open, p@problem) with
           (Some open, _) ->
-            when (p@connection === Online) do page.workView p@since open ()
-          (None, Some why)| Boolean.not (List.isEmpty unanswered)  ->
+            when (p@connection === Online) do
+              page.workView p@since open ()
+              (OpenView o) = open
+              match o@program with
+                Some (ProgramView g)| g@waiting && not g@stopping  ->
+                  region g@id (approvalView (ProgramView g))
+                _ -> ()
+          (None, Some why)| not (List.isEmpty unanswered)  ->
             problemView why ()
           _ -> ()
       div [] do
@@ -4898,7 +4981,7 @@ suswa.web.page.composeView images page =
     use attr id
     use el div
     (PageState p) = page
-    typed : Text ->{Update, Host, Parser, Held} ()
+    typed : Text ->{Host, Update, Parser, Held} ()
     typed words = Host.keep "suswa.draft" (Json.toText (Json.text words))
     form
       [ id "compose"
@@ -4939,7 +5022,7 @@ suswa.web.page.connectionView connection =
           Render.text ("The service refused this device: " Text.++ why)
         Outdated ->
           use Render text
-          reload : '{Update, Host, Parser, Held} ()
+          reload : '{Host, Update, Parser, Held} ()
           reload = do Host.act Reload
           text "The service has a newer version than this page. "
           button [attr.class "text", type' "button", onClick reload] do
@@ -4992,12 +5075,12 @@ suswa.web.page.doorView page =
     use attr class id
     use page change
     (PageState p) = page
-    start : Errand -> '{Update, Host, Parser, Held} ()
+    start : Errand -> '{Host, Update, Parser, Held} ()
     start errand =
       do
         change cases
           PageState p -> PageState p@{errand: Some errand, doorNote: ""}
-    leave : '{Update, Host, Parser, Held} ()
+    leave : '{Host, Update, Parser, Held} ()
     leave = do
       change cases PageState p -> PageState p@{invite: None, doorNote: ""}
       Host.act DropInvite
@@ -5041,7 +5124,7 @@ suswa.web.page.doorView page =
 {{
 Take a message back that the service refused, to edit it.
 }}
-suswa.web.page.edit : Outgoing ->{Update, Host, Parser, Held} ()
+suswa.web.page.edit : Outgoing ->{Host, Update, Parser, Held} ()
 suswa.web.page.edit message =
   (Outgoing m) = message
   (words, _) = readMessage m@text
@@ -5055,7 +5138,7 @@ Ask the service for the chat. With `anew`, not only for the turns after the
 ones that the page has.
 }}
 suswa.web.page.fetch :
-  Boolean ->{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+  Boolean ->{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.fetch anew =
   use Nat >=
   use page change
@@ -5078,7 +5161,7 @@ Send the messages of the outbox, oldest first. Returns what stopped it, if
 anything did: then the rest is sent later.
 }}
 suswa.web.page.flush :
-  '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} Optional Trouble
+  '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} Optional Trouble
 suswa.web.page.flush = do match nextLetter page.current() with
   None         -> None
   Some message ->
@@ -5094,7 +5177,7 @@ suswa.web.page.flush = do match nextLetter page.current() with
 {{
 What the page does about an event.
 }}
-suswa.web.page.handleEvent : page.Event ->{Update, Host, Parser, Held} ()
+suswa.web.page.handleEvent : page.Event ->{Host, Update, Parser, Held} ()
 suswa.web.page.handleEvent = cases
   Added files ->
     when (Boolean.not (isLocked page.current())) do
@@ -5157,7 +5240,7 @@ suswa.web.page.icon size path stroke =
 Do an errand at the door, and look at the service again.
 }}
 suswa.web.page.knock :
-  Errand -> '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+  Errand -> '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.knock errand =
   do
     use Host ask
@@ -5212,7 +5295,7 @@ suswa.web.page.letterView images online letter =
     match l@delivery with
       Rejected why ->
         p [class "under bad"] do
-          change : '{Update, Host, Parser, Held} ()
+          change : '{Host, Update, Parser, Held} ()
           change = do edit l@message
           text ("Not sent: " ++ why ++ ". ")
           button [class "text", type' "button", onClick change] do text "Edit"
@@ -5283,14 +5366,14 @@ suswa.web.page.noteView part place =
     use Render text
     use attr class
     (tries, setTries) = useState do 0
-    again : '{Update, Host, Parser, Held} ()
+    again : '{Host, Update, Parser, Held} ()
     again = do setTries (n -> n + 1)
     quiet : Text ->{Host, Parser, Held, Render {Host, Parser, Held}} ()
     quiet t = el.p [class "quiet"] do text t
     region tries do
       (Place.Place at) = place
       (answer, update) = useState do None
-      load : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+      load : '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
       load =
         do
           got = Suspend.await (Host.ask (Note at@from at@note))
@@ -5426,7 +5509,10 @@ suswa.web.page.PageState.follow before after =
   (PageState a) = after
   sight = cases
     PageState p ->
-      written = cases OpenView o -> (o@turn, o@reasoning, o@text)
+      asks = cases ProgramView p -> if p@waiting then Some p@id else None
+      written = cases
+        OpenView o ->
+          (o@turn, o@reasoning, o@text, Optional.flatMap asks o@program)
       (p@turns, p@waiting, Optional.map written p@open, p@problem, p@outbox)
   if not a@following || sight before === sight after then None
   else
@@ -5714,7 +5800,7 @@ suswa.web.page.passageView turn place words =
     use page current
     (first, _) = useState do isNewest turn current()
     (opened, setOpened) = useState do isNewest turn current()
-    toggled : Boolean ->{Update, Host, Parser, Held} ()
+    toggled : Boolean ->{Host, Update, Parser, Held} ()
     toggled on = if on then setOpened (_ -> true) else ()
     details
       [ attr.class "passage"
@@ -5731,7 +5817,7 @@ A link to a note, which opens beside the chat.
 suswa.web.page.placeView :
   Place -> Text -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
 suswa.web.page.placeView place words = do
-  go : '{Update, Host, Parser, Held} ()
+  go : '{Host, Update, Parser, Held} ()
   go = do page.read place
   button [attr.class "cited", type' "button", onClick go] do Render.text words
 
@@ -5747,7 +5833,7 @@ suswa.web.page.problemView why = do
     details [] do
       el.summary [] do text "What went wrong"
       el.p [] do text why
-    again : '{Update, Host, Parser, Held} ()
+    again : '{Host, Update, Parser, Held} ()
     again = do page.change cases PageState p -> PageState p@{retrying: true}
     button [type' "button", onClick again] do text "Try again"
 
@@ -5763,7 +5849,7 @@ suswa.web.page.promptView images turn =
     use Render text
     use attr id
     use el div
-    closed : '{Update, Host, Parser, Held} ()
+    closed : '{Host, Update, Parser, Held} ()
     closed = do page.change cases PageState p -> PageState p@{prompt: None}
     dialog
       [ id "context"
@@ -5782,7 +5868,7 @@ suswa.web.page.promptView images turn =
 {{
 Open a note beside the chat.
 }}
-suswa.web.page.read : Place ->{Update, Host, Parser, Held} ()
+suswa.web.page.read : Place ->{Host, Update, Parser, Held} ()
 suswa.web.page.read place =
   page.change (turnTo place)
   Host.act FocusNote
@@ -5802,7 +5888,7 @@ suswa.web.page.readerView page =
       [] -> ()
       place +: before ->
         (Place.Place at) = place
-        back : '{Update, Host, Parser, Held} ()
+        back : '{Host, Update, Parser, Held} ()
         back =
           do
             page.change cases
@@ -5883,7 +5969,7 @@ suswa.web.page.replyView vaults turn text =
 Start again a turn that was given up.
 }}
 suswa.web.page.retry :
-  '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+  '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.retry = do
   use page change
   set on = change cases PageState p -> PageState p@{retrying: on}
@@ -5897,7 +5983,7 @@ suswa.web.page.retry = do
 Send what there is to send, ask for news, and wait.
 }}
 suswa.web.page.round :
-  '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+  '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.round = do
   match page.flush() with
     None         -> page.fetch false
@@ -5947,7 +6033,7 @@ suswa.web.page.sectionView place found =
 {{
 Send the message being written.
 }}
-suswa.web.page.send : '{Update, Host, Parser, Held} ()
+suswa.web.page.send : '{Host, Update, Parser, Held} ()
 suswa.web.page.send = do
   use Host act
   use List size
@@ -5971,12 +6057,12 @@ suswa.web.page.shotView :
 suswa.web.page.shotView images shot =
   do
     use Text ++
-    remove : '{Update, Host, Parser, Held} ()
+    remove : '{Host, Update, Parser, Held} ()
     remove = do
       page.change (PageState.drop shot "")
       Host.act FocusMessage
     arrive :
-      Nat -> '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+      Nat -> '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
     arrive file = do upload file
     isLoading = match shot with
       Loading _ -> true
@@ -6022,37 +6108,10 @@ suswa.web.page.start base element =
 {{
 Close the notes, and go back to the message being written.
 }}
-suswa.web.page.stopReading : '{Update, Host, Parser, Held} ()
+suswa.web.page.stopReading : '{Host, Update, Parser, Held} ()
 suswa.web.page.stopReading = do
   page.change cases PageState p -> PageState p@{reading: []}
   if hasKeyboard then Host.act FocusMessage else ()
-
-{{
-A button that stops a program. It goes away once the service says that the
-program is stopping.
-}}
-suswa.web.page.stopView :
-  Nat -> '{Host, Parser, Held, Render {Host, Parser, Held}} ()
-suswa.web.page.stopView program =
-  do
-    (asked, setAsked) = useState do false
-    stop : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
-    stop = do
-      match Suspend.await (Host.ask (Stop program)) with
-        Left trouble -> page.change (PageState.fail trouble)
-        Right _      -> ()
-      setAsked (_ -> false)
-      wake
-    press : '{Update, Host, Parser, Held} ()
-    press = do setAsked (_ -> true)
-    when asked do useEffect stop
-    button
-      [ type' "button"
-    , attr.class "text"
-    , booleanAttribute "disabled" asked
-    , onClick press
-    ]
-      do Render.text "Stop the program"
 
 {{
 The answer of a {type Stand} to a call, and the call as text.
@@ -6060,6 +6119,7 @@ The answer of a {type Stand} to a call, and the call as text.
 suswa.web.page.tests.answer : Stand -> Call a -> (Text, Either Trouble a)
 suswa.web.page.tests.answer stand call =
   use Call Read
+  use Nat toText
   use Text ++
   (Stand s) = stand
   match call with
@@ -6071,7 +6131,8 @@ suswa.web.page.tests.answer stand call =
     Note from name -> ("note " ++ from ++ " " ++ name, s@note)
     Send (Outgoing m) -> ("send " ++ m@key ++ " " ++ m@text, s@sent)
     Retry -> ("retry", Right())
-    Stop p -> ("stop " ++ Nat.toText p, Right())
+    Stop p -> ("stop " ++ toText p, Right())
+    Allow p -> ("allow " ++ toText p, Right())
     Call.Keep _ _ -> ("keep", s@stored)
     Challenge -> ("challenge", Right "c")
     SignIn (Signed g) -> ("sign in " ++ Bytes.toHex g@id, s@enters)
@@ -6082,6 +6143,49 @@ suswa.web.page.tests.answer stand call =
       )
     Call.Join t _ -> ("join " ++ t, s@enters)
     SignOut -> ("sign out", s@enters)
+
+test> suswa.web.page.tests.approves =
+  use test ensureEqual
+  use tests ring set
+  view program =
+    (OpenView o) = tests.open "" ""
+    page.tests.chat
+      []
+      [tests.message 90 "go"]
+      (Some (OpenView o@{program: Some (ProgramView program)}))
+  program =
+    { doing: "",
+      effects: ["Command"],
+      elapsed: 5000,
+      id: 17,
+      requests: 0,
+      source: "Command.run \"ls\" []",
+      stopping: false,
+      waiting: true}
+  asked _ =
+    (Stand s) = tests.seen()
+    List.filter (a -> startsWith "stop" a || startsWith "allow" a) s@asked
+  play [] (stand (view program)) do
+    shows true "Waiting for your approval, 5 s"
+    shows true "start other programs"
+    shows true "Command.run \"ls\" []"
+    shows false "Stop the program"
+    ensureEqual asked() []
+    press "Allow once"
+    ensureEqual asked() ["allow 17"]
+    set cases Stand s -> Stand s@{chat: Right (view program@{stopping: true})}
+    ring()
+    shows false "Allow once"
+    set cases Stand s -> Stand s@{chat: Right (view program@{id: 18})}
+    ring()
+    press "Don't allow"
+    ensureEqual asked() ["allow 17", "stop 18"]
+    set cases
+      Stand s ->
+        Stand s@{chat: Right (view program@{waiting: false, source: ""})}
+    ring()
+    shows true "Running a program that may use Command"
+    shows false "Allow this program"
 
 test> suswa.web.page.tests.badPicture = 
   play [] (stand (page.tests.chat [] [] None)) do
@@ -6313,7 +6417,7 @@ pictures.
 suswa.web.page.tests.play :
   [Letter]
   -> Stand
-  -> '{Exception, Each, Random, TestUI {Stage, Host, Parser, Held}} ()
+  -> '{Exception, Each, Random, TestUI {Host, Stage, Parser, Held}} ()
   -> [Result]
 suswa.web.page.tests.play letters stand body =
   playFrom (PageState.new letters []) stand body
@@ -6324,19 +6428,19 @@ The same for a page that starts in this state.
 suswa.web.page.tests.playFrom :
   PageState
   -> Stand
-  -> '{Exception, Each, Random, TestUI {Stage, Host, Parser, Held}} ()
+  -> '{Exception, Each, Random, TestUI {Host, Stage, Parser, Held}} ()
   -> [Result]
 suswa.web.page.tests.playFrom first stand body =
-  provider : Provider (Scope s) {Stage, Host, Parser, Held}
+  provider : Provider (Scope s) {Host, Stage, Parser, Held}
   provider = holding first <&> tests.stage stand
   app.verify provider do
-    ui : '{Stage, Host, Parser, Held, Render {Stage, Host, Parser, Held}} ()
+    ui : '{Host, Stage, Parser, Held, Render {Host, Stage, Parser, Held}} ()
     ui = coerceAbilities (page.view "/v/x/")
     TestUI.render ui
     body()
 
 suswa.web.page.tests.press :
-  Text ->{Exception, TestUI {Stage, Host, Parser, Held}} ()
+  Text ->{Exception, TestUI {Host, Stage, Parser, Held}} ()
 suswa.web.page.tests.press label =
   isIt n =
     hasTagName "button" n
@@ -6386,7 +6490,7 @@ test> suswa.web.page.tests.retries =
 {{
 The page's rest ends, and it asks the service again.
 }}
-suswa.web.page.tests.ring : '{TestUI {Stage, Host, Parser, Held}} ()
+suswa.web.page.tests.ring : '{TestUI {Host, Stage, Parser, Held}} ()
 suswa.web.page.tests.ring = do evaluate do Stage.ring
 
 test> suswa.web.page.tests.scrolls = test.verify do
@@ -6399,7 +6503,7 @@ test> suswa.web.page.tests.scrolls = test.verify do
 {{
 What the {type Stand} has now.
 }}
-suswa.web.page.tests.seen : '{TestUI {Stage, Host, Parser, Held}} Stand
+suswa.web.page.tests.seen : '{TestUI {Host, Stage, Parser, Held}} Stand
 suswa.web.page.tests.seen = do evaluate do Stage.seen
 
 test> suswa.web.page.tests.sends = 
@@ -6432,11 +6536,11 @@ test> suswa.web.page.tests.sends =
     ensureEqual (List.size (Stream.toList (findAll (hasClass "mine")))) 1
 
 suswa.web.page.tests.set :
-  (Stand -> Stand) ->{TestUI {Stage, Host, Parser, Held}} ()
+  (Stand -> Stand) ->{TestUI {Host, Stage, Parser, Held}} ()
 suswa.web.page.tests.set f = evaluate do Stage.set f
 
 suswa.web.page.tests.shows :
-  Boolean -> Text ->{Exception, TestUI {Stage, Host, Parser, Held}} ()
+  Boolean -> Text ->{Exception, TestUI {Host, Stage, Parser, Held}} ()
 suswa.web.page.tests.shows yes t =
   all = innerText dom
   test.ensureEqual (Text.contains t all, t, all) (yes, t, all)
@@ -6663,7 +6767,7 @@ test> suswa.web.page.tests.signsOutByItself =
 The abilities of the page, answered from a {type Stand}. HTML isn't read: what
 is shown of a reply is its HTML as text.
 }}
-suswa.web.page.tests.stage : Stand -> Provider i {Stage, Host, Parser}
+suswa.web.page.tests.stage : Stand -> Provider i {Host, Stage, Parser}
 suswa.web.page.tests.stage first =
   use Either mapRight
   use List :+
@@ -6673,8 +6777,8 @@ suswa.web.page.tests.stage first =
   use Tuple at1
   handler :
     Stand
-    -> abilities.Request {Stage, Host, Parser} ()
-    ->{i, Schedule i {h, Stage, Host, Parser}} ()
+    -> abilities.Request {Host, Stage, Parser} ()
+    ->{i, Schedule i {h, Host, Stage, Parser}} ()
   handler stand =
     (Stand s) = stand
     cases
@@ -6791,7 +6895,9 @@ test> suswa.web.page.tests.stops =
       elapsed: 75000,
       id: 17,
       requests: 2,
-      stopping: false}
+      source: "",
+      stopping: false,
+      waiting: false}
   play [] (stand (view (Some (ProgramView program)))) do
     shows
       true
@@ -6814,7 +6920,7 @@ test> suswa.web.page.tests.stops =
 Something happens to the page.
 }}
 suswa.web.page.tests.tell :
-  page.Event ->{TestUI {Stage, Host, Parser, Held}} ()
+  page.Event ->{TestUI {Host, Stage, Parser, Held}} ()
 suswa.web.page.tests.tell e = evaluate do Stage.tell e
 
 test> suswa.web.page.tests.troubles = 
@@ -6868,7 +6974,7 @@ suswa.web.page.turnView images vaults before live turn =
     start = match t@messages with
       m +: _ -> date m * 1000
       _      -> t@closedAt
-    show : '{Update, Host, Parser, Held} ()
+    show : '{Host, Update, Parser, Held} ()
     show = do
       page.change cases PageState p -> PageState p@{prompt: Some t@name}
       Host.act ShowPrompt
@@ -6904,7 +7010,7 @@ suswa.web.page.turnView images vaults before live turn =
 Store a picked file, and send the message if that waited for it.
 }}
 suswa.web.page.upload :
-  Nat ->{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+  Nat ->{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
 suswa.web.page.upload file =
   use Suspend await
   use Text ++
@@ -6937,9 +7043,9 @@ suswa.web.page.view base =
     images = base ++ "images/"
     page = useSingleton (a -> Held.access a)
     (PageState p) = page
-    begin : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+    begin : '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
     begin = do page.begin()
-    listen : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+    listen : '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
     listen = do handleEvent (Suspend.await Host.nextEvent)
     useEffect begin
     useEffect do forever page.round
@@ -6998,14 +7104,14 @@ suswa.web.page.workingsView images vaults turn live reasoning =
     name = "reasoning-" ++ turn
     (isOpen, setOpen) = useState do false
     (steps, setSteps) = useState do []
-    opened : Boolean ->{Update, Host, Parser, Held} ()
+    opened : Boolean ->{Host, Update, Parser, Held} ()
     opened on =
       setOpen (_ -> on)
       if on then
         page.change cases PageState p -> PageState p@{following: false}
         Host.act (Reveal name)
       else ()
-    load : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+    load : '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
     load = do match Suspend.await (Host.ask (Steps turn)) with
       Right got -> setSteps (_ -> got)
       Left _    -> ()
@@ -7069,7 +7175,9 @@ suswa.web.page.workText since now = cases
             "Running a program that may use "
               ++ Text.join ", " p@effects
               ++ ", "
-        kind ++ clock p@elapsed ++ what ++ asked ++ tries
+        if p@waiting then
+          "Waiting for your approval, " ++ clock p@elapsed ++ tries
+        else kind ++ clock p@elapsed ++ what ++ asked ++ tries
 
 {{
 For how long the open turn has been worked on, second by second, and a button
@@ -7081,7 +7189,7 @@ suswa.web.page.workView since open =
   do
     el.div [attr.class "work", attribute "aria-live" "off"] do
       (now, setNow) = useState do Host.now
-      tick : '{Update, Host, Parser, Held, Suspend {Host, Parser, Held}} ()
+      tick : '{Host, Update, Parser, Held, Suspend {Host, Parser, Held}} ()
       tick = do
         Suspend.await (Host.sleep 1000)
         n = Host.now
@@ -7090,8 +7198,8 @@ suswa.web.page.workView since open =
       el.span [] do Render.text (workText since now open)
       (OpenView o) = open
       match o@program with
-        Some (ProgramView p)| Boolean.not p@stopping  ->
-          region p@id (stopView p@id)
+        Some (ProgramView p)| Boolean.not (p@stopping || p@waiting)  ->
+          region p@id (answerView "Stop the program" "text" (Stop p@id))
         _ -> ()
 
 {{

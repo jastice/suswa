@@ -149,6 +149,7 @@ restart would have now. The process, its port and the pages that are open stay.
 | `SUSWA_BROWSER` | none; Chrome in the env files | the program of the Chrome that the agent may read pages with (see [Browser](#browser)). `none`, unset or not there: no browser |
 | `SUSWA_FILES` | `no`; `yes` in the env files | whether the agent may search and read the files on this Mac (see [Files](#files-on-this-mac)). macOS only |
 | `SUSWA_CHANGES` | `no`; `yes` in the env files | whether its programs may also change files (see [Changes to files](#changes-to-files)). Only with `SUSWA_FILES=yes` |
+| `SUSWA_FULL_ACCESS` | `no`; `ask` in the env files | with `ask`, its programs may start other programs and use `IO`, if the person allows each of them (see [Full access](#full-access)) |
 | `SUSWA_CODEBASE` | none | the codebase that the agent's programs are compiled against, a `unison.sqlite3`. `run.sh` and `swap.sh` set it to this build's. Without it, or if it's empty, there is no `run` tool |
 | `UNISON_UCM` | set by the launcher | the UCM that Bazel pins and ships with the build. It compiles the programs. Nothing on the machine's `PATH` is used |
 
@@ -559,8 +560,8 @@ have any type: a text is shown as it is, a list of texts with a line for each,
 anything else as Unison writes it (`suswa.code.show`).
 
 **What a program may do** is the type that its `main` must fit,
-`'{Exception, Output, Memory, Knowledge, Web, Browser, Files, Codebase} a`, and also `Disk` if
-the call declares it (see [Effects](#effects)). The service answers these
+`'{Exception, Output, Memory, Knowledge, Web, Browser, Files, Codebase} a`, and also `Disk`, `Command` and `IO` if
+the call declares them (see [Effects](#effects)). The service answers these
 abilities, and it alone decides which there are. `Knowledge` is the one of the
 section above, with the same limits, and `Knowledge.find` and
 `Knowledge.document` put its operations together. `Web`, `Browser` and `Files` have
@@ -590,13 +591,45 @@ model reads. It is not a new tool.
 
 A program that changes something says so: the call of `run` has `"effects": "Disk"` besides the
 source. Without it, a program that uses `Disk` doesn't compile, and the error says what to
-declare. `Disk` is the only effect so far.
+declare. Several have commas between them.
+
+| Effect | What it allows | Approval |
+|---|---|---|
+| `Disk` | changes to files that can be undone (see [Changes to files](#changes-to-files)) | no |
+| `Command` | starting other programs. `Process` means the same | each program |
+| `IO` | all that Unison's base library can do | each program |
 
 - **The declaration holds** also if a program hides from the types what it does
-  (`unsafe.coerceAbilities`): then its first change ends it.
+  (`unsafe.coerceAbilities`): then its first change or command ends it, and one that uses `IO` isn't loaded.
 - **The page shows it** above the source of the program and while it runs.
 - **It isn't repeated.** Such a call is one that `Acts` (see [Tools](#tools)), so a turn that is
   started again gets the recorded result.
+
+### Full access
+
+With `SUSWA_FULL_ACCESS=ask`, a program may declare `Command` or `IO`. It is compiled, and then it
+waits until the person allows it on the page (`Allow`) or doesn't (`Stop`). Nothing of it is loaded
+before that.
+
+- **What they see** is the source as it was compiled, after any repair, with what its effects mean.
+  Long lines wrap, and a source with invisible characters or ones that turn the text around is
+  refused before.
+- **An approval is for one program,** once. The next one asks again, also if it is the same.
+- **If they don't allow it,** the model is told so, and to ask instead of trying another way.
+- **Waiting has no end,** and it doesn't count for the turn's time. The messages after it wait too.
+  A restart of the service starts the turn again, and then it asks again.
+- **`Command`** (`suswa.code.Command`) has one operation, `Command.launch : Launch -> Either Text Ran`,
+  with the functions `Command.text`, `Command.run` and `Command.shell`. Only the last one uses a
+  shell. A command gets nothing on its input but what the program gives it, and the service's
+  environment without its settings, which hold keys. It has no time limit. `Stop` ends it with all
+  that it started and that is still in its process group. The result lists the commands with their
+  exit codes.
+- **`IO`** happens in the service's own process, in the program's thread. Nothing checks it: it can
+  read keys, delete files, damage the agent's memory or end the service. `Stop` can cut it off in
+  the middle, and doesn't end programs that it started.
+- **What isn't prevented:** the person has to understand what they allow. And a program that was
+  allowed can do what the page can, such as allowing later ones, since the service trusts every
+  program on this Mac ([Signing in](#signing-in)).
 
 ### Stopping a program
 
@@ -635,8 +668,8 @@ Three steps, each with its own protection:
 2. **Loading** the compiled program into the service (`suswa.code.internal.load`)
    checks that each definition has the hash of its code (`Code.validateLinks`),
    and that nothing in it, however deep, is an operation of the runtime with side
-   effects, C calls included (`Value.validateSandboxed`). Nothing of the program
-   runs before that.
+   effects, C calls included (`Value.validateSandboxed`), unless it is a program with `IO`
+   that the person allowed. Nothing of the program runs before that.
 3. **Running** happens in a thread of its own (`suswa.code.execute`). It is killed
    when the person stops it (see [above](#stopping-a-program)). What it asks for is done in the
    turn's thread, so nothing is cut off in the middle. `Threads.timeout` can't stop a loop.
@@ -709,7 +742,8 @@ bazel run //:passkey -- remove <ID>    # also ends its sessions
 | `POST /chats/<number>/messages` `{"key":.., "text":..}` | `Send`: answered once the message is on disk. `key` has 1 to 100 characters |
 | `POST /chats/<number>/notes` `{"from":.., "note":..}` | `Note`: a note's ID and Markdown. `note` is its ID, or if `from` is the ID of a note, what a link in that one says |
 | `POST /chats/<number>/retry` `{}` | `Retry`: starts a given-up turn again |
-| `POST /chats/<number>/stop` `{"program":..}` | `Stop`: stops the program that runs, if it still is the one with that `id` in the chat |
+| `POST /chats/<number>/stop` `{"program":..}` | `Stop`: stops the program that runs, or doesn't allow the one that waits, if it still is the one with that `id` in the chat |
+| `POST /chats/<number>/allow` `{"program":..}` | `Allow`: lets the program with that `id` run, if it waits for approval |
 | `POST /images`, a PNG or JPEG file as `image/png` or `image/jpeg` | `Keep`: the image's name. At most 10 MB (413). 501 if the model can't see images |
 | `POST /auth/challenge` `{}` | `Challenge`: something to sign |
 | `POST /auth/sign-in` `{"id", "client", "device", "signature"}` | `SignIn`: sets the cookie. The fields are the browser's bytes in hexadecimal |

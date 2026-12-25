@@ -15,7 +15,9 @@ you chat with it in the browser, a local model answers, and the memory is a git
 repository on disk. No API key or cloud account is needed. The model can look at
 images, search and read your files and Obsidian notes, search the web, and write and run
 Unison programs. Web searches go to Keenable or Exa; `SUSWA_SEARCH=none` turns them off, and `SUSWA_FILES=no` the
-access to files, and `SUSWA_CHANGES=no` only changes to them.
+access to files, and `SUSWA_CHANGES=no` only changes to them. With your approval for
+each one, its programs can also start other programs and do anything else that you may;
+`SUSWA_FULL_ACCESS=no` turns that off.
 [docs/CONTRACT-4L.md](docs/CONTRACT-4L.md) has the details.
 
 ## Run

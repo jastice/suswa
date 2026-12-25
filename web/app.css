@@ -83,6 +83,18 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .problem details { margin: 0 0 12px; color: var(--soft); }
 .problem details p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .problem button { font: inherit; font-weight: 500; padding: 7px 14px; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
+/* A program that waits for approval. All of it has to be seen, so long lines wrap. */
+.ask { margin: 10px 0 0; padding: 12px 14px; color: var(--ink); border: 1px solid var(--accent); border-radius: 10px; background: var(--source); }
+.ask p { margin: 0 0 8px; }
+.ask .title { font-weight: 600; }
+.ask .code {
+  max-height: 50dvh; margin: 0 0 12px; padding: 9px 12px; overflow: auto; border-radius: 8px; background: var(--code);
+  font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2;
+}
+.ask .answers { display: flex; flex-wrap: wrap; gap: 10px; }
+.ask button { font: inherit; font-weight: 500; min-height: 40px; padding: 7px 14px; border: 1px solid var(--accent); border-radius: 8px; background: none; color: var(--accent); cursor: pointer; }
+.ask button.yes { background: var(--accent); color: var(--on-accent); }
+.ask button:disabled { opacity: .6; cursor: default; }
 
 /* The model's reasoning and tool calls: a small icon that opens them. It takes no line of its own: it sits in
    the space that .mine leaves free at the left, level with the end of the question. */

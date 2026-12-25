@@ -350,7 +350,7 @@ suswa.knowledge.Obsidian.internal.ready o vault =
               ("Obsidian didn't open the vault " ++ vault ++ " in time") ()
           else
             starts = not started && Either.isLeft said
-            when starts do launch o
+            when starts do internal.launch o
             sleepMicroseconds 500000
             go (started || starts) (tries - 1)
   go false 40

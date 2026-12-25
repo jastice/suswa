@@ -4,14 +4,29 @@ unique[suswa.code.Codebase] ability suswa.code.Codebase where
   view : Text ->{Codebase} Text
   docs : Text ->{Codebase} Text
 
+unique[suswa.code.Command] ability suswa.code.Command where
+  launch : Launch ->{Command} Either Text Ran
+
 unique[suswa.code.internal.Event] type suswa.code.internal.Event
   = Asked
       Text
-      ('{IO, Exception, Disk, Web, Memory, Browser, Files, Codebase, Knowledge} ())
+      ('{IO,
+      Exception,
+      Disk,
+      Web,
+      Memory,
+      Command,
+      Browser,
+      Files,
+      Codebase,
+      Knowledge} ())
   | Ended (Either Failure ())
 
 unique[suswa.code.internal.Piece] type suswa.code.internal.Piece
   = { text : Text, whole : Boolean }
+
+unique[suswa.code.Launch] type suswa.code.Launch
+  = { program : Text, arguments : [Text], folder : Text, input : Text }
 
 unique[suswa.code.Limits] type suswa.code.Limits
   = Limits {millis: Optional Nat, requests: Optional Nat}
@@ -26,6 +41,9 @@ unique[suswa.code.Output] ability suswa.code.Output where
   say : a ->{Output} ()
   whole : Text ->{Output} ()
 
+unique[suswa.code.Ran] type suswa.code.Ran
+  = { code : Nat, output : Text, errors : Text }
+
 unique[suswa.code.repair.Token] type suswa.code.repair.Token
   = Gap Text
   | Quoted Text
@@ -37,10 +55,13 @@ unique[suswa.code.Ucm] type suswa.code.Ucm
 
 unique[suswa.code.Underway] type suswa.code.Underway
   = { started : Nat,
+      begun : Optional Nat,
+      source : Text,
       effects : [Text],
       doing : Text,
       requests : Nat,
-      stop : Ref {IO} Boolean }
+      stop : Ref {IO} Boolean,
+      allowed : Ref {IO} Boolean }
 
 suswa.code.Codebase.doc = {{
 Looking things up in the codebase that code for {type Codebase} is compiled
@@ -54,6 +75,14 @@ against.
   source, or `Left` with what is wrong.
 }}
 
+suswa.code.Command.doc = {{
+Starting other programs on this Mac, with all the rights of the person. `Left`
+says why one couldn't be started.
+
+A program of the agent has to declare that it uses this, and then the person is
+asked before it runs ({suswa.code.tool}).
+}}
+
 suswa.code.internal.Event.doc = {{
 What a running program asks of the turn it belongs to, which does it in its own
 thread, with what that is called, or how the program ended.
@@ -61,6 +90,12 @@ thread, with what that is called, or how the program ended.
 
 suswa.code.internal.Piece.doc = {{
 A part of what a program shows. A `whole` one isn't cut.
+}}
+
+suswa.code.Launch.doc = {{
+A program to start: its path or its name, its arguments, the folder it starts
+in (empty for the home folder) and what it can read as its input. No shell
+reads these, so there is nothing to quote.
 }}
 
 suswa.code.Limits.doc = {{
@@ -89,6 +124,11 @@ What a program tells the model besides its result.
 * `earlier n` is the whole result of the turn's `n`-th program.
 }}
 
+suswa.code.Ran.doc = {{
+How a program ended: its exit code, which is 0 if all went well, and what it
+wrote to its output and as errors.
+}}
+
 suswa.code.repair.Token.doc = {{
 A piece of a source, for {{ docLink (docEmbedTermLink do repair) }}. The texts
 of all pieces together are the source.
@@ -108,55 +148,212 @@ program. A version that is swapped in brings its own.
 }}
 
 suswa.code.Underway.doc = {{
-A program that runs, for the person to judge whether it takes too long.
+A program that runs or waits for the person's approval, for the person to
+judge.
 
-* `started`: when, in milliseconds since 1970. It is also the program's ID.
-* `effects`: what it declared to change, such as `Disk`.
+* `started`: when it was there, in milliseconds since 1970. It is also the
+  program's ID.
+* `begun`: when it began to run. `None` while it waits for approval.
+* `source`: the program as it was compiled, which is what runs.
+* `effects`: what it declared, such as `Disk`.
 * `doing`: what it asked for that is being done now. Empty while it computes.
 * `requests`: how many times it asked for something.
-* `stop`: set to true, it ends the program.
+* `stop`: set to true, it ends the program, or doesn't let it run.
+* `allowed`: set to true, it lets a waiting program run.
 }}
 
 {{
-Compiles the source of a program that declares these `effects`: without `Disk`
-it isn't compiled if it changes files. If it doesn't compile as it is, it is
-tried again with what is known from other languages rewritten
-({repair.rewrite}), and then with the operators of `use` lines left to the
-types ({repair.freeOperators}). For an operator that is still ambiguous, the
-likely one is taken ({repair.spaces}). `Right` with the program and what was
-changed in it, or `Left` with what is wrong with it.
+Answer {type Command} with a function.
+}}
+suswa.code.Command.answer :
+  (Launch ->{g} Either Text Ran) -> '{g, Command} a ->{g} a
+suswa.code.Command.answer f thunk = handle thunk() with answer.handler f
+
+suswa.code.Command.answer.handler :
+  (Launch ->{g} Either Text Ran) -> abilities.Request {Command} a ->{g} a
+suswa.code.Command.answer.handler f = cases
+  { a }                          -> a
+  { Command.launch l -> resume } ->
+    r = f l
+    handle resume r with suswa.code.Command.answer.handler f
+
+suswa.code.Command.internal.script : Text
+suswa.code.Command.internal.script =
+  Text.join
+    "\n"
+    [ "my ($dir, $folder, @c) = @ARGV;"
+    , "sub bad { open(my $n, '>', \"$dir/no\"); print $n $_[0]; close $n; exit 127 }"
+    , "delete @ENV{grep { /^(SUSWA|UNISON|UCM|RUNFILES)_/ } keys %ENV};"
+    , "setpgrp(0, 0); open(my $g, '>', \"$dir/group\"); print $g $$; close $g;"
+    , "chdir $folder or bad(\"there is no folder $folder\"); $ENV{PWD} = $folder;"
+    , "open(STDIN, '<', \"$dir/in\"); open(STDOUT, '>', \"$dir/out\"); open(STDERR, '>', \"$dir/err\");"
+    , "exec { $c[0] } @c; bad(\"$c[0] can't be started: $!\");"
+    ]
+
+{{
+Starts a program in the home folder and waits for its end. Raises if it can't
+be started. An exit code other than 0 is no failure.
+}}
+suswa.code.Command.run : Text -> [Text] ->{Exception, Command} Ran
+suswa.code.Command.run program arguments =
+  match Command.launch (Launch program arguments "" "") with
+    Right ran -> ran
+    Left why  -> pack.internal.fail why
+
+{{
+Runs a line in the shell, such as `ls -t | head`. Texts from elsewhere don't
+belong in it: use {{ docLink (docEmbedTermLink do Command.run) }} for those,
+since no shell reads them there.
+}}
+suswa.code.Command.shell : Text ->{Exception, Command} Ran
+suswa.code.Command.shell line = Command.run "/bin/zsh" ["-c", line]
+
+{{
+Starts a program and waits for its end, however long that takes. If `isStopped`
+becomes true, it is ended with all that it started: it gets 3 seconds for that,
+and then it is killed. What it writes goes to files, so it never waits for
+this; of each 1,000,000 bytes are read.
+
+It has the service's environment, without the service's own settings, which
+hold keys.
+}}
+suswa.code.Command.start :
+  '{IO} Boolean -> Text -> Launch ->{IO, Exception} Either Text Ran
+suswa.code.Command.start isStopped home l =
+  use FilePath exists
+  use Handle close
+  use Nat - >
+  testing.withDir
+    (dir ->
+      let
+        at name = dir Text.++ "/" Text.++ name
+        writeFileUtf8 (FilePath (at "in")) (Launch.input l)
+        folder =
+          if trim (Launch.folder l) === "" then home
+          else internal.place home (Launch.folder l)
+        (inp, out, err, p) =
+          Process.start
+            "/usr/bin/perl"
+            (["-e", Command.internal.script, dir, folder, Launch.program l]
+              List.++ Launch.arguments l)
+        use Text ++
+        close inp
+        close out
+        close err
+        signal name =
+          _ =
+            Process.call
+              "/bin/sh"
+              [ "-c"
+              , "/bin/kill -" ++ name ++ " -- \"-$(cat \"$1\")\" 2>/dev/null"
+              , "sh"
+              , at "group"
+              ]
+          ()
+        pause _ = concurrent.sleep (milliseconds +20)
+        end : Nat ->{IO, Exception} ()
+        end since = match exitCode p with
+          Some _ -> signal "KILL"
+          None   ->
+            if nowMillis() - since > 3000 then
+              signal "KILL"
+              Process.kill p
+            else
+              pause()
+              end since
+        wait : '{IO, Exception} Optional Nat
+        wait = do match exitCode p with
+          Some code -> Some code
+          None      ->
+            if isStopped() then
+              signal "TERM"
+              end nowMillis()
+              None
+            else
+              pause()
+              wait()
+        read name =
+          use Nat >=
+          most = 1000000
+          path = at name
+          if exists (FilePath path) then
+            (_, b) =
+              internal.finished
+                60
+                most
+                ["/usr/bin/iconv", "-c", "-f", "UTF-8", "-t", "UTF-8", path]
+            t = Optional.getOrElse "" (internal.utf8 most b)
+            if Bytes.size b >= most then t ++ "\n[the rest is left out]" else t
+          else ""
+        match wait() with
+          None -> Left "it was stopped"
+          Some code ->
+            if exists (FilePath (at "no")) then Left (read "no")
+            else Right (Ran code (read "out") (read "err")))
+
+{{
+What a program writes to its output. Raises with its errors if it can't be
+started or its exit code isn't 0.
+}}
+suswa.code.Command.text : Text -> [Text] ->{Exception, Command} Text
+suswa.code.Command.text program arguments =
+  use Ran code
+  use Text ++
+  ran = Command.run program arguments
+  if code ran === 0 then Ran.output ran
+  else
+    pack.internal.fail
+      (program
+        ++ " ended with code "
+        ++ Nat.toText (code ran)
+        ++ ": "
+        ++ Ran.errors ran)
+
+{{
+Compiles the source of a program that declares these `effects`: if it uses
+others, it isn't compiled. If it doesn't compile as it is, it is tried again
+with what is known from other languages rewritten ({repair.rewrite}), and then
+with the operators of `use` lines left to the types ({repair.freeOperators}).
+For an operator that is still ambiguous, the likely one is taken
+({repair.spaces}). `Right` with the source that compiled, the program for {{
+docLink (docEmbedTermLink do code.internal.load) }} and what was changed in it,
+or `Left` with what is wrong with it.
 }}
 suswa.code.compile :
-  Ucm
-  -> [Text]
-  -> Text
-  ->{IO, Exception} Either
-    Text
-    ( '{Exception,
-    Disk,
-    Web,
-    Memory,
-    Browser,
-    Files,
-    Codebase,
-    Output,
-    Knowledge} (),
-      [Text])
+  Ucm -> [Text] -> Text ->{IO, Exception} Either Text (Text, Bytes, [Text])
 suswa.code.compile ucm effects source =
   use Boolean not
   use List :+
   use Nat >
-  use Text ++ join
+  use Text join
   asIs = internal.asProgram source
   (rewritten, notes) = repair.rewrite asIs
   free = repair.freeOperators rewritten
   one text =
-    emitter = if List.contains "Disk" effects then "emitDisk" else "emit"
-    whole =
-      text
-        ++ "\n\nsuswaEmitProgram = suswa.code.internal."
-        ++ emitter
-        ++ " main\n"
+    may =
+      join
+        ", "
+        ([ "Exception"
+        , "Web"
+        , "Memory"
+        , "Browser"
+        , "Files"
+        , "Codebase"
+        , "Output"
+        , "Knowledge"
+        ]
+          List.++ effects)
+    row = "'{" Text.++ may Text.++ "} a"
+    emitted =
+      if List.isEmpty effects then
+        "suswaEmitProgram = suswa.code.internal.emit main\n"
+      else
+        "suswaDeclared : "
+          Text.++ row
+          Text.++ " -> "
+          Text.++ row
+          Text.++ "\nsuswaDeclared p = p\n\nsuswaEmitProgram = suswa.code.internal.emitAny (suswaDeclared main)\n"
+    whole = text Text.++ "\n\n" Text.++ emitted
     (result, answers) =
       internal.session
         ucm compileSeconds whole ["load source.u", "run suswaEmitProgram"]
@@ -168,8 +365,8 @@ suswa.code.compile ucm effects source =
             Right _ ->
               Left
                 ("It can't be run. "
-                  ++ join "\n" rest
-                  ++ "\nDon't write lines that start with --- or namespace.")
+                  Text.++ join "\n" rest
+                  Text.++ "\nDon't write lines that start with --- or namespace.")
         [] -> Left "UCM said nothing"
     else Right result
   freeNotes =
@@ -179,7 +376,7 @@ suswa.code.compile ucm effects source =
   ambiguous why = match splitOnText " is ambiguous" why with
     before +: (_ +: _) -> List.last (Text.words before)
     _                  -> None
-  likely : Nat -> Text -> Text ->{IO, Exception} Optional Bytes
+  likely : Nat -> Text -> Text ->{IO, Exception} Optional (Text, Bytes)
   likely n text why = match ambiguous why with
     Some op | n > 0 ->
       choose = cases
@@ -189,14 +386,15 @@ suswa.code.compile ucm effects source =
           if next === text then None
           else
             match one next with
-              Right bytes -> Some bytes
+              Right bytes -> Some (next, bytes)
               Left e      
                 | isSome (ambiguous e) -> likely (Nat.decrement n) next e
                 | otherwise            -> choose spaces
       choose (repair.spaces op)
     _       -> None
-  give bytes changes = Right (code.internal.load bytes, changes)
+  give text bytes changes = Right (text, bytes, changes)
   explain why =
+    use Text ++
     changed =
       if List.isEmpty notes then ""
       else
@@ -205,11 +403,12 @@ suswa.code.compile ucm effects source =
     Left (why ++ changed ++ adviceText asIs ++ hints ucm rewritten why)
   attempt text changes why next =
     match one text with
-      Right bytes -> give bytes changes
+      Right bytes -> give text bytes changes
       Left e ->
         match likely 5 text e with
-          Some bytes ->
+          Some (taken, bytes) ->
             give
+              taken
               bytes
               (changes
                 :+ "The compiler couldn't tell which operator is meant, so the likely one was taken. A local function that calculates needs its type on the line before it, such as go : Nat -> Text -> Text.")
@@ -229,15 +428,19 @@ suswa.code.compile ucm effects source =
 {{
 Runs a program in a thread of its own and does here what it asks for, with the
 caller's {type Codebase}, {type Knowledge}, {type Memory}, {type Web},
-{type Browser}, {type Files} and {type Disk}. If the person stops it, or it
-goes over a limit, the thread is killed. That stops a loop that never ends,
-which `Threads.timeout` can't, and no request is ever cut off in the middle,
-because none runs in that thread.
+{type Browser}, {type Files}, {type Disk} and {type Command}. If the person
+stops it, or it goes over a limit, the thread is killed. That stops a loop that
+never ends, which `Threads.timeout` can't, and no request is ever cut off in
+the middle, because none runs in that thread.
 
 `tell` hears what is being done for the program and how many requests that
-makes, and `isStopped` says whether the person stopped it. Without `disk`, a
-change to files ends the program: the compiler sees to that before, but a type
-can be gotten around.
+makes, and `isStopped` says whether the person stopped it. A change to files or
+a command that isn't in the `effects` ends the program: the compiler sees to
+that before, but a type can be gotten around.
+
+The {type IO} of a program that declares it happens in its own thread. So it
+can be cut off in the middle, and a thread that waits for the system may go on
+for a while. Nothing waits for that.
 
 `results` are those of the turn's earlier programs. Returns what the program
 said, and why it failed if it did.
@@ -246,20 +449,30 @@ suswa.code.execute :
   code.Limits
   -> (Text -> Nat ->{IO, Exception} ())
   -> '{IO} Boolean
-  -> Boolean
   -> [Text]
-  -> '{Exception,
+  -> [Text]
+  -> '{IO,
+  Exception,
   Disk,
   Web,
   Memory,
+  Command,
   Browser,
   Files,
   Codebase,
   Output,
   Knowledge} ()
-  ->{IO, Exception, Disk, Web, Memory, Browser, Files, Codebase, Knowledge} ( [internal.Piece],
-    Optional Failure)
-suswa.code.execute limits tell isStopped disk results program =
+  ->{IO,
+  Exception,
+  Disk,
+  Web,
+  Memory,
+  Command,
+  Browser,
+  Files,
+  Codebase,
+  Knowledge} ([internal.Piece], Optional Failure)
+suswa.code.execute limits tell isStopped effects results program =
   use Nat - >=
   use Optional fold
   use internal Event
@@ -268,10 +481,15 @@ suswa.code.execute limits tell isStopped disk results program =
   events = MVar.newEmpty()
   said : Ref {IO} [internal.Piece]
   said = IO.ref []
-  thread = concurrent.fork do internal.perform events said disk results program
+  thread = 
+    concurrent.fork do internal.perform events said effects results program
   stop : Failure ->{IO, Exception} Optional Failure
   stop e =
-    concurrent.kill thread
+    if List.contains "IO" effects then
+      concurrent.fork_ do
+        _ = kill.impl thread
+        ()
+    else concurrent.kill thread
     Some e
   say why = stop (Generic.failure why ())
   wait : Nat -> Optional Nat ->{IO, Exception} Either Text Event
@@ -290,8 +508,16 @@ suswa.code.execute limits tell isStopped disk results program =
   go :
     Optional Nat
     -> Nat
-    ->{IO, Exception, Disk, Web, Memory, Browser, Files, Codebase, Knowledge} Optional
-      Failure
+    ->{IO,
+    Exception,
+    Disk,
+    Web,
+    Memory,
+    Command,
+    Browser,
+    Files,
+    Codebase,
+    Knowledge} Optional Failure
   go left asked =
     use Nat + / toText
     use Optional getOrElse
@@ -325,12 +551,12 @@ suswa.code.execute limits tell isStopped disk results program =
 {{
 What the model is told about writing programs. `notes` says whether there are
 notes to search, `web` and `browser` whether there is access to the web, and
-`files` whether to the files on this Mac, and `disk` whether it may change
-them.
+`files` whether to the files on this Mac, `disk` whether it may change them,
+and `full` whether it may ask to start programs and to use {type IO}.
 }}
 suswa.code.instructions :
-  Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Text
-suswa.code.instructions notes web browser files disk =
+  Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Text
+suswa.code.instructions notes web browser files disk full =
   fenced t = "```unison\n" Text.++ t Text.++ "\n```\n"
   net =
     (if web then ["Web"] else []) List.++ (if browser then ["Browser"] else [])
@@ -376,7 +602,7 @@ suswa.code.instructions notes web browser files disk =
     (start
       List.++ List.map fenced (internal.examples notes web)
       List.++ rules
-      List.++ List.join (abilities notes web browser files disk))
+      List.++ List.join (abilities notes web browser files disk full))
 
 {{
 What a program may do, for the model: for each ability the lines about its
@@ -386,8 +612,8 @@ operations. {type Knowledge} is only there if there are notes to search, and
 change them.
 }}
 suswa.code.internal.abilities :
-  Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> [[Text]]
-suswa.code.internal.abilities notes web browser files disk =
+  Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> [[Text]]
+suswa.code.internal.abilities notes web browser files disk full =
   List.join
     [ [ [ "  Output.say : a ->{Output} ()   (shows a value besides the result, also if the program fails later)"
         , "  Output.whole : Text ->{Output} ()   (shows a long text that you have to read. Other results are cut at 20000 characters)"
@@ -443,6 +669,17 @@ suswa.code.internal.abilities notes web browser files disk =
           , "  Disk.copy and Disk.move : Text -> Text ->{Disk, Exception} ()   (from a path to a new path, which is the whole path with the name. Nothing may be there yet)"
           , "  Disk.trash : Text ->{Disk, Exception} ()   (moves a file or folder to the Trash)"
           , "  Disk.change : FileChange ->{Disk} Either Text Text   (one of these as a value, such as Disk.change (FileChange.Trash path). It doesn't fail)"
+          ]
+        ]
+      else []
+    , if full then
+        [ [ "  Command starts other programs on the person's Mac. Only a program that you run with \"effects\": \"Command\" may use it. The person reads it and has to allow it, so keep it short, do one thing, and look things up in a program without it first:"
+          , "  Command.text : Text -> [Text] ->{Command, Exception} Text   (what a program prints: its path or name and its arguments, such as Command.text \"git\" [\"-C\", \"/Users/ida/work\", \"status\"]. It fails if the program does)"
+          , "  Command.run : Text -> [Text] ->{Command, Exception} Ran   (the same, but an exit code isn't a failure. Ran.code : Ran -> Nat, Ran.output and Ran.errors : Ran -> Text)"
+          , "  Command.shell : Text ->{Command, Exception} Ran   (a line for the shell, such as \"ls -t | head\")"
+          , "  Command.launch : Launch ->{Command} Either Text Ran   (with a folder to start in and a text as input: Launch program arguments folder input)"
+          ]
+        , [ "  IO is all of Unison's base library: files, processes, sockets, the clock. Only a program that you run with \"effects\": \"IO\" may use it, and the person has to allow it too. Nothing checks what it does and nothing goes to the Trash, so take it only for what the other abilities can't do. For example nowMillis() is the time, and getEnv \"HOME\" the home folder. Show results with Output.say, since what it prints is lost."
           ]
         ]
       else []
@@ -612,16 +849,20 @@ suswa.code.internal.contract =
   , typeLink File
   , typeLink Disk
   , typeLink FileChange
+  , typeLink Command
+  , typeLink Launch
+  , typeLink Ran
   ]
 
 {{
-The effects that a call of `run` declares. `Left` if there is one that isn't
-known.
+The effects that a call of `run` declares, each with its usual name. `Left` if
+there is one that isn't known.
 }}
 suswa.code.internal.effectsOf : Json -> Either Text [Text]
 suswa.code.internal.effectsOf input =
+  use Either fold
   use Json Text
-  use List map size
+  use List filterMap size
   use Text ++
   names =
     match optionalArg "effects" input with
@@ -629,32 +870,39 @@ suswa.code.internal.effectsOf input =
       Some (Text t) -> Right (Text.split ?, t)
       Some (Array vs) ->
         texts =
-          List.filterMap
+          filterMap
             (cases
               Text t -> Some t
               _      -> None) vs
         if size texts === size vs then Right texts
         else Left "the argument \"effects\" must be a list of names"
       Some _ -> Left "the argument \"effects\" must be a list of names"
+  one n = match Text.toLowercase (trim n) with
+    "disk"    -> Right "Disk"
+    "command" -> Right "Command"
+    "process" -> Right "Command"
+    "io"      -> Right "IO"
+    _         -> Left n
   match names with
     Left why -> Left why
     Right ns ->
-      match List.filter (n -> n !== "Disk") (map trim ns) with
-        [] -> Right (distinct (map trim ns))
+      given = List.map one (List.filter (n -> trim n !== "") ns)
+      match filterMap (fold Some (_ -> None)) given with
+        [] -> Right (distinct (filterMap (fold (_ -> None) Some) given))
         n +: _ ->
           Left
             ("there is no effect "
-              ++ n
-              ++ ". Only Disk has to be declared, and the other abilities don't")
+              ++ trim n
+              ++ ". Only Disk, Command and IO have to be declared, and the other abilities don't")
 
 {{
-{{ docLink (docEmbedTermLink do emitDisk) }} for a program that doesn't declare
-that it changes files. That it does is a type error here.
+{{ docLink (docEmbedTermLink do emitAny) }} for a program that declares no
+effects. Using one is a type error here.
 }}
 suswa.code.internal.emit :
   '{Exception, Web, Memory, Browser, Files, Codebase, Output, Knowledge} a
   -> '{IO, Exception} ()
-suswa.code.internal.emit main = emitDisk main
+suswa.code.internal.emit main = emitAny main
 
 {{
 Runs in the compiler's session: writes the program with the code of all it uses
@@ -662,17 +910,29 @@ to the file `result`. The type of its argument is what a program may do. An
 ability that isn't in it is a type error. Its result can have any type, and is
 said last.
 }}
-suswa.code.internal.emitDisk :
-  '{Exception, Disk, Web, Memory, Browser, Files, Codebase, Output, Knowledge} a
+suswa.code.internal.emitAny :
+  '{IO,
+  Exception,
+  Disk,
+  Web,
+  Memory,
+  Command,
+  Browser,
+  Files,
+  Codebase,
+  Output,
+  Knowledge} a
   -> '{IO, Exception} ()
-suswa.code.internal.emitDisk main =
+suswa.code.internal.emitAny main =
   do
     use Value value
     program :
-      '{Exception,
+      '{IO,
+      Exception,
       Disk,
       Web,
       Memory,
+      Command,
       Browser,
       Files,
       Codebase,
@@ -772,6 +1032,26 @@ suswa.code.internal.found answer =
   List.foldLeft add [] (Text.lines answer)
 
 {{
+Whether a source has characters that aren't seen, or that show the text in
+another order than it has. The person couldn't judge it then.
+}}
+suswa.code.internal.hidden : Text -> Boolean
+suswa.code.internal.hidden source =
+  odd ch =
+    use Nat < <= >=
+    n = Char.toNat ch
+    n < 32 && n !== 10 && n !== 9 || n >= 127 && n < 161 || n === 173
+      || n >= 8203 && n <= 8207
+      || n >= 8232
+        && n <= 8238
+      || n >= 8288
+        && n <= 8303
+      || n === 65279
+      || n >= 917504
+        && n <= 921599
+  List.any odd (toCharList source)
+
+{{
 Signatures that may help with an error: of the names on the lines it is about.
 Empty if there are none.
 }}
@@ -838,19 +1118,25 @@ definition's hash has to be that of its code, and nothing that the program uses
 may be one of the runtime's operations with side effects, such as {type IO} and
 calls of C functions. The runtime counts writing a value as text among them,
 which is allowed.
+
+With `io`, for a program that declares {type IO} and was approved, the
+operations of the runtime are allowed.
 }}
 suswa.code.internal.load :
-  Bytes
-  ->{IO, Exception} '{Exception,
+  Boolean
+  -> Bytes
+  ->{IO, Exception} '{IO,
+  Exception,
   Disk,
   Web,
   Memory,
+  Command,
   Browser,
   Files,
   Codebase,
   Output,
   Knowledge} ()
-suswa.code.internal.load bytes =
+suswa.code.internal.load io bytes =
   use Link Term
   use List map
   use Text ++
@@ -877,13 +1163,15 @@ suswa.code.internal.load bytes =
     [] -> ()
     ls -> no ("code is missing: " ++ names ls)
   v = Value.deserialize value
-  match validateSandboxed [termLink toDebugText.impl] v with
-    Right [] -> ()
-    Right ls ->
-      no
-        ("refused, because it uses operations that a program may not: "
-          ++ names ls)
-    Left ls -> no ("code is missing: " ++ names ls)
+  if io then ()
+  else
+    match validateSandboxed [termLink toDebugText.impl] v with
+      Right [] -> ()
+      Right ls ->
+        no
+          ("refused, because it uses operations that a program may not: "
+            ++ names ls)
+      Left ls -> no ("code is missing: " ++ names ls)
   loaded (load v)
 
 {{
@@ -990,19 +1278,22 @@ its end. What it says goes into `said`.
 suswa.code.internal.perform :
   MVar internal.Event
   -> Ref {IO} [internal.Piece]
-  -> Boolean
   -> [Text]
-  -> '{Exception,
+  -> [Text]
+  -> '{IO,
+  Exception,
   Disk,
   Web,
   Memory,
+  Command,
   Browser,
   Files,
   Codebase,
   Output,
   Knowledge} ()
   ->{IO} ()
-suswa.code.internal.perform events said disk results program =
+suswa.code.internal.perform events said effects results program =
+  use List contains
   run : '{IO, Exception} ()
   run =
     do
@@ -1012,8 +1303,10 @@ suswa.code.internal.perform events said disk results program =
             handle
               handle
                 handle
-                  handle handle program() with perform.output said results
-                  with perform.disk events disk
+                  handle
+                    handle handle program() with perform.output said results
+                    with disk events (contains "Disk" effects)
+                  with perform.command events (contains "Command" effects)
                 with codebase events
               with perform.files events
             with perform.knowledge events
@@ -1031,7 +1324,16 @@ it gives. If it fails, the turn ends the program.
 suswa.code.internal.perform.ask :
   MVar internal.Event
   -> Text
-  -> '{IO, Exception, Disk, Web, Memory, Browser, Files, Codebase, Knowledge} a
+  -> '{IO,
+  Exception,
+  Disk,
+  Web,
+  Memory,
+  Command,
+  Browser,
+  Files,
+  Codebase,
+  Knowledge} a
   ->{IO, Exception} a
 suswa.code.internal.perform.ask events what work =
   use MVar put
@@ -1068,6 +1370,21 @@ suswa.code.internal.perform.codebase events = cases
     r = perform.ask events "Codebase.typecheck" do Codebase.typecheck q
     handle resume r with suswa.code.internal.perform.codebase events
 
+suswa.code.internal.perform.command :
+  MVar internal.Event
+  -> Boolean
+  -> abilities.Request {Command} a
+  ->{IO, Exception} a
+suswa.code.internal.perform.command events declared = cases
+  { a } -> a
+  { Command.launch l -> resume } ->
+    use Text ++
+    r =
+      if declared then
+        perform.ask events ("Command: " ++ Launch.toText l) do Command.launch l
+      else pack.internal.fail (undeclared "Command")
+    handle resume r with suswa.code.internal.perform.command events declared
+
 suswa.code.internal.perform.disk :
   MVar internal.Event
   -> Boolean
@@ -1080,7 +1397,7 @@ suswa.code.internal.perform.disk events declared = cases
     r =
       if declared then
         perform.ask events ("Disk: " ++ FileChange.toText c) do Disk.change c
-      else pack.internal.fail undeclared
+      else pack.internal.fail (undeclared "Disk")
     handle resume r with suswa.code.internal.perform.disk events declared
 
 suswa.code.internal.perform.files :
@@ -1313,9 +1630,21 @@ suswa.code.internal.tidy t =
   lines = dropWhile isBlank (Text.lines t)
   Text.join "\n" (reverse (dropWhile isBlank (reverse lines)))
 
-suswa.code.internal.undeclared : Text
-suswa.code.internal.undeclared =
-  "this program changes files with Disk, and that has to be declared. If the change is what the person wants, call run again with \"effects\": \"Disk\""
+{{
+What to say of an ability that a program uses without having declared it.
+}}
+suswa.code.internal.undeclared : Text -> Text
+suswa.code.internal.undeclared effect =
+  use Text ++
+  does = match effect with
+    "Disk"    -> "changes files with Disk"
+    "Command" -> "starts other programs with Command"
+    _         -> "uses " ++ effect
+  "this program "
+    ++ does
+    ++ ", and that has to be declared. If that is what the person wants, call run again with \"effects\": \""
+    ++ effect
+    ++ "\""
 
 {{
 A line without what is between double quotes.
@@ -1328,6 +1657,15 @@ suswa.code.internal.withoutTexts line =
     (List.map
       Tuple.at1
       (List.filter (cases (_, i) -> Nat.isEven i) (List.indexed parts)))
+
+{{
+The program and its arguments on one line.
+}}
+suswa.code.Launch.toText : Launch -> Text
+suswa.code.Launch.toText l =
+  use List +:
+  use Text join
+  join " " (Text.lines (join " " (Launch.program l +: Launch.arguments l)))
 
 suswa.code.Limits.default : code.Limits
 suswa.code.Limits.default = Limits {millis: None, requests: None}
@@ -2378,6 +2716,27 @@ test> suswa.code.tests.checked =
       (Left "  source.u:1:1\n  bad")
     ensure (Either.isLeft (checked ""))
 
+test> suswa.code.tests.effects = 
+  test.verify do
+    use Json object text
+    use Text ++
+    use test ensureEqual
+    of t = effectsOf (object [("effects", text t)])
+    ensureEqual (of "Disk, process ,IO") (Right ["Disk", "Command", "IO"])
+    ensureEqual (of "") (Right [])
+    ensureEqual (effectsOf (object [])) (Right [])
+    ensureEqual
+      (effectsOf (object [("effects", Json.array [text "IO", text "io"])]))
+      (Right ["IO"])
+    ensure (Either.isLeft (of "Disk, Web"))
+    ensureEqual (hidden "a = \"Grüße 🙂\"\n\tb") false
+    ensureEqual
+      (List.all
+        (n ->
+          hidden ("a" ++ Optional.fold (do "") Char.toText (Char.fromNat n)))
+        [8238, 8203, 8294, 13, 27, 65279])
+      true
+
 test> suswa.code.tests.errorNames = test.verify do
   use test ensureEqual
   source =
@@ -2404,12 +2763,17 @@ suswa.code.tests.io.execute =
   do
     test.verify do
       use Codebase find
+      use Command start
+      use Either isLeft
+      use IO catchAll ref
       use Nat + - <
       use Output earlier say
+      use Ref read write
       use Text ++
+      use concurrent fork_ sleep
       use test ensureEqual raiseFailure
       limits = Limits {millis: Some 500, requests: Some 5}
-      result program = outcome limits (do false) false program
+      result program = outcome limits (do false) [] program
       says part = cases
         Left e  -> ensure (Text.contains part e)
         Right t -> raiseFailure ("it ended with " ++ t) ()
@@ -2433,7 +2797,7 @@ suswa.code.tests.io.execute =
           say "first"
           raiseGeneric "mine" ())
       says "no such name" (result do say (Codebase.view "x"))
-      ensure (Either.isLeft (result do bug "broken"))
+      ensure (isLeft (result do bug "broken"))
       spin : Nat -> Nat
       spin n = if n === 0 then 0 else spin (n + 1)
       t0 = nowMillis()
@@ -2441,13 +2805,13 @@ suswa.code.tests.io.execute =
       ensure (nowMillis() - t0 < 5000)
       endless = Limits {millis: None, requests: None}
       t1 = nowMillis()
-      flag = IO.ref false
-      stopping = do Ref.read flag
-      concurrent.fork_ do
-        _ = IO.catchAll do concurrent.sleep (milliseconds +700)
-        Ref.write flag true
+      flag = ref false
+      stopping = do read flag
+      fork_ do
+        _ = catchAll do sleep (milliseconds +700)
+        write flag true
       match 
-        outcome endless stopping false do
+        outcome endless stopping [] do
           say "begun"
           say (spin 1)
        with
@@ -2456,9 +2820,39 @@ suswa.code.tests.io.execute =
       ensure (nowMillis() - t1 < 5000)
       says "has to be declared" (result do trash "/a")
       ensureEqual
-        (outcome limits (do false) true do
+        (outcome limits (do false) ["Disk"] do
           trash "/a"
           say "gone") (Right "gone")
+      says
+        "\"effects\": \"Command\"" (result do
+          _ = Command.run "ls" []
+          ())
+      ensureEqual
+        (outcome limits (do false) ["Command"] do
+          say (Command.text "ls" ["-l"]))
+        (Right "ls -l")
+      nothing = do false
+      ran l = start nothing "/tmp" l
+      ensureEqual
+        (ran (Launch "sh" ["-c", "cat; echo no >&2; exit 3"] "" "Käse"))
+        (Right (Ran 3 "Käse" "no\n"))
+      ensureEqual
+        (ran (Launch "/bin/pwd" [] "/usr/bin" ""))
+        (Right (Ran 0 "/usr/bin\n" ""))
+      ensure (isLeft (ran (Launch "/no/such" [] "" "")))
+      ensure (isLeft (ran (Launch "ls" [] "/no/such" "")))
+      begun = nowMillis()
+      late = ref false
+      fork_ do
+        _ = catchAll do sleep (milliseconds +500)
+        write late true
+      ensureEqual
+        (start
+          (do read late)
+          "/tmp"
+          (Launch "sh" ["-c", "sleep 60 & sleep 60"] "" ""))
+        (Left "it was stopped")
+      ensure (nowMillis() - begun < 5000)
       many : Nat ->{Codebase} ()
       many n =
         _ = docs "x"
@@ -2470,11 +2864,8 @@ suswa.code.tests.io.execute =
         talk (n + 1)
       says
         "it said more than"
-        (outcome
-          (Limits {millis: Some 5000, requests: Some 5})
-          (do false)
-          false
-          do talk 0)
+        (outcome (Limits {millis: Some 5000, requests: Some 5}) (do false) [] do
+          talk 0)
 
 suswa.code.tests.memory.doc = {{
 A program's view of the memory: the lines under a line, all messages under it,
@@ -2525,18 +2916,20 @@ and if it failed the reason after that.
 suswa.code.tests.outcome :
   code.Limits
   -> '{IO} Boolean
-  -> Boolean
-  -> '{Exception,
+  -> [Text]
+  -> '{IO,
+  Exception,
   Disk,
   Web,
   Memory,
+  Command,
   Browser,
   Files,
   Codebase,
   Output,
   Knowledge} ()
   ->{IO} Either Text Text
-suswa.code.tests.outcome limits isStopped disk program =
+suswa.code.tests.outcome limits isStopped effects program =
   use Failure message
   use List :+
   use Text ++ join
@@ -2569,8 +2962,9 @@ suswa.code.tests.outcome limits isStopped disk program =
               handle
                 handle
                   Disk.run (c -> Right (FileChange.toText c)) do
-                    code.execute
-                      limits (_ _ -> ()) isStopped disk ["before"] program
+                    Command.answer (l -> Right (Ran 0 (Launch.toText l) "")) do
+                      code.execute
+                        limits (_ _ -> ()) isStopped effects ["before"] program
                 with answering
               with remembering
   match IO.catchAll run with
@@ -2609,19 +3003,26 @@ test> suswa.code.tests.shownPieces = test.verify do
 
 {{
 The tool that runs programs. `results` has the results of the turn's programs
-so far, and `watch` hears of a program when it starts, for each thing it asks
-for, and with `None` at its end.
+so far, and `watch` hears of a program when it is there, when it starts, for
+each thing it asks for, and with `None` at its end.
 
 A program changes nothing but the agent's own memory, unless its call declares
 an effect. Then the call is one that {Acts}, so it isn't repeated when its turn
-is started again. The only effect is `Disk`. It is there if `closed` is, which
-has the folders where nothing is changed ({suswa.files.Disk.apply}). What a
-program changed stands at the end of its result, also if it failed or was
-stopped.
+is started again.
+
+* `Disk` is there if `closed` is, which has the folders where nothing is
+  changed ({suswa.files.Disk.apply}).
+* `Command` ({type Command}) and {type IO} are there with `full`. The person
+  has to allow each program that declares one of them, after it is compiled and
+  before anything of it runs. They see the source that was compiled.
+
+What a program changed and started stands at the end of its result, also if it
+failed or was stopped, but not what it did with {type IO}.
 }}
 suswa.code.tool :
   Ucm
   -> Optional [Text]
+  -> Boolean
   -> (Optional Underway ->{IO, Exception} ())
   -> Ref {IO} [Text]
   -> TurnConfig
@@ -2629,28 +3030,34 @@ suswa.code.tool :
   -> TurnId
   ->{IO} tools.Tool
     {g, IO, Exception, Web, MemStore, Relay, Browser, Files, Knowledge}
-suswa.code.tool ucm closed watch results cfg chat t =
+suswa.code.tool ucm closed full watch results cfg chat t =
   use Failure message
-  use IO ref
-  use List :+
+  use IO catchAll ref
+  use List :+ map
   use Ref read write
-  use Text ++ take
+  use Text join
+  use internal home
   use pack.internal fail
   most = 20000
   changed : Ref {IO} [Text]
   changed = ref []
+  launched : Ref {IO} [Text]
+  launched = ref []
   finish :
     [Text] -> [internal.Piece] -> Optional Failure ->{IO, Exception} Text
   finish changes said failed =
-    use List map
-    use Text join
+    use Text ++
+    listed what = cases
+      [] -> ""
+      done ->
+        "\n\n["
+          ++ what
+          ++ ":\n"
+          ++ join "\n" (map (d -> "- " ++ d) done)
+          ++ "]"
     disk =
-      match read changed with
-        [] -> ""
-        done ->
-          "\n\n[Changed on the disk:\n"
-            ++ join "\n" (map (d -> "- " ++ d) done)
-            ++ "]"
+      listed "Changed on the disk" (read changed)
+        ++ listed "Programs that were started" (List.take 100 (read launched))
     earlier = read results
     number = Nat.increment (List.size earlier)
     write results (earlier :+ join "\n" (map Piece.text said))
@@ -2667,12 +3074,11 @@ suswa.code.tool ucm closed watch results cfg chat t =
         before =
           if Text.isEmpty shown then ""
           else "It said this and then failed:\n" ++ shown ++ "\n\n"
-        fail (rewritten ++ before ++ take most (message e) ++ disk)
+        fail (rewritten ++ before ++ Text.take most (message e) ++ disk)
   change c =
     r =
-      match IO.catchAll do
-        Disk.apply
-          internal.home() (Optional.getOrElse [] closed) (p -> trashed p) c with
+      match catchAll do
+        Disk.apply home() (Optional.getOrElse [] closed) (p -> trashed p) c with
         Right r -> r
         Left e  -> Left (message e)
     match r with
@@ -2683,41 +3089,93 @@ suswa.code.tool ucm closed watch results cfg chat t =
     Json
     ->{g, IO, Exception, Web, MemStore, Relay, Browser, Files, Knowledge} Text
   go input =
+    use Boolean not
+    use Text take
     source = textArg "source" input
     effects = match effectsOf input with
       Right es -> es
       Left why -> fail why
-    disk = List.contains "Disk" effects
-    if disk && isNone closed then
-      fail "this service may not change files, so there is no Disk"
-    else ()
+    has e = List.contains e effects
+    asks = has "Command" || has "IO"
+    offered =
+      (if isSome closed then ["Disk"] else [])
+        List.++ (if full then ["Command", "IO"] else [])
+    match List.find (e -> not (List.contains e offered)) effects with
+      Some e -> fail ("this service doesn't allow " Text.++ e)
+      None   -> ()
     write changed []
+    write launched []
     match compile ucm effects source with
       Left why ->
+        use Text ++
+        missing e =
+          not (has e) && Text.contains e (if e === "IO" then why else source)
         hint =
-          if Boolean.not disk && isSome closed && Text.contains "Disk" source then
-            "\n\nIf that is because " ++ undeclared ++ "."
-          else ""
+          join
+            ""
+            (map
+              (e -> "\n\nIf that is because " ++ undeclared e ++ ".")
+              (List.filter missing offered))
         fail
           (take most ("It doesn't compile, so nothing ran.\n\n" ++ why)
             ++ hint)
-      Right (program, changes) ->
+      Right (compiled, bytes, changes) ->
+        if asks && hidden compiled then
+          fail
+            "The person has to read this program, and it has characters that can't be seen. Write it without them."
+        else ()
         stop = ref false
+        allowed = ref false
         started = nowMillis()
-        tell what n = watch (Some (Underway started effects what n stop))
+        state begun what n =
+          watch
+            (Some (Underway started begun compiled effects what n stop allowed))
+        decided : '{IO, Exception} Boolean
+        decided = do
+          if read stop then false
+          else
+            if read allowed then true
+            else
+              concurrent.sleep (milliseconds +50)
+              decided()
+        if asks then
+          state None "" 0
+          if decided() then ()
+          else
+            watch None
+            fail
+              "The person didn't allow this program, so nothing of it ran. Don't try the same in another way. Say what it was for, and ask what they want instead."
+        else ()
+        begun = Some nowMillis()
+        tell what n = state begun what n
         tell "" 0
+        start l =
+          use Text ++
+          r = match catchAll do Command.start (do read stop) home() l with
+            Right r -> r
+            Left e  -> Left (message e)
+          end = match r with
+            Right ran -> "code " ++ Nat.toText (Ran.code ran)
+            Left why  -> why
+          write
+            launched
+            (read launched
+              :+ (take 300 (Launch.toText l) ++ " (" ++ take 300 end ++ ")"))
+          r
         r = 
           catch do
+            program = code.internal.load (has "IO") bytes
             Memory.run cfg chat t do
               Ucm.run ucm do
                 Disk.run (c -> change c) do
-                  code.execute
-                    Limits.default
-                    tell
-                    (do read stop)
-                    disk
-                    (read results)
-                    program
+                  Command.answer (l -> start l) do
+                    code.execute
+                      Limits.default
+                      tell
+                      (do read stop)
+                      effects
+                      (read results)
+                      program
         watch None
         match r with
           Right (said, failed) -> finish changes said failed
@@ -2726,11 +3184,21 @@ suswa.code.tool ucm closed watch results cfg chat t =
     Right (_ +: _) -> Acts
     _              -> Reads
   tools.Tool.Tool
-    {effect: effect, most: None, run: go, spec: toolSpec (isSome closed)}
+    {effect: effect, most: None, run: go, spec: toolSpec (isSome closed) full}
 
-suswa.code.toolSpec : Boolean -> ToolSpec
-suswa.code.toolSpec disk =
-  use List ++
+suswa.code.toolSpec : Boolean -> Boolean -> ToolSpec
+suswa.code.toolSpec disk full =
+  kinds =
+    (if disk then ["Disk (it changes files on the person's Mac)"] else [])
+      List.++ (if full then
+        [ "Command (it starts other programs)"
+        , "IO (it does something that no other ability can)"
+        ]
+      else [])
+  asked =
+    if full then
+      ". Before a program with Command or IO runs, the person reads it and has to allow it"
+    else ""
   ToolSpec
     "run"
     "Compile and run a Unison program and return its result. What it may do are the abilities Exception, Output, Memory, Knowledge, Web, Browser, Files and Codebase. The result, or the compiler's errors, come back to you."
@@ -2741,10 +3209,12 @@ suswa.code.toolSpec disk =
         , true
         )
       ]
-        ++ (if disk then
+        List.++ (if Boolean.not (List.isEmpty kinds) then
           [ ( "effects"
             , "string"
-            , "What the program changes, if it does. The only one is Disk: the program changes files on the person's Mac"
+            , "What the program does besides looking things up, with commas between: "
+                Text.++ Text.join ", " kinds
+                Text.++ asked
             , false
             )
           ]
