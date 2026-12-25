@@ -80,7 +80,7 @@ install() {
     echo "Something already listens on port 8790. Stop it first." >&2
     exit 1
   fi
-  rm -rf "$app" "$app.old" # an older copy may not fit the new agent
+  rm -rf "$app" "$app.old" "$app.started" # an older copy may not fit the new agent
   mv "$app.new" "$app"
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
   cat >"$plist" <<EOF
@@ -124,6 +124,25 @@ loaded() {
   }
 }
 
+# Whether a process has its working directory in this copy.
+in_use() {
+  local dirs
+  dirs="$(lsof -a -u "$(id -u)" -d cwd -Fn 2>/dev/null || true)"
+  [[ $'\n'"$dirs" == *$'\n'"n$1/"* ]]
+}
+
+# Removes the copy from before the last update. A swap leaves the process in the
+# directory that it started in, and it can't start git or anything else without
+# one, so that copy is kept as $app.started until the process has ended.
+remove_old() {
+  in_use "$app.started" || rm -rf "$app.started"
+  if in_use "$app.old"; then
+    mv "$app.old" "$app.started"
+  else
+    rm -rf "$app.old"
+  fi
+}
+
 update() {
   local program
   loaded
@@ -137,7 +156,7 @@ update() {
   fi
   # The new copy goes where the old one was before the swap, so that the version
   # that is swapped in names the same paths as after a restart.
-  rm -rf "$app.old"
+  remove_old
   mv "$app" "$app.old"
   mv "$app.new" "$app"
   # With the agent's environment, not this shell's: the same settings as after a
@@ -173,7 +192,7 @@ case "${1:-}" in
   rollback) rollback ;;
   uninstall)
     unload
-    rm -rf "$plist" "$app" "$app.new" "$app.old"
+    rm -rf "$plist" "$app" "$app.new" "$app.old" "$app.started"
     echo "Removed $label"
     ;;
   *) usage ;;
