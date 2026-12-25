@@ -2,34 +2,46 @@ load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//rules_unison:defs.bzl", "unison_codebase", "unison_database", "unison_mcp", "unison_ucm")
 
-# The Unison codebase (SQLite, the source of truth) with the UCM project `suswa`.
+# The Unison code. It is hosted on Unison Share, and share.lock pins the state
+# that belongs to each git commit. `live/` is the local codebase (SQLite, not in
+# git) that everyone on this machine works in.
 
 package(default_visibility = ["//visibility:public"])
 
-_DB = ".unison/v2/unison.sqlite3"
-
 exports_files([
-    _DB,
     "copy_shared.sh",
+    "share.lock",
 ])
 
-# While UCM (or the MCP server) has the codebase open, recent writes live in the
-# SQLite write-ahead log. Include it so Bazel sees the live state.
-_WAL = glob([".unison/v2/unison.sqlite3-wal"], allow_empty = True)
-
-# The UCM branch that everything is built from. To test one before it is merged:
-#   bazel test //... --//codebase:branch=my-topic
+# Everything is built from the pinned code. To test a branch of the live codebase:
+#   bazel test //... --//codebase:live=my-topic
 string_flag(
-    name = "branch",
-    build_setting_default = "main",
+    name = "live",
+    build_setting_default = "",
+)
+
+config_setting(
+    name = "pinned",
+    flag_values = {":live": ""},
+)
+
+alias(
+    name = "suswa",
+    actual = select({
+        ":pinned": "@suswa_share//:codebase",
+        "//conditions:default": ":suswa_live",
+    }),
 )
 
 unison_codebase(
-    name = "suswa",
-    branch_flag = ":branch",
-    db = _DB,
-    srcs = _WAL,
+    name = "suswa_live",
+    # While UCM has the codebase open, recent writes live in the write-ahead log.
+    # Include it so Bazel sees the live state.
+    srcs = glob(["live/.unison/v2/unison.sqlite3-wal"], allow_empty = True),
+    branch_flag = ":live",
+    db = "live/.unison/v2/unison.sqlite3",
     project = "suswa",
+    tags = ["manual"],  # there is none in CI
 )
 
 # What the agent's programs are compiled against (CONTRACT-4L.md, "Code").
@@ -42,7 +54,7 @@ unison_database(
 # worktrees use the main checkout's codebase, and work on UCM branches in it.
 unison_mcp(
     name = "mcp",
-    codebase = ":suswa",
+    codebase = ":suswa_live",
     share_with_worktrees = True,
 )
 
@@ -50,12 +62,23 @@ unison_mcp(
 #   bazel run //codebase:ucm -- -p suswa/main
 unison_ucm(
     name = "ucm",
-    codebase = ":suswa",
+    codebase = ":suswa_live",
     share_with_worktrees = True,
 )
 
-# Bazel builds from the checkout's own copy. In a worktree, this brings that copy
-# up to the shared codebase, to test there: `bazel run //codebase:copy_shared`.
+# Creates the live codebase in a new clone, from Unison Share.
+sh_binary(
+    name = "setup",
+    srcs = ["setup.sh"],
+    args = ["$(rootpath //rules_unison:ucm)"],
+    data = [
+        "share.lock",
+        "//rules_unison:ucm",
+    ],
+)
+
+# To test a live branch in a worktree, Bazel needs a copy of the codebase there:
+#   bazel run //codebase:copy_shared
 sh_binary(
     name = "copy_shared",
     srcs = ["copy_shared.sh"],

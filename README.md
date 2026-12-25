@@ -57,18 +57,22 @@ Which language to use for what is in [AGENTS.md](AGENTS.md).
 
 ## Change the code
 
-The SQLite codebase in `codebase/` is the source of truth; `src/unison/` is a
-text export of it, one file per namespace, for reading and search. The
-pre-commit hook (`tools/git/install.sh`) regenerates it. Use the pinned UCM, since an older one can't open a
-codebase that a newer one has migrated.
+The Unison code is on [Unison Share](https://share.unison-lang.org/@jastice/suswa),
+and `codebase/share.lock` pins the hash that belongs to each git commit. Bazel fetches
+it; while the projects are private, that needs a login (`auth.login` in UCM).
+`src/unison/` is a text export, one file per namespace, for reading and search.
 
 ```sh
+tools/git/install.sh      # once per clone: the pre-commit hook
+bazel run //codebase:setup                  # once: a local codebase to work in, from Share
 bazel run //codebase:ucm -- -p suswa/main   # one at a time; MCP servers can run beside it
-bazel run //:src_update   # refresh the export after a change
-tools/git/install.sh      # once per clone: git hooks and the codebase merge driver
+bazel test //... --//codebase:live=main     # test the local codebase instead of the pin
 ```
 
-All git worktrees use the main checkout's codebase, with UCM branches for work in
+The pre-commit hook pushes new Unison code to Share, and adds its pin and export to
+the commit.
+
+All git worktrees use the main checkout's local codebase, with UCM branches for work in
 progress. [AGENTS.md](AGENTS.md#changing-the-code) has the rules.
 
 Agents get UCM's MCP server through `.mcp.json`, and the project's skills with
@@ -78,12 +82,12 @@ Agents get UCM's MCP server through `.mcp.json`, and the project's skills with
 
 | Path | What |
 |---|---|
-| `codebase/`, `src/` | The Unison code and its text export |
+| `codebase/`, `src/` | The pin of the Unison code, the local codebase, and the text export |
 | `local/` | The local service's scripts and settings |
 | `web/` | The web page's HTML shell and style sheet; the page itself is Unison (`suswa.web`) |
 | `third_party/` | The ds4 model server's build |
 | `rules_unison/` | Bazel rules for Unison codebases |
-| `tools/git/` | Pre-commit hook and UCM merge driver |
+| `tools/git/` | Pre-commit hook, which pushes to Unison Share |
 | `agent/` | Agent skills |
 | `docs/` | How the parts work |
 | `worker/`, `deploy/` | The hosted harness: Cloudflare Worker and host deployment |
@@ -100,7 +104,7 @@ The project was called agentmem; some deployment names still are.
 
 ## License
 
-[Apache 2.0](LICENSE). Libraries stored in the codebase keep their own terms:
+[Apache 2.0](LICENSE). Libraries that the Unison code includes keep their own terms:
 [THIRD_PARTY.md](THIRD_PARTY.md).
 
 The photo of Mount Suswa

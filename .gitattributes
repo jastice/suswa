@@ -1,5 +1,2 @@
-# UCM codebases are merged by UCM, not as text (driver: tools/git/install.sh).
-*.sqlite3 merge=unison -diff
-
 # GitHub doesn't know Unison yet; highlight it as Haskell, the nearest match.
 *.u linguist-language=Haskell

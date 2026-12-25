@@ -1,20 +1,12 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 sh_test(
-    name = "merge_codebase_test",
-    srcs = ["merge_codebase_test.sh"],
-    data = [
-        "merge-codebase.sh",
-        "//rules_unison:ucm",
-    ],
-)
-
-sh_test(
     name = "shared_codebase_test",
     size = "small",
     srcs = ["shared_codebase_test.sh"],
     data = [
         "hooks/pre-commit",
+        "push-codebase.sh",
         "//codebase:copy_shared.sh",
     ],
 )

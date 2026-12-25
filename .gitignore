@@ -5,11 +5,10 @@
 .codex
 .unisonHistory
 
-# UCM runtime state inside committed codebases
-unison.lockfile
-*.sqlite3-wal
-*.sqlite3-shm
-*.sqlite3.v[0-9]*
+# The local codebase. Unison Share has what is in git's history (codebase/share.lock).
+/codebase/.unison
+/codebase/live
+/codebase/live.new
 
 # UCM scratch buffers (written by `edit`, `edit.namespace`, merge conflicts)
 scratch.u

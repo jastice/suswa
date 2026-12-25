@@ -608,8 +608,8 @@ unison_program_test(
     main = "suswa.mcp.demo.check",
 )
 
-# Reviewable text export of the codebase. The SQLite codebase is the source of
-# truth; `bazel run :src_update` refreshes src/unison, `:src_test` checks it.
+# Reviewable text export of the codebase, which is on Unison Share.
+# `bazel run :src_update` refreshes src/unison, `:src_test` checks it.
 unison_source(
     name = "src",
     codebase = "//codebase:suswa",

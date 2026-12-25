@@ -30,8 +30,13 @@ for every language and for tests as much as for the rest.
 
 ## Changing the code
 
-All Unison code is in one codebase: the main checkout's `codebase/`. The MCP
-server and `bazel run //codebase:ucm` open it from every git worktree too.
+The Unison code is hosted on Unison Share: `@jastice/suswa`, and our copies of its
+libraries, `@jastice/warp` and `@jastice/proscenium`. `codebase/share.lock` pins the
+hash of each that belongs to a git commit, and Bazel builds from that pin.
+
+You change it in the live codebase, `codebase/live/` in the main checkout, which is
+not in git. The MCP server and `bazel run //codebase:ucm` open it from every git
+worktree too. `bazel run //codebase:setup` creates it in a new clone.
 
 * **Always name the branch** in UCM commands: `suswa/my-topic> update`, never
   `> update`. The current branch is stored in the codebase, so another agent can
@@ -41,13 +46,16 @@ server and `bazel run //codebase:ucm` open it from every git worktree too.
 * **Anything longer** gets a UCM branch: `suswa/main> branch my-topic`. Merge often
   in both directions, which takes about a second while the branches are close:
   `suswa/my-topic> merge /main`, then `suswa/main> merge /my-topic`, then delete it.
-* **Test a branch** in the main checkout with
-  `bazel test //... --//codebase:branch=my-topic`. In a worktree, first run
-  `bazel run //codebase:copy_shared`, since Bazel reads the checkout's own copy.
-* **Only the main checkout commits `codebase/` and `src/`.** Such a commit has
-  everything in the codebase, so `suswa/main` must always be fit to commit. In a
-  worktree the pre-commit hook refuses it. Change other files there, and commit the
-  codebase together with them if they depend on each other.
+* **Test before you commit.** `bazel test //...` alone tests the pinned code. For the
+  live code, name its branch: `bazel test //... --//codebase:live=main`, or
+  `=my-topic`. In a worktree, first run `bazel run //codebase:copy_shared`. There
+  `//:src_test` fails, since `src/` is the export of the pinned code.
+* **Every commit in the main checkout takes `suswa/main` along**, and `main` of the
+  other two. The pre-commit hook pushes what is new to Share, moves the pin and
+  refreshes `src/`. So `main` must always be fit to commit. A worktree commits other
+  files only.
+* **Never rewrite `main`'s history on Share** (`push.force`, `squash`): older commits
+  pin hashes in it.
 
-The codebase in `codebase/` is the source of truth. `src/unison/` is its export:
-refresh it with `bazel run //:src_update` and don't edit it by hand.
+`src/unison/` is an export for reading and search, which the hook refreshes. Don't
+edit it by hand.

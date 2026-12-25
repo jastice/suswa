@@ -23,11 +23,11 @@ Implemented:
 - `unison_codegen_freshness_test`
 - `unison_export` and the `unison_source` macro
 - `unison_ucm` and `unison_mcp` (interactive UCM and its MCP server on the live codebase, via `bazel run`)
+- `ucm.share` and `unison_pinned_codebase` (a project on Unison Share, pinned by hash)
 - `unison_toolchain`, plus a module extension that downloads a pinned UCM
 
 Not yet implemented:
 
-- Share dependencies (pinning and fetching Share namespaces).
 - Proto-to-Unison generation; use an external generator that emits `.u` files.
 
 The implementation deliberately uses UCM's `.usync` format as the slice
@@ -182,6 +182,32 @@ Key attrs:
 
 Its output is `<name>.usync`, an export of that branch. All other rules depend
 on this export rather than on the SQLite file.
+
+### `ucm.share` and `unison_pinned_codebase`
+
+A project on Unison Share instead of a vendored database:
+
+```starlark
+ucm.share(
+    name = "my_code",
+    pins = "//:share.lock",
+    project = "@me/my_project/main",
+)
+use_repo(ucm, "my_code")
+```
+
+`share.lock` has a line `@me/my_project/main #hash` for each project, with the full
+hash of the branch (its causal hash, which covers its history). `@my_code//:codebase`
+then goes wherever a `unison_codebase` does, except in `unison_ucm` and `unison_mcp`.
+
+UCM can't clone a hash, so the fetch clones the branch and resets to the hash. The
+hash has to stay in the branch's history: don't rewrite that. Clones are kept in
+`~/.cache/rules_unison` (`UNISON_SHARE_CACHE`), so a new pin only downloads what is
+new. A private project needs a UCM login on the machine.
+
+Share keeps one version of each definition, and hashes leave out the names of local
+variables. So a clone can have other variable names than the codebase it was pushed
+from, if someone uploaded the same definition before. Make text exports from the pin.
 
 ### `unison_namespace`
 

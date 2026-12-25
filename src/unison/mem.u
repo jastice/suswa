@@ -1451,8 +1451,8 @@ unchanged in UCM 2.0.1, so this does the read and write itself.)
 }}
 suswa.mem.MemStore.stm.update : TVar s -> (s ->{e} (a, s)) ->{e, STM} a
 suswa.mem.MemStore.stm.update tv f =
-  (r, s2) = f (TVar.read tv)
-  TVar.write tv s2
+  (r, s) = f (TVar.read tv)
+  _ = TVar.write tv s
   r
 
 {{

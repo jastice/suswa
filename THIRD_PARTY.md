@@ -3,10 +3,10 @@
 The Apache 2.0 license in `LICENSE` covers this project's own code. It does not
 cover the following, which keep their own terms.
 
-## Unison libraries in `codebase/`
+## Unison libraries
 
-The Unison codebase stores the libraries the project depends on, as published on
-[Unison Share](https://share.unison-lang.org).
+The Unison projects (`codebase/share.lock`) include the libraries they depend on, as
+published on [Unison Share](https://share.unison-lang.org).
 
 | Library | Version | License as declared in the library |
 |---|---|---|

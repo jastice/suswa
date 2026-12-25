@@ -50,8 +50,8 @@ over memory.
 
 ## In This Repo
 
-- One shared codebase (SQLite): `codebase/` of the main checkout, also from a git
-  worktree. AGENTS.md, "Changing the code", has the rules. Each repo project is a UCM
+- The code is on Unison Share, pinned in `codebase/share.lock`. You work in one live
+  codebase: `codebase/live/` of the main checkout, also from a git worktree. AGENTS.md, "Changing the code", has the rules. Each repo project is a UCM
   project there. Open it with the pinned UCM (2.0.2):
   `bazel run //codebase:ucm -- -p <project>/main`. A system `ucm` may be a
   different version and must not be used on this codebase.
@@ -83,7 +83,7 @@ over memory.
 - A transcript stops at the first failed command, but earlier `update`s have
   already landed. Check with a read-only `todo`/`test` before re-running it.
 - Libraries are added as needed: when a task needs one, `lib.install` it into
-  that project (e.g. `lib.install @unison/base`) and commit the codebase.
+  that project (e.g. `lib.install @unison/base`).
   Libraries are stored once per codebase by hash. Check `ls lib` before using
   library functions: a project may have only `lib.builtins` or only base, and
   their names differ (see `references/io-and-ffi.md`, `references/base-api.md`).
@@ -91,17 +91,16 @@ over memory.
   7.21.0 (UCM 2.0's base) adds `IO.FilePath.getPermissions`/`setPermissions`,
   FFI callbacks, and fixes `TVar.state`. Move a project to it with `upgrade`,
   not by hand.
-- After changing a project, run `bazel run //:src_update` to
-  refresh the text export in `src/unison/`.
+- The pre-commit hook pushes `main` of each project to Share and refreshes the pin
+  and `src/unison/`. Run `tools/git/install.sh` once per clone.
 - Declare new unique types and abilities with the full name as ID, e.g.
   `unique[suswa.mem.Note] type suswa.mem.Note`. `update` keeps the ID a type
   already has, so it has to be right the first time.
   Add a new type in an `update` of its own, before the code that uses it: in one
   `update` with changes to existing code it gets a random ID, and only
   `//:src_rebuild_test` notices.
-- Validate with `bazel test //...` (Unison tests + export freshness).
-- Git merges of the codebase go through UCM (`tools/git/merge-codebase.sh`);
-  run `tools/git/install.sh` once per clone.
+- Validate with `bazel test //... --//codebase:live=<branch>`. Without the flag, Bazel
+  tests the pinned code, not what you just changed.
 
 ## Docs
 

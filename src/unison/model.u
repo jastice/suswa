@@ -261,16 +261,16 @@ handler.
 }}
 suswa.model.anthropic.internal.asNat : Json -> Optional Nat
 suswa.model.anthropic.internal.asNat = cases
-  Json.Number t -> Nat.fromText t
-  _             -> None
+  Json.Number text -> Nat.fromText text
+  _                -> None
 
 {{
 The text of a JSON string, `None` for any other JSON. Internal to the handler.
 }}
 suswa.model.anthropic.internal.asText : Json -> Optional Text
 suswa.model.anthropic.internal.asText = cases
-  Json.Text t -> Some t
-  _           -> None
+  Json.Text text -> Some text
+  _              -> None
 
 {{
 Makes the call with `send`, trying again after a retryable failure until

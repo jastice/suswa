@@ -21,7 +21,15 @@ git_override(
 # for rules_unison's own smoke tests is selected with --config=fake (.bazelrc).
 ucm = use_extension("//rules_unison:extensions.bzl", "ucm")
 ucm.toolchain(version = "2.0.2")
-use_repo(ucm, "ucm_toolchains")
+
+# All Unison code of the project, at the hash in codebase/share.lock. The
+# pre-commit hook moves the pin.
+ucm.share(
+    name = "suswa_share",
+    pins = "//codebase:share.lock",
+    project = "@jastice/suswa/main",
+)
+use_repo(ucm, "suswa_share", "ucm_toolchains")
 
 register_toolchains("@ucm_toolchains//:all")
 

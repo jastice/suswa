@@ -7,6 +7,8 @@ Usage in MODULE.bazel:
     use_repo(ucm, "ucm_toolchains")
     register_toolchains("@ucm_toolchains//:all")
 
+`ucm.share` adds a project on Unison Share, pinned by hash (README.md).
+
 Only the archive for the execution platform is downloaded. To add a UCM
 version, add its release asset digests to _RELEASES (from
 `gh release view release/<version> --repo unisonweb/unison --json assets`).
@@ -87,6 +89,60 @@ _ucm_toolchains = repository_rule(
     attrs = {"repos": attr.string_dict(mandatory = True)},
 )
 
+_SHARE_BUILD = """load("{defs}", "unison_pinned_codebase")
+
+unison_pinned_codebase(
+    name = "codebase",
+    slice = "codebase.usync",
+    visibility = ["//visibility:public"],
+)
+"""
+
+def _host_platform(rctx):
+    os = "macos" if rctx.os.name.startswith("mac") else "linux"
+    cpu = "arm64" if rctx.os.arch in ["aarch64", "arm64"] else "x64"
+    return "%s-%s" % (os, cpu)
+
+def _share_project_impl(rctx):
+    hashes = [
+        line.split(" ")[1]
+        for line in rctx.read(rctx.attr.pins).splitlines()
+        if line.split(" ")[0] == rctx.attr.project
+    ]
+    if len(hashes) != 1:
+        fail("rules_unison: %s must have one line for %s" % (rctx.attr.pins, rctx.attr.project))
+
+    platform = _host_platform(rctx)
+    ucm = [label for label, name in rctx.attr.ucms.items() if name == platform][0]
+    rctx.watch(rctx.attr._common)
+    result = rctx.execute([
+        "bash",
+        rctx.path(rctx.attr._fetch),
+        "--ucm",
+        rctx.path(ucm),
+        "--remote",
+        rctx.attr.project,
+        "--hash",
+        hashes[0],
+        "--out",
+        "codebase.usync",
+    ], timeout = 3600)
+    if result.return_code != 0:
+        fail("rules_unison: could not fetch %s %s\n%s" % (rctx.attr.project, hashes[0], result.stderr))
+    rctx.file("BUILD.bazel", _SHARE_BUILD.format(defs = Label("//rules_unison:defs.bzl")))
+    return rctx.repo_metadata(reproducible = True)
+
+_share_project = repository_rule(
+    implementation = _share_project_impl,
+    attrs = {
+        "pins": attr.label(mandatory = True),
+        "project": attr.string(mandatory = True),
+        "ucms": attr.label_keyed_string_dict(mandatory = True),
+        "_common": attr.label(default = "//rules_unison:tools/common.sh"),
+        "_fetch": attr.label(default = "//rules_unison:tools/share_fetch.sh"),
+    },
+)
+
 def _ucm_impl(mctx):
     versions = [tag.version for mod in mctx.modules for tag in mod.tags.toolchain]
     if len(versions) != 1:
@@ -102,9 +158,26 @@ def _ucm_impl(mctx):
         repos[platform] = repo
     _ucm_toolchains(name = "ucm_toolchains", repos = repos)
 
+    for mod in mctx.modules:
+        for tag in mod.tags.share:
+            _share_project(
+                name = tag.name,
+                pins = tag.pins,
+                project = tag.project,
+                ucms = {"@%s//:ucm" % repo: platform for platform, repo in repos.items()},
+            )
+
 ucm = module_extension(
     implementation = _ucm_impl,
     tag_classes = {
+        "share": tag_class(
+            attrs = {
+                "name": attr.string(mandatory = True),
+                "pins": attr.label(mandatory = True, doc = "A file with a line `@user/project/branch #hash` for each project."),
+                "project": attr.string(mandatory = True, doc = "The first field of the project's line in `pins`."),
+            },
+            doc = "`@NAME//:codebase`: a Unison Share project at the hash in `pins`.",
+        ),
         "toolchain": tag_class(attrs = {"version": attr.string(mandatory = True)}),
     },
 )

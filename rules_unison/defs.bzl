@@ -253,6 +253,25 @@ unison_codebase = rule(
     doc = "Declares one project/branch of a vendored Unison SQLite codebase.",
 )
 
+def _pinned_codebase_impl(ctx):
+    slice = ctx.file.slice
+    return [
+        DefaultInfo(files = depset([slice])),
+        UnisonCodebaseInfo(branch = "main", db = None, project = "", slice = slice),
+    ]
+
+unison_pinned_codebase = rule(
+    implementation = _pinned_codebase_impl,
+    attrs = {
+        "slice": attr.label(
+            allow_single_file = [".usync"],
+            mandatory = True,
+            doc = "`.usync` export of a project branch.",
+        ),
+    },
+    doc = "A project branch that is already exported, as `ucm.share` does (extensions.bzl). Use it wherever a `unison_codebase` goes, except to run UCM on it.",
+)
+
 def _namespace_impl(ctx):
     return [
         UnisonNamespaceInfo(
@@ -818,6 +837,8 @@ _unison_rebuild_test = rule(
 )
 
 def _codebase_root(db):
+    if not db:
+        fail("a pinned codebase can't be opened in UCM: name a unison_codebase")
     path = db.short_path
     for suffix in ["/.unison/v2/unison.sqlite3", "/v2/unison.sqlite3"]:
         if path.endswith(suffix):

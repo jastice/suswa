@@ -237,8 +237,8 @@
   "moduleExtensions": {
     "//rules_unison:extensions.bzl%ucm": {
       "general": {
-        "bzlTransitiveDigest": "+SJSuqLe21cZg9QPAysNSLh7cTR8kzZYTaq4l27BSP0=",
-        "usagesDigest": "rsKxzssTgaOaBPgRqUJCVKtyOky3HKe72DHY05ssOlo=",
+        "bzlTransitiveDigest": "pZmodAOhSlVc6x9vr6Yz7rqp5MF894h8HB1IEK/RQtc=",
+        "usagesDigest": "NYRB6fN4jCjAOdH+IluW+WGRvBxmltc40nnUVQZQFxo=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "ucm_linux_arm64": {
@@ -281,6 +281,19 @@
                 "linux-x64": "ucm_linux_x64",
                 "macos-arm64": "ucm_macos_arm64",
                 "macos-x64": "ucm_macos_x64"
+              }
+            }
+          },
+          "suswa_share": {
+            "repoRuleId": "@@//rules_unison:extensions.bzl%_share_project",
+            "attributes": {
+              "pins": "@@//codebase:share.lock",
+              "project": "@jastice/suswa/main",
+              "ucms": {
+                "@@+ucm+ucm_linux_arm64//:ucm": "linux-arm64",
+                "@@+ucm+ucm_linux_x64//:ucm": "linux-x64",
+                "@@+ucm+ucm_macos_arm64//:ucm": "macos-arm64",
+                "@@+ucm+ucm_macos_x64//:ucm": "macos-x64"
               }
             }
           }
