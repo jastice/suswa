@@ -778,7 +778,6 @@ narrow screen. It can only be read.
   over a long text compare with `""` instead.
 - `JSValue.arrayBuffer` of a part of some bytes gives all of them. The bytes in a loaded
   answer are such parts. `page.browser.newPasskey` copies them first.
-- In Warp a `Pattern.capture` in another one gives both captures, in UCM only the outer one.
 
 ## Tests
 
