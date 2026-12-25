@@ -2,12 +2,14 @@
   color-scheme: light dark;
   --page: #f4f6f5; --ink: #1b2220; --soft: #5a6662; --line: #d5dcd9; --mine: #dfe8e4;
   --source: #ffffff; --accent: #0d6b57; --on-accent: #ffffff; --bad: #a3321f; --code: #e8edeb; --rim: #d08a1e;
+  --named: #2b5c9e; --quoted: #8a4b00;
   --col: min(720px, 100vw - 32px); --side: calc((100vw - var(--col)) / 2);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --page: #141817; --ink: #e3e9e6; --soft: #97a49f; --line: #303836; --mine: #25322e;
     --source: #1b211f; --accent: #63c7ab; --on-accent: #0b1a16; --bad: #f0907d; --code: #232a28; --rim: #e3a336;
+    --named: #8fb8ee; --quoted: #e3b36a;
   }
 }
 * { box-sizing: border-box; }
@@ -101,7 +103,6 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .thoughts.live { display: flex; flex-direction: column-reverse; }
 .thoughts > div > * { display: block; }
 .thoughts > div > * + * { margin-top: 10px; }
-.thoughts img { max-width: 100%; max-height: 160px; border-radius: 8px; }
 .thoughts .remark { color: var(--ink); }
 .thoughts .quiet { font-size: 13px; }
 /* A tool call: a line that opens to what was sent and what came back. */
@@ -115,17 +116,31 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .call .tool { font-weight: 500; }
 .call .failed { color: var(--bad); }
 .call .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--soft); font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
-.call pre {
-  max-height: 40dvh; margin: 0; padding: 9px 12px; overflow: auto; border-top: 1px solid var(--line); color: var(--ink);
+:is(.call, .part) pre {
+  max-height: 40dvh; margin: 0; padding: 9px 12px; overflow: auto; color: var(--ink);
   font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.call pre { border-top: 1px solid var(--line); }
+.part pre { border-radius: 8px; background: var(--source); }
 /* Who opens a call gets it in the page's own scroll, not in a third one. */
 .thoughts:has(.call[open]) { max-height: none; }
-.call .code { background: var(--code); }
-.call .bad { color: var(--bad); }
+:is(.call, .part) .code { background: var(--code); }
+:is(.call, .part) .bad { color: var(--bad); }
+/* A program keeps its lines, so that its indentation can be read. */
+:is(.call, .part) .program { white-space: pre; overflow-wrap: normal; tab-size: 2; }
+.program .keyword { color: var(--accent); font-weight: 600; }
+.program .named { color: var(--named); }
+.program :is(.quoted, .number) { color: var(--quoted); }
+.program .comment { color: var(--soft); font-style: italic; }
+/* A picture the model was given, which opens in full size, and its name. */
+.picture { width: fit-content; max-width: 100%; margin: 4px 0; white-space: normal; }
+.picture a { display: block; width: fit-content; max-width: 100%; border-radius: 8px; }
+.picture img { display: block; max-width: 100%; max-height: 160px; border-radius: inherit; }
+.caption { font-size: 12px; line-height: 1.4; color: var(--soft); }
+figcaption.caption { margin-top: 3px; }
 .call > .quiet { display: block; padding: 8px 12px; border-top: 1px solid var(--line); }
 
-/* What the model was given: a second icon, right of the reasoning's or in its place. */
+/* The message context, which is what the model was given: a second icon, right of the reasoning's or in its place. */
 .given {
   display: grid; place-items: center; width: 24px; height: 24px; margin: -34px 0 10px -4px; padding: 0;
   border: 0; border-radius: 6px; background: none; color: var(--soft); cursor: pointer; opacity: .65;
@@ -152,7 +167,29 @@ button.text { font: inherit; border: 0; padding: 0; background: none; color: var
 .part + .part { border-top: 1px solid var(--line); }
 .part:last-child { margin-bottom: 12px; }
 .part.pics { justify-content: flex-start; }
-.part > img { display: block; max-width: 100%; max-height: 160px; margin: 4px 0; border-radius: 8px; }
+.part .label { margin-bottom: 4px; font-size: 13px; font-weight: 500; color: var(--soft); }
+/* The memory in columns: a line's ID, which opens what is under it, whose words they are, and the text. */
+.lines { font-size: 14px; line-height: 1.5; }
+#context details > .lines { margin-bottom: 12px; }
+.line { display: grid; grid-template-columns: 92px 64px minmax(0, 1fr); column-gap: 10px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--line); }
+.hash {
+  padding: 0; border: 0; border-radius: 4px; background: none; color: var(--accent); text-align: left; cursor: pointer;
+  font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+.hash:is(:hover, [aria-expanded="true"]) { text-decoration: underline; text-underline-offset: 2px; }
+.line .role { grid-column: 2; font-size: 13px; color: var(--soft); }
+.line .said { grid-column: 3; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.under-line { margin: 0 0 8px 6px; padding-left: 12px; border-left: 2px solid var(--accent); }
+.under-line .line:first-child { border-top: 0; }
+#context .under-line > .quiet { margin: 0; padding: 5px 0; }
+/* A message in full has no ID to open. */
+.under-line .line:not(:has(.hash)) { grid-template-columns: 64px minmax(0, 1fr); }
+.under-line .line:not(:has(.hash)) .role { grid-column: 1; }
+.under-line .line:not(:has(.hash)) .said { grid-column: 2; }
+@media (max-width: 560px) {
+  .line, .under-line .line:not(:has(.hash)) { grid-template-columns: max-content minmax(0, 1fr); }
+  .line .said, .under-line .line:not(:has(.hash)) .said { grid-column: 1 / -1; }
+}
 /* A bigger target for fingers, in the same place. */
 @media (pointer: coarse) { .reasoning > summary { position: relative; } .reasoning > summary::after { content: ""; position: absolute; inset: -10px; }
   .given { position: relative; } .given::after { content: ""; position: absolute; inset: -10px; }

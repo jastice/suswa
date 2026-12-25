@@ -1432,7 +1432,7 @@ suswa.files.xlsx.rows strings dates xml =
     style = getOrElse 0 (flatMap Nat.fromText (given "s" e))
     match given "t" e with
       Some "s" -> getOrElse "" (number raw)
-      Some "inlineStr" -> said e
+      Some "inlineStr" -> xlsx.said e
       Some "b" ->
         if raw === "1" then "TRUE" else if raw === "0" then "FALSE" else ""
       Some "str" -> xlsx.plain raw
@@ -1476,7 +1476,7 @@ suswa.files.xlsx.said xml =
 The strings that cells refer to by number.
 }}
 suswa.files.xlsx.strings : Text -> [Text]
-suswa.files.xlsx.strings xml = List.map said (xlsx.elements "si" xml)
+suswa.files.xlsx.strings xml = List.map xlsx.said (xlsx.elements "si" xml)
 
 {{
 XML without the prefix `x:` that some programs give every element.

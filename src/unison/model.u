@@ -261,8 +261,8 @@ handler.
 }}
 suswa.model.anthropic.internal.asNat : Json -> Optional Nat
 suswa.model.anthropic.internal.asNat = cases
-  Number t -> Nat.fromText t
-  _        -> None
+  Json.Number t -> Nat.fromText t
+  _             -> None
 
 {{
 The text of a JSON string, `None` for any other JSON. Internal to the handler.
@@ -2087,7 +2087,7 @@ suswa.model.openai.tests.config tries url =
   openai.Config.Config
     (anthropic.Config.Config
       "KEY-1" "m" url tries (Duration.seconds +5) (Some "low"))
-    [("temperature", Number "1.0")]
+    [("temperature", Json.Number "1.0")]
 
 suswa.model.openai.tests.decodes.doc = {{
 Replies: reasoning, text and calls in order, stop reasons, cached tokens apart

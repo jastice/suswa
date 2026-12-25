@@ -158,8 +158,8 @@ unique[suswa.local.swap.Shared] type suswa.local.swap.Shared
 
 suswa.local.api.Site.doc = {{
 What requests are answered from: the settings, the relay and what the versions
-share. There is no memory repository here, since only the working version has
-it.
+share. There is no store for the memory here, since only the working version
+may write. {{ docLink (docEmbedTermLink do zoomed) }} opens it to read.
 }}
 
 suswa.local.api.Visitor.doc = {{
@@ -750,6 +750,10 @@ suswa.local.api.run site visitor chat call =
             account (vaults (obsidian at@settings)) nowMillis() st heard turns)
       Prompt turn -> given turn
       Steps turn -> Either.mapRight Given.steps (given turn)
+      Zoom line ->
+        match zoomed at@settings id line with
+          Some rows -> Right rows
+          None      -> missing()
       Note from name ->
         match Obsidian.whole (obsidian at@settings) from name with
           Some (DocId found, text) -> Right (NoteView {id: found, text: text})
@@ -875,6 +879,30 @@ suswa.local.api.visitor site req =
     Text.toLowercase
       (Text.join "" (getValues "Host" (HttpRequest.headers req)))
   Visitor {cookie: IO.ref None, host: host, who: who}
+
+{{
+What is under a line of a chat's memory: the lines it was made from, or its
+message. `hex` is the line's ID, or how it starts. The line may be one that the
+memory showed long ago. This only reads, so summaries that are missing are not
+asked for, as they are when the model zooms ({suswa.turn.zoom}).
+}}
+suswa.local.api.zoomed :
+  local.Settings -> ChatId -> Text ->{IO, Exception} Optional [Row]
+suswa.local.api.zoomed s chat hex =
+  use Text ++
+  dir = local.Settings.stateDir s ++ "/memory.git"
+  read t = given.row (pictured t)
+  under c =
+    read (ChildRendering.text c)
+      |> Row.id.set (ObjectId.toHex (ChildRendering.node c))
+  open id = reading dir do
+    cfg = turnConfig s
+    st = Head.state (Head.load cfg chat)
+    match tree.zoom (currentSnapshot cfg (AgentState.frames st)) id with
+      Right (Children cs _)   -> Some (List.map under cs)
+      Right (Content whole l) -> Some [read (render.leaf whole l)]
+      _                       -> None
+  Optional.flatMap open (fullId dir hex)
 
 {{
 Something new for a browser to sign. Nobody has to be signed in to ask for it,
@@ -3259,7 +3287,10 @@ suswa.local.e2e.imagesWith launcher state api =
       _         -> None
     named =
       List.flatMap
-        pictures (Given.memory g List.++ Given.earlier g List.++ Given.asked g)
+        pictures
+        (map Row.said (Given.lines g)
+          List.++ Given.earlier g
+          List.++ Given.asked g)
     check
       (named === drop 2 marks)
       (api Text.++ ": the kept prompt names other images")
@@ -5957,12 +5988,15 @@ The page's routes, access checks and retry, with a scripted model.
 suswa.local.e2e.web : Text -> Text -> Text -> Text ->{IO, Exception} ()
 suswa.local.e2e.web launcher passkeys webDir state =
   use Bytes fromList take
-  use List foreach isEmpty last map sort
+  use Given lines
+  use List all foreach isEmpty last map sort
   use Nat <
-  use Optional getOrElse
+  use Optional fold getOrElse
   use Ref write
+  use Row role
   use Service addImage port send start until
   use Text contains join repeat toUtf8
+  use e2e idOf
   use testing header
   check = testing.check
   down = IO.ref false
@@ -6124,16 +6158,14 @@ suswa.local.e2e.web launcher passkeys webDir state =
       ("other files in images/: " Text.++ join ", " files)
     own = [("Origin", "http://127.0.0.1:" Text.++ Nat.toText (port s))]
     hello = "{\"text\":\"hello\",\"key\":\"k1\"}"
-    check
-      (List.all (_ -> postTo "/messages" hello own === 200) [1, 2, 3])
-      "refused"
+    check (all (_ -> postTo "/messages" hello own === 200) [1, 2, 3]) "refused"
     idle _ = Boolean.not (isEmpty turns()) && isEmpty waiting()
     until s 30 "the reply" idle
     Service.kill s
     start s
     check (postTo "/messages" hello [] === 200) "refused"
     prompts = chatPath Text.++ "/prompts/"
-    lastTurn = Optional.fold (do "") e2e.idOf (last turns())
+    lastTurn = fold (do "") idOf (last turns())
     foreach
       (t ->
         check (code (prompts Text.++ t) [] === 404) ("a prompt for " Text.++ t))
@@ -6191,6 +6223,24 @@ suswa.local.e2e.web launcher passkeys webDir state =
       "retry with nothing waiting did something"
     after = turnsOf (must s (Call.Read (Some first)))
     check (sent after === ["again"]) ("after: " ++ join ", " (sent after))
+    p = must s (Prompt (fold (do "") idOf (last turns())))
+    memoryPath = chatPath ++ "/memory/"
+    zoomed = map (r -> (r, must s (Zoom (Row.id r)))) (lines p)
+    check
+      (List.any
+        (cases
+          (line, [r]) ->
+            role line === "user" && role r === "user"
+              && Row.said r === [Words "from: User\nhello"]
+          _ -> false)
+        zoomed)
+      "a line of the memory doesn't open"
+    foreach
+      (id -> check (code (memoryPath ++ id) [] === 404) ("a line for " ++ id))
+      ["0123456789ab", "x", "HEAD", "refs", "--all"]
+    check
+      (all (r -> code (memoryPath ++ Row.id r) [box] === 401) (lines p))
+      "a line for a stranger"
     printLine "OK"
 
 {{
@@ -7088,7 +7138,8 @@ suswa.local.ModelApi.sampling t =
   pair : Text ->{Throw Text} (Text, Json)
   pair p =
     match split ?= p with
-      [k, v]| not (isEmpty k) && isSome (Float.fromText v)  -> (k, Number v)
+      [k, v]| not (isEmpty k) && isSome (Float.fromText v)  ->
+        (k, Json.Number v)
       _ -> throw "SUSWA_SAMPLING must be name=number pairs separated by spaces"
   List.map pair (List.filter (p -> not (isEmpty p)) (split ?\s t))
 

@@ -280,7 +280,7 @@ suswa.harness.e2e.main =
                 []
                 (Json.toText
                   (object
-                    [ ("chat", Number "-100")
+                    [ ("chat", Json.Number "-100")
                     , ("messages", Json.array [message])
                     ]))
             tid = str (at ["turnId"] (parse (Resp.body opened)))

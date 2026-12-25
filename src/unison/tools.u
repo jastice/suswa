@@ -139,10 +139,10 @@ suswa.tools.internal.natArg k dflt most input =
   use Nat > fromText
   use Text ++
   written = match optionalArg k input with
-    None               -> Some dflt
-    Some (Number t)    -> fromText t
-    Some (Json.Text t) -> fromText (trim t)
-    Some _             -> None
+    None                 -> Some dflt
+    Some (Json.Number t) -> fromText t
+    Some (Json.Text t)   -> fromText (trim t)
+    Some _               -> None
   match written with
     Some n| n > 0  -> Nat.min most n
     _ ->

@@ -321,8 +321,8 @@ The number of a JSON number, or 0.
 }}
 suswa.testing.json.num : Json -> Nat
 suswa.testing.json.num = cases
-  Number n -> Optional.getOrElse 0 (Nat.fromText n)
-  _        -> 0
+  Json.Number n -> Optional.getOrElse 0 (Nat.fromText n)
+  _             -> 0
 
 {{
 Parses JSON bytes.
@@ -562,7 +562,7 @@ suswa.testing.worker.chats r s =
                     Some t ->
                       replies s
                         :+ object
-                          [ ("chat", Number cid)
+                          [ ("chat", Json.Number cid)
                           , ("turnId", text tid)
                           , ("text", text t)
                           ]
@@ -1021,7 +1021,7 @@ suswa.testing.worker.testRoute r s =
         if path === "/_test/turn"
           && verb === "POST" then
           match (get "chat" body, get "messages" body) with
-            (Some (Number cid), Some (Array messages)) ->
+            (Some (Json.Number cid), Some (Array messages)) ->
               c = chat cid s
               updateId = get "updateId"
               have = map updateId (inbox c)

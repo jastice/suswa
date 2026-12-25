@@ -1465,7 +1465,7 @@ suswa.code.repair.internal.arguments ts =
       | isQualified w                              -> n
       | contains w ["then", "else", "with", "do"]  -> n
       | otherwise                                  -> go (n + 1) rest
-    Quoted _ +: rest -> go (n + 1) rest
+    Token.Quoted _ +: rest -> go (n + 1) rest
     Sign s +: rest
       | contains s ["(", "["]  ->
         go (n + 1) (Tuple.at2 (internal.group (Sign s +: rest)))
@@ -1628,7 +1628,7 @@ suswa.code.repair.internal.tokenwise text =
   use List +: :+ any contains dropWhile head isEmpty reverse
   use Nat > >= decrement
   use Text drop size
-  use Token Ident
+  use Token Ident Quoted
   use internal arguments binary group
   use repair Token
   gap = Gap " "
@@ -2055,17 +2055,17 @@ test> suswa.code.repair.tests.tokens =
     same "\"\"\"\n raw \" text\n\"\"\" Text.++ y!\n\"open"
     ensureEqual
       (tokens "a.b List.++ \"(\"")
-      [Ident "a.b", Gap " ", Ident "List.++", Gap " ", Quoted "\"(\""]
+      [Ident "a.b", Gap " ", Ident "List.++", Gap " ", Token.Quoted "\"(\""]
 
 {{
 The text of a token.
 }}
 suswa.code.repair.Token.text : repair.Token -> Text
 suswa.code.repair.Token.text = cases
-  Gap t         -> t
-  Quoted t      -> t
-  Sign t        -> t
-  Token.Ident t -> t
+  Gap t          -> t
+  Token.Quoted t -> t
+  Sign t         -> t
+  Token.Ident t  -> t
 
 {{
 Splits a source into its {type repair.Token}s. It knows no grammar, and never
@@ -2079,6 +2079,7 @@ suswa.code.repair.tokens source =
   go acc cs =
     use Boolean not
     use List ++ +: :+ takeWhile
+    use Token Quoted
     take : (Text -> Token) -> [Char] -> [Token]
     take kind part =
       go (acc :+ kind (txt part)) (List.drop (List.size part) cs)

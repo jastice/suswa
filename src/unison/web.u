@@ -11,6 +11,7 @@ unique[suswa.web.Call] type suswa.web.Call a where
   Send : Outgoing -> Call ()
   SignIn : Signed -> Call ()
   Steps : Text -> Call [given.Step]
+  Zoom : Text -> Call [Row]
 
 unique[suswa.web.ChatView] type suswa.web.ChatView
   = ChatView
@@ -27,6 +28,7 @@ unique[suswa.web.Given] type suswa.web.Given
       system : Text,
       tools : [given.Tool],
       memory : [[Part]],
+      lines : [Row],
       earlier : [[Part]],
       asked : [[Part]],
       steps : [given.Step],
@@ -41,6 +43,9 @@ unique[suswa.web.given.Entry] type suswa.web.given.Entry
 unique[suswa.web.given.Part] type suswa.web.given.Part
   = Words Text
   | Picture Text
+
+unique[suswa.web.given.Row] type suswa.web.given.Row
+  = { id : Text, role : Text, said : [Part] }
 
 unique[suswa.web.given.Step] type suswa.web.given.Step
   = Called Text Text
@@ -248,7 +253,8 @@ unique[suswa.web.page.tests.Stand] type suswa.web.page.tests.Stand
         resting: Optional (Suspended ()),
         sent: Either Trouble (),
         stored: Either Trouble Text,
-        touched: Either Text ()}
+        touched: Either Text (),
+        zoomed: Either Trouble [Row]}
 
 unique[suswa.web.Refusal] type suswa.web.Refusal
   = Refusal {status: Nat, why: Text}
@@ -261,11 +267,20 @@ unique[suswa.web.Trouble] type suswa.web.Trouble
   | Missing
   | SignedOut
 
+unique[suswa.web.unison.Kind] type suswa.web.unison.Kind
+  = Comment
+  | Keyword
+  | Named
+  | Number
+  | Quoted
+  | Bare
+
 suswa.web.Call.doc = {{
 What the page asks of the service, with the type of the answer:
 
 * `Read`: the chat, with the last 50 turns, or with those after a turn.
 * `Prompt`: what the model was given in a turn.
+* `Zoom`: what is under a line of the memory, by its ID.
 * `Note`: a note from the person's vaults, by its ID, or by what a link in
   another note says ({type note.Place}).
 * `Send`: add a message. The answer comes once it is on disk.
@@ -306,7 +321,8 @@ What the model was given for a turn, sorted for the page:
 
 * `at`: when the request was sent, in Unix milliseconds.
 * `model`, `system`, `tools`: as in the request.
-* `memory`: how to read the memory, its lines (as one text), and the notes.
+* `memory`: how to read the memory, and the notes.
+* `lines`: the lines of the memory.
 * `earlier`: older messages in full, whose line isn't written yet.
 * `asked`: this turn's messages, and what the harness adds after them.
 * `steps`: what followed.
@@ -318,6 +334,12 @@ The service makes it ({given.ofPrompt}) as the answer to {type Call}'s
 
 suswa.web.given.Entry.doc = {{
 Where a block of a turn's first message belongs.
+}}
+
+suswa.web.given.Row.doc = {{
+A line of the memory, or a message that is shown in its place. `id` is what
+stands before the `|`, in full if it is known, and empty for a message in full.
+`role` is whose words these are, such as `user` or `note`, or empty.
 }}
 
 suswa.web.given.Step.doc = {{
@@ -564,6 +586,10 @@ Why a call has no answer:
 * `Refused`: it won't take this, also not a second time.
 }}
 
+suswa.web.unison.Kind.doc = {{
+What a piece of Unison code is, for its color.
+}}
+
 {{
 Build the page into a directory: `app.wasm`, and `app.js`, which loads and
 starts it. `optimizers` make them smaller.
@@ -671,6 +697,7 @@ suswa.web.Call.answer run = cases
             chat c (n -> done (run n (Read (Some t))))
           ["chats", c, "prompts", t] -> chat c (n -> done (run n (Prompt t)))
           ["chats", c, "steps", t] -> chat c (n -> done (run n (Steps t)))
+          ["chats", c, "memory", t] -> chat c (n -> done (run n (Zoom t)))
           _ -> missing
       Some (kind, body) ->
         match r@path with
@@ -734,6 +761,7 @@ suswa.web.Call.path chat call =
     Read (Some t) -> ["chats", n, "after", t]
     Prompt t      -> ["chats", n, "prompts", t]
     Steps t       -> ["chats", n, "steps", t]
+    Zoom t        -> ["chats", n, "memory", t]
     Note _ _      -> ["chats", n, "notes"]
     Send _        -> ["chats", n, "messages"]
     Retry         -> ["chats", n, "retry"]
@@ -801,6 +829,7 @@ test> suswa.web.Call.tests.requests =
               vaults: [],
               waiting: []})
       Steps t -> Right [Said t]
+      Zoom t -> Right [Row t "" []]
       Prompt _ -> Left (Refusal {status: 404, why: "not found"})
       Note from name -> Right (NoteView {id: from, text: name})
       Send _ -> Right()
@@ -837,6 +866,7 @@ test> suswa.web.Call.tests.requests =
     answers
       (Note "l:ä.md" "b \"c\"") (NoteView {id: "l:ä.md", text: "b \"c\""})
     answers (Steps "t1") [Said "t1"]
+    answers (Zoom "0a") [Row "0a" "" []]
     answers Retry ()
     answers (Keep Png 0xs00ff) "00ff"
     answers Challenge "c"
@@ -908,6 +938,41 @@ suswa.web.chrome options url =
         page)
 
 {{
+The parts of a text without the mark of each picture that comes right after it.
+The page writes the picture's name under it instead.
+}}
+suswa.web.given.captioned : [Part] -> [Part]
+suswa.web.given.captioned parts =
+  use List :+
+  said t out = if trim t === "" then out else out :+ Words t
+  step out part =
+    match (List.unsnoc out, part) with
+      (Some (before, Words t), Picture name) ->
+        mark = pictures.mark name
+        if endsWith mark t then
+          said (trimEnd (Text.dropEnd (Text.size mark) t)) before
+            :+ Picture name
+        else out :+ part
+      (Some (_, Picture _), Words t) ->
+        said (if startsWith "\n" t then Text.drop 1 t else t) out
+      _ -> out :+ part
+  List.foldLeft step [] parts
+
+{{
+A program, with its lines as they are and a color for each kind of word.
+}}
+suswa.web.given.codeView :
+  Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.given.codeView source = do
+  pre [attr.class "code program"] do
+    use Render text
+    words = useMemo do unison.words source
+    List.foreach
+      (cases
+        (Bare, t) -> text t
+        (kind, t) -> el.span [attr.class (Kind.class kind)] do text t) words
+
+{{
 Sort the blocks of a turn's first message, whose first says how to read the
 memory. `asked` are the texts of the turn's own messages. They are looked for
 from the end, because the same words may have been sent before.
@@ -971,6 +1036,42 @@ suswa.web.given.inputText input =
     _ -> input
 
 {{
+What was sent to a tool ({given.inputText}). That of `run` is a program.
+}}
+suswa.web.given.inputView :
+  Text -> Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.given.inputView tool input =
+  do
+    if input === "" then ()
+    else
+      if tool === "run" then codeView input ()
+      else pre [attr.class "code"] do Render.text input
+
+{{
+The ID that a line of the memory starts with, if the text is one.
+}}
+suswa.web.given.lineId : Text -> Optional Text
+suswa.web.given.lineId t =
+  use Text take
+  hex = toCharList "0123456789abcdef"
+  id = take 12 t
+  if
+    Text.size id === 12 && List.all (c -> List.contains c hex) (toCharList id)
+      && take 1 (Text.drop 12 t) === "|" then Some id
+  else None
+
+{{
+Lines of the memory in columns: the ID, whose words they are, and the text. An
+ID opens what is under its line.
+}}
+suswa.web.given.linesView :
+  Text -> [Row] -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.given.linesView images rows =
+  do
+    el.div [attr.class "lines"] do
+      List.foreach (r -> suswa.web.given.rowView images r ()) rows
+
+{{
 Give each picture its name: the names are in the order of the pictures. Returns
 the names that are left over, which are those of a prompt kept before the
 pictures had their places.
@@ -1002,7 +1103,7 @@ suswa.web.given.ofPrompt asked =
   do
     use Decoder array text value
     use Json toText
-    use List :+ join map
+    use List map
     use given.Step Said
     use object at!
     said = cases
@@ -1048,19 +1149,16 @@ suswa.web.given.ofPrompt asked =
     isNow = cases
       Now _ -> true
       _     -> false
-    lines = pick isLine
-    notes = map trimParts (pick isNote)
-    memory =
-      if List.isEmpty lines then notes else notes :+ trimParts (join lines)
     Given
       (at! "at" Decoder.nat)
       (at! "model" text)
       (trimEnd (at! "system" text))
       (at! "tools" (array tool))
-      memory
+      (map trimParts (pick isNote))
+      (map given.row (pick isLine))
       (map trimParts (pick isEarlier))
       (map trimParts (pick isNow))
-      (join (List.drop 1 named))
+      (List.join (List.drop 1 named))
       unplaced
 
 {{
@@ -1074,6 +1172,129 @@ suswa.web.given.partsText parts =
   Text.join "" (List.filterMap said parts)
 
 {{
+Text and pictures as the model got them. A picture that the text only mentions,
+because the model didn't get it again, is a link.
+}}
+suswa.web.given.partsView :
+  Text -> [Part] -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.given.partsView images parts =
+  do
+    use List foreach
+    use Render text
+    use Text ++
+    mentioned :
+      (Text, Optional Text)
+      ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    mentioned = cases
+      (t, None) -> text t
+      (t, Some name) ->
+        text (Text.dropEnd (Text.size (pictures.mark name)) t)
+        a
+          [ attr.class "caption"
+        , href (images ++ name)
+        , attribute "target" "_blank"
+        , rel "noopener"
+        ]
+          do text (pictureName name)
+    foreach
+      (cases
+        Words t      -> foreach mentioned (pieces t)
+        Picture name -> pictureView images name ()) (given.captioned parts)
+
+{{
+A text with each picture that it mentions after the mention, as {type Part}s.
+}}
+suswa.web.given.pictured : Text -> [Part]
+suswa.web.given.pictured t =
+  List.flatMap
+    (cases
+      (said, None)      -> if said === "" then [] else [Words said]
+      (said, Some name) -> [Words said, Picture name]) (pieces t)
+
+{{
+A picture's name, short enough to stand under it.
+}}
+suswa.web.given.pictureName : Text -> Text
+suswa.web.given.pictureName name = match Text.split ?. name with
+  [hash, kind] -> "image " Text.++ Text.take 12 hash Text.++ "." Text.++ kind
+  _            -> "image " Text.++ name
+
+{{
+A picture that the model was given, with its name under it. It opens in full
+size.
+}}
+suswa.web.given.pictureView :
+  Text -> Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.given.pictureView images name =
+  do
+    use Text ++
+    use attr class
+    address = images ++ name
+    figure [class "picture"] do
+      a
+        [ href address
+      , attribute "target" "_blank"
+      , rel "noopener"
+      , attribute "title" "Open in full size"
+      ]
+        do
+        img
+          [ attribute "src" address
+          , attribute "alt" "Picture the model was given"
+          ]
+      figcaption [class "caption"] do Render.text (pictureName name)
+
+{{
+A block of a turn's first message as a {type Row}: a line of the memory, or a
+message in full. {render.line} and {render.leaf} write these.
+}}
+suswa.web.given.row : [Part] -> Row
+suswa.web.given.row parts =
+  use List +:
+  use Text ++ drop
+  roles = ["user", "assistant", "note", "report", "system", "tool"]
+  match parts with
+    Words t +: rest ->
+      (id, mark, text) =
+        match lineId t with
+          Some id -> (id, r -> r ++ ": ", drop 13 t)
+          None    -> ("", r -> "[" ++ r ++ "]\n", t)
+      (role, said) =
+        match List.find (r -> startsWith (mark r) text) roles with
+          Some r -> (r, drop (Text.size (mark r)) text)
+          None   -> ("", text)
+      Row id role (trimParts (Words said +: rest))
+    _               -> Row "" "" parts
+
+{{
+One line of the memory, and what is under it if it was opened.
+}}
+suswa.web.given.rowView :
+  Text -> Row -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.given.rowView images r =
+  do
+    use Render text
+    use Row id
+    use attr class
+    use el div
+    (isOpen, setOpen) = useState do false
+    toggle : '{Update, Held, Host, Parser} ()
+    toggle = do setOpen Boolean.not
+    div [class "line"] do
+      when (id r !== "") do
+        button
+          [ class "hash"
+        , type' "button"
+        , attribute "title" (if isOpen then "Close" else "Zoom in")
+        , attribute "aria-expanded" (if isOpen then "true" else "false")
+        , onClick toggle
+        ]
+          do text (Text.take 12 (id r))
+      el.span [class "role"] do text (Row.role r)
+      div [class "said"] (partsView images (Row.said r))
+    when isOpen do region (id r) (suswa.web.given.underView images (id r))
+
+{{
 Sort one block of a turn's first message, by its first line. Only that line
 counts, since the text below it can say anything. {render.leaf} and
 {render.line} write these lines. The kinds in `old` are those of prompts kept
@@ -1082,19 +1303,53 @@ before the memory was made of lines.
 suswa.web.given.sort : Text -> given.Entry
 suswa.web.given.sort t =
   use List +:
-  use Text take
   old = ["[summary ", "[node ", "[leaf ", "[report ", "[tombstone "]
   roles = ["[user]\n", "[assistant]\n", "[system]\n", "[tool]\n"]
   begins = List.any (p -> startsWith p t)
-  hex = toCharList "0123456789abcdef"
-  id = take 12 t
   if begins ("[assistant]\nnote: " +: old) then Remembered t
   else
-    if
-      Text.size id === 12
-        && List.all (c -> List.contains c hex) (toCharList id)
-        && take 1 (Text.drop 12 t) === "|" then Entry.Line t
+    if isSome (lineId t) then Entry.Line t
     else if begins roles then Earlier t else Now t
+
+{{
+A step of the turn: a tool call with its program or input, what came back, or
+what the model wrote.
+}}
+suswa.web.given.stepView :
+  Text -> given.Step -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.given.stepView images step = do
+  use Render text
+  use attr class
+  use el div
+  label : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+  label t = div [class "label"] do text t
+  div [class "part"] do match step with
+    given.Step.Said t -> text t
+    Reasoned t        ->
+      label "Reasoning"
+      text t
+    Called name input ->
+      label name
+      inputView name (inputText input) ()
+    Returned failed t ->
+      label (if failed then "Error" else "Result")
+      pre [class (if failed then "result bad" else "result")] do text t
+    Pictured name     -> pictureView images name ()
+    Other t           -> text t
+
+test> suswa.web.given.tests.captioned = test.verify do
+  use Text ++
+  use given captioned
+  use test ensureEqual
+  name = Text.repeat 64 "a" ++ ".png"
+  mark = pictures.mark name
+  text = "Look:\n" ++ mark ++ "\n  so\n"
+  parts = pictured text
+  ensureEqual parts [Words ("Look:\n" ++ mark), Picture name, Words "\n  so\n"]
+  ensureEqual (captioned parts) [Words "Look:", Picture name, Words "  so\n"]
+  ensureEqual (captioned (pictured mark)) [Picture name]
+  ensureEqual (captioned [Words mark]) [Words mark]
+  ensureEqual (pictureName name) "image aaaaaaaaaaaa.png"
 
 {{
 A prompt as {codec.promptJson} keeps it, for the tests here.
@@ -1139,6 +1394,20 @@ test> suswa.web.given.tests.ofPrompt =
       (tryRunParsed (given.ofPrompt ["Grüße 🙂"]) tests.kept)
       (Right given.tests.shown)
 
+test> suswa.web.given.tests.row = 
+  test.verify do
+    use test ensureEqual
+    row id role said = Row id role [Words said]
+    read t = given.row [Words t]
+    ensureEqual
+      (read "0123456789ab|user: a: b\n") (row "0123456789ab" "user" "a: b")
+    ensureEqual (read "0123456789ab|note: a") (row "0123456789ab" "note" "a")
+    ensureEqual
+      (read "0123456789ab|users: a") (row "0123456789ab" "" "users: a")
+    ensureEqual
+      (read "[user]\n0123456789ab|b\nc\n") (row "" "user" "0123456789ab|b\nc")
+    ensureEqual (read "user: a") (row "" "" "user: a")
+
 {{
 {{ docLink (docEmbedTermLink do tests.kept) }} as the panel gets it.
 }}
@@ -1149,12 +1418,9 @@ suswa.web.given.tests.shown =
     "m"
     "sys"
     [given.Tool.Tool "zoom" "look" "{}"]
-    [ [Words "How to read"]
-    , [ Words "0123456789ab|user: 😀 [image y.png]"
-      , Picture "y.png"
-      , Words "\n"
-      , Words "ba9876543210|user: b"
-      ]
+    [[Words "How to read"]]
+    [ Row "0123456789ab" "user" [Words "😀 [image y.png]", Picture "y.png"]
+    , Row "ba9876543210" "user" [Words "b"]
     ]
     []
     [[Words "[user]\nfrom: User\nGrüße 🙂"], [Words "Footer"]]
@@ -1259,17 +1525,49 @@ suswa.web.given.trimParts parts =
     _ -> parts
 
 {{
-The panel "What the model was given" for a turn. `images` is where the pictures
-are.
+What is under a line of the memory: the lines it was made from, or its message
+in full. It is read when it is opened.
+}}
+suswa.web.given.underView :
+  Text -> Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+suswa.web.given.underView images id =
+  do
+    use attr class
+    (answer, update) = useState do None
+    load : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
+    load = do
+      got = Suspend.await (Host.ask (Zoom id))
+      update (_ -> Some got)
+    useEffect load
+    quiet : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    quiet t = p [class "quiet"] do Render.text t
+    el.div [class "under-line"] do
+      match answer with
+        None -> quiet "Loading"
+        Some (Right rows) -> suswa.web.given.linesView images rows ()
+        Some (Left Trouble.Missing) ->
+          quiet "This isn't in the memory any more."
+        Some (Left OtherVersion) ->
+          quiet
+            "The service has a newer version than this page. Reload the page."
+        Some (Left _) ->
+          quiet "The service can't be reached. Close this and try again."
+
+{{
+The panel "Message context" for a turn: all that the model was given. `images`
+is where the pictures are.
 }}
 suswa.web.given.view :
   Text -> Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.given.view images turn =
   do
+    use Given memory
     use Host written
-    use List foreach map
+    use List foreach isEmpty map
+    use Nat + sum
     use Render text
     use Text ++
+    use attr class
     use el div
     (answer, update) = useState do None
     load : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
@@ -1290,39 +1588,36 @@ suswa.web.given.view images turn =
         text name
         el.span [class "quiet"] do text note
       body()
-    picture : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
-    picture name =
-      img
-        [ attribute "src" (images ++ name)
-        , attribute "alt" "Picture the model was given"
-        ]
-    shown : Part ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
-    shown = cases
-      Words t      -> text t
-      Picture name -> picture name
     part : [Part] ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
-    part parts = div [class "part"] do foreach shown parts
+    part parts = div [class "part"] (partsView images parts)
+    sized :
+      Text
+      -> Nat
+      -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
+      ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
+    sized name n body =
+      if n === 0 then () else section name (number n ++ " characters") body
+    sizeOf blocks = sum (map (b -> Text.size (partsText b)) blocks)
     written' :
       Text -> [[Part]] ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
     written' name blocks =
-      if List.isEmpty blocks then ()
+      if isEmpty blocks then ()
       else
-        size = Nat.sum (map (b -> Text.size (partsText b)) blocks)
-        section name (number size ++ " characters") do foreach part blocks
+        section name (number (sizeOf blocks) ++ " characters") do
+          foreach part blocks
     tool t =
       given.Tool.name t
         ++ "\n"
         ++ given.Tool.description t
         ++ "\n"
         ++ Tool.schema t
-    step = cases
-      given.Step.Said t -> Words t
-      Reasoned t        -> Words ("Reasoning: " ++ t)
-      Called name input -> Words (name ++ " " ++ input)
-      Returned true t   -> Words ("Error: " ++ t)
-      Returned false t  -> Words ("Result: " ++ t)
-      Pictured name     -> Picture name
-      Other t           -> Words t
+    stepText = cases
+      Called name input -> name ++ input
+      Pictured _        -> ""
+      Returned _ t      -> t
+      Reasoned t        -> t
+      given.Step.Said t -> t
+      Other t           -> t
     match answer with
       None -> quiet "Loading"
       Some (Left Trouble.Missing) ->
@@ -1336,15 +1631,24 @@ suswa.web.given.view images turn =
         quiet (Given.model g ++ ", " ++ written Moment (Given.at g))
         written' "System prompt" [[Words (Given.system g)]]
         written' "Tools" (map (t -> [Words (tool t)]) (Given.tools g))
-        written' "Memory" (Given.memory g)
+        lines = Given.lines g
+        said r = Text.size (Row.id r) + Text.size (partsText (Row.said r))
+        sized "Memory" (sizeOf (memory g) + sum (map said lines)) do
+          foreach part (memory g)
+          linesView images lines ()
         written' "Previous messages" (Given.earlier g)
         written' "This message" (Given.asked g)
-        written' "Tool calls and results" (map (s -> [step s]) (Given.steps g))
+        steps = Given.steps g
+        when (Boolean.not (isEmpty steps)) do
+          n = sum (map (s -> Text.size (stepText s)) steps)
+          section "Tool calls and results" (number n ++ " characters") do
+            foreach (s -> stepView images s ()) steps
         match Given.images g with
           [] -> ()
           names ->
             section "Pictures" (number (List.size names)) do
-              div [class "part pics"] do foreach picture names
+              div [class "part pics"] do
+                foreach (n -> pictureView images n ()) names
 
 {{
 What the model did in a turn, in order, from the steps of its kept prompt and
@@ -1382,8 +1686,9 @@ suswa.web.given.work reasoning steps =
 
 {{
 What the model did before its answer: its reasoning, and each tool call, which
-opens to what was sent and what came back. All as plain text, but the notes
-that a result names are links.
+opens to what was sent and what came back. All as plain text, but a program has
+colors, the notes that a result names are links, and pictures open in full
+size.
 }}
 suswa.web.given.workView :
   Text
@@ -1394,7 +1699,7 @@ suswa.web.given.workView :
 suswa.web.given.workView images vaults live work =
   do
     use Render text
-    use Text ++
+    use attr class
     use el div span
     quiet : Text ->{Held, Host, Parser, Render {Held, Host, Parser}} ()
     quiet t = span [class "quiet"] do text t
@@ -1402,11 +1707,7 @@ suswa.web.given.workView images vaults live work =
     one = cases
       Thought t -> div [class "thought"] do text t
       Remark t -> div [class "remark"] do text t
-      Work.Seen name ->
-        img
-          [ attribute "src" (images ++ name)
-          , attribute "alt" "Picture the model was given"
-          ]
+      Work.Seen name -> pictureView images name ()
       Did tool input result ->
         first =
           Optional.getOrElse
@@ -1419,7 +1720,7 @@ suswa.web.given.workView images vaults live work =
               None           | live -> quiet "running"
               _              -> ()
             span [class "hint"] do text (trim first)
-          when (input !== "") do pre [class "code"] do text input
+          inputView tool input ()
           match result with
             None ->
               quiet
@@ -2035,7 +2336,7 @@ suswa.web.markdown.blocks depth lines =
   use Nat * + < > min toText
   use Optional fold getOrElse
   use Text isEmpty
-  use block starts
+  use block kindOf starts
   use markdown escape isBlank joined
   use suswa.web.markdown blocks
   tagged tag body =
@@ -3768,7 +4069,7 @@ suswa.web.page.accountView page =
       Some name| Boolean.not (isLocked page)  ->
         button
           [ attr.id "leave"
-        , class "text"
+        , attr.class "text"
         , type' "button"
         , attribute "title" ("Signed in as " ++ name)
         , booleanAttribute "disabled" (isSome p@errand)
@@ -4534,7 +4835,7 @@ suswa.web.page.chatView images page =
         foreach
           (m -> let
             message m
-            el.p [class "under"] do text "Queued for the next turn")
+            el.p [attr.class "under"] do text "Queued for the next turn")
           (List.drop size unanswered)
         foreach
           (l -> let
@@ -4562,7 +4863,7 @@ suswa.web.page.composeView images page =
     , Render.on "submit" Extractor.empty page.send
     ]
       do
-      div (id "field" +: (if p@dragging then [class "drop"] else [])) do
+      div (id "field" +: (if p@dragging then [attr.class "drop"] else [])) do
         div [id "shots", booleanAttribute "hidden" (List.isEmpty p@shots)] do
           List.foreach (s -> region s (shotView images s)) p@shots
         el.p [id "note", attribute "role" "status"] do Render.text p@note
@@ -4598,7 +4899,7 @@ suswa.web.page.connectionView connection =
           reload : '{Update, Held, Host, Parser} ()
           reload = do Host.act Reload
           text "The service has a newer version than this page. "
-          button [class "text", type' "button", onClick reload] do
+          button [attr.class "text", type' "button", onClick reload] do
             text "Reload"
 
 {{
@@ -4635,7 +4936,7 @@ suswa.web.page.dayView before start =
             if written Year start === written Year today then
               written LongDay start
             else written LongDayAndYear start
-      p [class "day"] do Render.text name
+      p [attr.class "day"] do Render.text name
 
 {{
 What the page shows to who hasn't signed in, or comes with an invitation.
@@ -4645,7 +4946,7 @@ suswa.web.page.doorView :
 suswa.web.page.doorView page =
   do
     use Render text
-    use attr id
+    use attr class id
     use page change
     (PageState p) = page
     start : Errand -> '{Update, Held, Host, Parser} ()
@@ -4861,6 +5162,7 @@ suswa.web.page.letterView images online letter =
   do
     use Render text
     use Text ++
+    use attr class
     (Letter l) = letter
     (Outgoing m) = l@message
     lift (messageView images None m@text)
@@ -4882,7 +5184,7 @@ suswa.web.page.logo : '{Render g} ()
 suswa.web.page.logo =
   do
     use Render element
-    path name d = element "path" [class name, attribute "d" d] do ()
+    path name d = element "path" [attr.class name, attribute "d" d] do ()
     Render.fragment SVG None do
       element
         "svg"
@@ -4911,6 +5213,7 @@ suswa.web.page.messageView images at text =
   do
     use List +:
     use Nat *
+    use attr class
     use el div
     (words, names) = readMessage text
     time = match at with
@@ -4935,6 +5238,7 @@ suswa.web.page.noteView part place =
   do
     use Nat +
     use Render text
+    use attr class
     (tries, setTries) = useState do 0
     again : '{Update, Held, Host, Parser} ()
     again = do setTries (n -> n + 1)
@@ -5370,7 +5674,7 @@ suswa.web.page.passageView turn place words =
     toggled : Boolean ->{Update, Held, Host, Parser} ()
     toggled on = if on then setOpened (_ -> true) else ()
     details
-      [ class "passage"
+      [ attr.class "passage"
     , booleanAttribute "open" first
     , Render.on "toggle" (boolean.atPath ["target", "open"]) toggled
     ]
@@ -5386,7 +5690,7 @@ suswa.web.page.placeView :
 suswa.web.page.placeView place words = do
   go : '{Update, Held, Host, Parser} ()
   go = do page.read place
-  button [class "cited", type' "button", onClick go] do Render.text words
+  button [attr.class "cited", type' "button", onClick go] do Render.text words
 
 {{
 Why there is no answer, with a button to try again.
@@ -5394,7 +5698,7 @@ Why there is no answer, with a button to try again.
 suswa.web.page.problemView :
   Text -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.problemView why = do
-  el.div [class "problem"] do
+  el.div [attr.class "problem"] do
     use Render text
     el.p [] do text "No answer after three tries. Your message is kept."
     details [] do
@@ -5425,9 +5729,9 @@ suswa.web.page.promptView images turn =
     ]
       do
       div [id "context-head"] do
-        h2 [id "context-title"] do text "What the model was given"
+        h2 [id "context-title"] do text "Message context"
         form [attribute "method" "dialog"] do
-          button [id "context-close", class "text"] do text "Close"
+          button [id "context-close", attr.class "text"] do text "Close"
       div [id "context-body"] do match turn with
         Some name -> region name (given.view images name)
         None      -> ()
@@ -5523,7 +5827,7 @@ suswa.web.page.replyView :
   -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.replyView vaults turn text =
   do
-    el.div [class "reply"] do
+    el.div [attr.class "reply"] do
       safe = useMemo do note.cite vaults (html.clean (ofAddress vaults) text)
       html.view
         (embed place words ->
@@ -5577,6 +5881,7 @@ suswa.web.page.sectionView :
   Place -> NoteView -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.sectionView place found =
   do
+    use attr class
     (Place.Place at) = place
     (NoteView n) = found
     (known, isAll, shown) =
@@ -5633,7 +5938,7 @@ suswa.web.page.shotView images shot =
     isLoading = match shot with
       Loading _ -> true
       Stored _  -> false
-    el.div [class (if isLoading then "shot busy" else "shot")] do
+    el.div [attr.class (if isLoading then "shot busy" else "shot")] do
       match shot with
         Stored name ->
           img [attribute "src" (images ++ name), attribute "alt" "Added image"]
@@ -5691,6 +5996,7 @@ suswa.web.page.tests.answer stand call =
     Read None -> ("read", s@chat)
     Read (Some t) -> ("read " ++ t, s@chat)
     Prompt t -> ("prompt " ++ t, s@given)
+    Zoom t -> ("zoom " ++ t, s@zoomed)
     Steps t -> ("steps " ++ t, Either.mapRight Given.steps s@given)
     Note from name -> ("note " ++ from ++ " " ++ name, s@note)
     Send (Outgoing m) -> ("send " ++ m@key ++ " " ++ m@text, s@sent)
@@ -5935,7 +6241,7 @@ pictures.
 suswa.web.page.tests.play :
   [Letter]
   -> Stand
-  -> '{Exception, Each, Random, TestUI {Held, Stage, Host, Parser}} ()
+  -> '{Exception, Each, Random, TestUI {Stage, Held, Host, Parser}} ()
   -> [Result]
 suswa.web.page.tests.play letters stand body =
   playFrom (PageState.new letters []) stand body
@@ -5946,19 +6252,19 @@ The same for a page that starts in this state.
 suswa.web.page.tests.playFrom :
   PageState
   -> Stand
-  -> '{Exception, Each, Random, TestUI {Held, Stage, Host, Parser}} ()
+  -> '{Exception, Each, Random, TestUI {Stage, Held, Host, Parser}} ()
   -> [Result]
 suswa.web.page.tests.playFrom first stand body =
-  provider : Provider (Scope s) {Held, Stage, Host, Parser}
+  provider : Provider (Scope s) {Stage, Held, Host, Parser}
   provider = holding first <&> tests.stage stand
   app.verify provider do
-    ui : '{Held, Stage, Host, Parser, Render {Held, Stage, Host, Parser}} ()
+    ui : '{Stage, Held, Host, Parser, Render {Stage, Held, Host, Parser}} ()
     ui = coerceAbilities (page.view "/v/x/")
     TestUI.render ui
     body()
 
 suswa.web.page.tests.press :
-  Text ->{Exception, TestUI {Held, Stage, Host, Parser}} ()
+  Text ->{Exception, TestUI {Stage, Held, Host, Parser}} ()
 suswa.web.page.tests.press label =
   isIt n =
     hasTagName "button" n
@@ -6008,7 +6314,7 @@ test> suswa.web.page.tests.retries =
 {{
 The page's rest ends, and it asks the service again.
 }}
-suswa.web.page.tests.ring : '{TestUI {Held, Stage, Host, Parser}} ()
+suswa.web.page.tests.ring : '{TestUI {Stage, Held, Host, Parser}} ()
 suswa.web.page.tests.ring = do evaluate do Stage.ring
 
 test> suswa.web.page.tests.scrolls = test.verify do
@@ -6021,7 +6327,7 @@ test> suswa.web.page.tests.scrolls = test.verify do
 {{
 What the {type Stand} has now.
 }}
-suswa.web.page.tests.seen : '{TestUI {Held, Stage, Host, Parser}} Stand
+suswa.web.page.tests.seen : '{TestUI {Stage, Held, Host, Parser}} Stand
 suswa.web.page.tests.seen = do evaluate do Stage.seen
 
 test> suswa.web.page.tests.sends = 
@@ -6054,11 +6360,11 @@ test> suswa.web.page.tests.sends =
     ensureEqual (List.size (Stream.toList (findAll (hasClass "mine")))) 1
 
 suswa.web.page.tests.set :
-  (Stand -> Stand) ->{TestUI {Held, Stage, Host, Parser}} ()
+  (Stand -> Stand) ->{TestUI {Stage, Held, Host, Parser}} ()
 suswa.web.page.tests.set f = evaluate do Stage.set f
 
 suswa.web.page.tests.shows :
-  Boolean -> Text ->{Exception, TestUI {Held, Stage, Host, Parser}} ()
+  Boolean -> Text ->{Exception, TestUI {Stage, Held, Host, Parser}} ()
 suswa.web.page.tests.shows yes t =
   all = innerText dom
   test.ensureEqual (Text.contains t all, t, all) (yes, t, all)
@@ -6135,19 +6441,22 @@ test> suswa.web.page.tests.showsPrompt =
   play [] (stand (page.tests.chat [tests.closed 1 "hi" "Hello"] [] None)) do
     use List last
     use test ensureEqual
-    press "What the model was given"
+    use tests seen
+    press "Message context"
     List.foreach
       (shows true)
       [ "m, at 5"
       , "System prompt3 characterssys"
       , "zoom\nlook\n{}"
       , "Grüße 🙂"
-      , "Reasoning: hm"
-      , "zoom {\"id\":\"ä\"}"
-      , "Error: no"
+      , "0123456789abuser😀image y.png"
+      , "ba9876543210userb"
+      , "Reasoninghm"
+      , "zoomä"
+      , "Errorno"
       ]
     shows false "Previous messages"
-    (Stand s) = tests.seen()
+    (Stand s) = seen()
     ensureEqual (last s@asked) (Some "prompt t1")
     ensureEqual (last s@acts) (Some ShowPrompt)
     box = dom.find (hasID "context")
@@ -6156,10 +6465,17 @@ test> suswa.web.page.tests.showsPrompt =
         (valuesForAttribute (Unqualified "src"))
         (Stream.toList (findDescendants (hasTagName "img") box))
     ensureEqual pictures ["/v/x/images/y.png", "/v/x/images/x.png"]
+    shows false "all of b"
+    press "ba9876543210"
+    (Stand s) = seen()
+    ensureEqual (last s@asked) (Some "zoom ba9876543210")
+    shows true "ba9876543210userbuserall of b"
+    press "ba9876543210"
+    shows false "all of b"
     triggerEvent box "close" (Json.object [])
     shows false "System prompt"
     tests.set cases Stand s -> Stand s@{given: Left Trouble.Missing}
-    press "What the model was given"
+    press "Message context"
     shows true "This wasn't recorded for this answer."
 
 test> suswa.web.page.tests.showsWork =
@@ -6187,7 +6503,7 @@ test> suswa.web.page.tests.showsWork =
       [ Called "run" "{\"source\":\"find\"}"
       , Returned false "life:a.md (page 1)"
       ]
-    answer = Given 5 "m" "" [] [] [] [] work []
+    answer = Given 5 "m" "" [] [] [] [] [] work []
     tests.set cases Stand s -> Stand s@{given: Right answer}
     triggerEvent
       (find (hasClass "reasoning"))
@@ -6366,7 +6682,8 @@ suswa.web.page.tests.stand chat =
       resting: None,
       sent: Right(),
       stored: Right (Text.repeat 64 "a" ++ ".png"),
-      touched: Right()}
+      touched: Right(),
+      zoomed: Right [Row "" "user" [Words "all of b"]]}
 
 test> suswa.web.page.tests.staysWithReader = 
   play [] (stand (page.tests.chat [tests.closed 1 "hi" "Hello"] [] None)) do
@@ -6394,7 +6711,7 @@ test> suswa.web.page.tests.staysWithReader =
 Something happens to the page.
 }}
 suswa.web.page.tests.tell :
-  page.Event ->{TestUI {Held, Stage, Host, Parser}} ()
+  page.Event ->{TestUI {Stage, Held, Host, Parser}} ()
 suswa.web.page.tests.tell e = evaluate do Stage.tell e
 
 test> suswa.web.page.tests.troubles = 
@@ -6443,6 +6760,7 @@ suswa.web.page.turnView images vaults before live turn =
   do
     use InMessage date
     use Nat *
+    use attr class
     (ClosedTurn t) = turn
     start = match t@messages with
       m +: _ -> date m * 1000
@@ -6460,8 +6778,8 @@ suswa.web.page.turnView images vaults before live turn =
         button
           [ class "given"
         , type' "button"
-        , attribute "title" "What the model was given"
-        , attribute "aria-label" "What the model was given"
+        , attribute "title" "Message context"
+        , attribute "aria-label" "Message context"
         , onClick show
         ]
           do
@@ -6546,6 +6864,7 @@ suswa.web.page.wholeView :
 suswa.web.page.wholeView heading found =
   do
     use List ++
+    use attr class
     (NoteView n) = found
     shown = useMemo do
       (front, body) = note.parts n@text
@@ -6571,6 +6890,7 @@ suswa.web.page.workingsView :
 suswa.web.page.workingsView images vaults turn live reasoning =
   do
     use Text ++
+    use attr class
     use el div
     name = "reasoning-" ++ turn
     (isOpen, setOpen) = useState do false
@@ -6635,7 +6955,7 @@ For how long the open turn has been worked on, second by second.
 suswa.web.page.workView :
   Nat -> OpenView -> '{Held, Host, Parser, Render {Held, Host, Parser}} ()
 suswa.web.page.workView since open = do
-  el.div [class "work", attribute "aria-live" "off"] do
+  el.div [attr.class "work", attribute "aria-live" "off"] do
     (now, setNow) = useState do Host.now
     tick : '{Update, Held, Host, Parser, Suspend {Held, Host, Parser}} ()
     tick = do
@@ -6675,7 +6995,7 @@ suswa.web.tests.echo =
     use List :+
     use Nat % + / > toText
     use Ref read write
-    use Text ++
+    use Text ++ repeat
     use given.tests shown
     turns = ref []
     open = ref None
@@ -6736,9 +7056,14 @@ suswa.web.tests.echo =
           (NoteView {id: "life:" ++ note.name name ++ ".md", text: noteText})
       Prompt _ -> Right shown
       Steps _ -> Right (Given.steps shown)
+      Zoom id ->
+        Right
+          (if id === "ba9876543210" then
+            [Row (repeat 40 "c") "user" [Words "deep"]]
+          else [Row "" "user" [Words "deepest"]])
       Retry -> Right()
       Call.Keep _ b ->
-        if Bytes.size b > 100 then Right (Text.repeat 64 "a" ++ ".png")
+        if Bytes.size b > 100 then Right (repeat 64 "a" ++ ".png")
         else Left (Refusal {status: 400, why: "no image"})
       _ -> Left (Refusal {status: 404, why: "not found"})
     answer
@@ -6993,13 +7318,14 @@ suswa.web.tests.replies.known =
   ]
 
 {{
-Show all of {replies.known}, {attacks} and {replies.slow} in the browser, the
-last two also as notes, with {{ docLink (docEmbedTermLink do slowNotes) }}.
-Returns what is wrong.
+Show all of {replies.known}, {attacks} and {{
+docLink (docEmbedTermLink do replies.slow) }} in the browser, the last two also
+as notes, with {{ docLink (docEmbedTermLink do slowNotes) }}. Returns what is
+wrong.
 }}
 suswa.web.tests.replies.run : JSValue ->{JS} [Text]
 suswa.web.tests.replies.run box =
-  use List :+ flatMap isEmpty
+  use List :+ flatMap isEmpty map
   use Text take
   root = create box parser
   global "window" :: "ran" := JSValue.array []
@@ -7012,6 +7338,17 @@ suswa.web.tests.replies.run box =
   asNote md =
     note.clean "life:a.md" (Text.split ?\n md)
       List.++ note.cite ["life"] (html.clean (ofAddress ["life"]) md)
+  asCode : Text ->{Parser} [Safe]
+  asCode source =
+    map
+      (cases
+        (kind, t) ->
+          Safe.Tag
+            { attributes: [("class", Kind.class kind)],
+              inside: [Safe.Said t],
+              math: false,
+              name: "span"})
+      (unison.words source)
   show : (Text ->{Parser} [Safe]) -> Text ->{JS} Text
   show clean md =
     view : '{Parser, Render Parser} ()
@@ -7032,7 +7369,6 @@ suswa.web.tests.replies.run box =
   bad =
     "script,style,img,svg,iframe,object,embed,link,meta,base,form,input,button,video,audio,template,noscript,[style],[id],[class]:not(.excerpt,.wide,.host,.image),[src],[srcset],[action]"
   attack clean md =
-    use List map
     use Text ++
     _ = show clean md
     names =
@@ -7075,6 +7411,7 @@ suswa.web.tests.replies.run box =
       List.++ flatMap (attack asNote) (flatMap ways attacks)
       List.++ flatMap (slow asReply) replies.slow
       List.++ flatMap (slow asNote) (replies.slow List.++ slowNotes)
+      List.++ flatMap (slow asCode) slowCode
   if isEmpty (asList! (global "window" :: "ran")) then found
   else found :+ "an attack ran a script"
 
@@ -7102,6 +7439,20 @@ suswa.web.tests.replies.slow =
   , repeat 5000 "<p>\n\n"
   , repeat 10000 "![a](b)"
   , repeat 15000 "a~~ *b "
+  ]
+
+{{
+Programs that would take very long, or need a deep stack, if each word cost
+more than the one before.
+}}
+suswa.web.tests.replies.slowCode : [Text]
+suswa.web.tests.replies.slowCode =
+  use Text repeat
+  [ repeat 10000 "x = List.map 1 "
+  , repeat 20000 "\""
+  , repeat 20000 "{-"
+  , repeat 20000 "{{ }"
+  , repeat 20000 "- "
   ]
 
 {{
@@ -7267,6 +7618,16 @@ suswa.web.tests.visit _ =
   click "#context summary"
   ensure
     "a section doesn't open" (asBoolean! (first "#context details" :: "open"))
+  click "#context .hash:not(:has(+ .role + .said figure))"
+  until "the lines under a line" do
+    texts "#context .under-line .said" === ["deep"]
+  click "#context .under-line .hash"
+  until "the message" do
+    List.contains "deepest" (texts "#context .under-line .under-line .said")
+  ensure
+    "a picture doesn't open"
+    (size (all "#context .said a[target=_blank] > img") === 1
+      && texts "#context .said figcaption" === ["image y.png"])
   first "#context" :: "dispatchEvent" :$> [event "MouseEvent" "click" []]
   until "the box to close" do isEmpty (all "#context summary")
   write "See life:trip/Kenya.md and\n\n![[life:trip/Kenya.md#The visa]]"
@@ -7336,3 +7697,174 @@ test> suswa.web.Trouble.tests.of =
       , Trouble.Refused "why"
       , Trouble.Unreachable
       ]
+
+suswa.web.unison.keywords : Set Text
+suswa.web.unison.keywords =
+  markdown.names
+    "ability cases do else false forall handle if let match namespace rec structural then true type unique use where with"
+
+suswa.web.unison.Kind.class : unison.Kind -> Text
+suswa.web.unison.Kind.class = cases
+  Comment     -> "comment"
+  Keyword     -> "keyword"
+  Named       -> "named"
+  Kind.Number -> "number"
+  Kind.Quoted -> "quoted"
+  Bare        -> ""
+
+suswa.web.unison.kindOf : Text -> unison.Kind
+suswa.web.unison.kindOf t =
+  begins p = startsWith p t
+  first = Text.take 1 t
+  if Set.contains t keywords then Keyword
+  else
+    if begins "--" || begins "{-" || begins "{{" then Comment
+    else
+      if first === "\"" || first === "?" && t !== "?" then Kind.Quoted
+      else
+        if Text.contains first "0123456789" then Kind.Number
+        else
+          if Text.contains first "ABCDEFGHIJKLMNOPQRSTUVWXYZ" then Named
+          else Bare
+
+test> suswa.web.unison.tests.words = 
+  test.verify do
+    use Kind Number Quoted
+    use Text ++
+    use test ensureEqual
+    use unison words
+    source =
+      """
+      fib' : Nat -> Nat -- slow
+      x = match f 0xs0f 1.5 "a \" b" ?" with Some y -> y.do!
+      """
+    ensureEqual
+      (words source)
+      [ (Bare, "fib' : ")
+      , (Named, "Nat")
+      , (Bare, " -> ")
+      , (Named, "Nat")
+      , (Bare, " ")
+      , (Comment, "-- slow")
+      , (Bare, "\nx = ")
+      , (Keyword, "match")
+      , (Bare, " f ")
+      , (Number, "0xs0f")
+      , (Bare, " ")
+      , (Number, "1.5")
+      , (Bare, " ")
+      , (Quoted, "\"a \\\" b\"")
+      , (Bare, " ")
+      , (Quoted, "?\"")
+      , (Bare, " ")
+      , (Keyword, "with")
+      , (Bare, " ")
+      , (Named, "Some")
+      , (Bare, " y -> y.do!")
+      ]
+    long =
+      """"
+      """
+      "a"" --
+      """
+      """"
+    ensureEqual
+      (words ("{- a - -}{{ b } }}" ++ long ++ "ä"))
+      [ (Comment, "{- a - -}")
+      , (Comment, "{{ b } }}")
+      , (Quoted, long)
+      , (Bare, "ä")
+      ]
+    List.foreach
+      (t -> ensureEqual (Text.join "" (List.map Tuple.at2 (words t))) t)
+      ["", "\"a", "{- -", "{{ }", "\"\"\"a\"", "a\n\"b\nc", "?", "{", "f ???)"]
+
+{{
+The words of Unison source, each with its {type unison.Kind}. Together they are
+the source. This only tells words apart, so it also works for a program that
+doesn't compile, or that isn't complete.
+}}
+suswa.web.unison.words : Text -> [(unison.Kind, Text)]
+suswa.web.unison.words source =
+  step out t =
+    use List :+
+    use Text ++
+    kind = unison.kindOf t
+    match (List.unsnoc out, kind) with
+      (Some (before, (Bare, s)), Bare) -> before :+ (Bare, s ++ t)
+      _                                -> out :+ (kind, t)
+  match Pattern.run words.all source with
+    Some (found, _) -> List.foldLeft step [] found
+    None            -> [(Bare, source)]
+
+{{
+Each word, comment, text, number, operator, and what is between them. It takes
+all of any text, and never looks at a part twice: what isn't closed goes to the
+end.
+}}
+suswa.web.unison.words.all : Pattern Text
+suswa.web.unison.words.all =
+  use Pattern join or
+  use Text ++
+  use patterns digit
+  letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+  digits = "0123456789"
+  symbols = "!$%^&*-=+<>.~\\/|:"
+  oneOf t = charIn (toCharList t)
+  noneOf t = notCharIn (toCharList t)
+  any = cases
+    [p]     -> p
+    p +: ps -> or p (any ps)
+    []      -> anyChar
+  until inside last = join [many inside, or (literal last) eof]
+  notLast c =
+    single = Char.toText c
+    any
+      [ notCharIn [c]
+      , join [literal single, lookahead (or eof (notCharIn [c]))]
+      ]
+  lineComment = join [literal "--", many (noneOf "\n")]
+  comment =
+    inside =
+      or (noneOf "-") (join [literal "-", lookahead (or eof (noneOf "}"))])
+    join [literal "{-", until inside "-}"]
+  doc =
+    inside =
+      or (noneOf "}") (join [literal "}", lookahead (or eof (noneOf "}"))])
+    join [literal "{{", until inside "}}"]
+  long =
+    quote = literal "\""
+    after = lookahead (or eof (noneOf "\""))
+    inside = any [noneOf "\"", join [quote, after], join [quote, quote, after]]
+    join [literal "\"\"\"", until inside "\"\"\""]
+  short =
+    join
+      [ literal "\""
+      , many (or (noneOf "\"\\\n") (join [literal "\\", noneOf "\n"]))
+      , Pattern.optional (literal "\"")
+      ]
+  char =
+    join [literal "?", or (join [literal "\\", anyChar]) (noneOf " \n?\\)")]
+  number =
+    join
+      [ digit
+      , many
+          (or (oneOf (letters ++ digits)) (join [literal ".", lookahead digit]))
+      ]
+  word = join [oneOf letters, many (oneOf (letters ++ digits ++ "!'"))]
+  between = some (noneOf (letters ++ digits ++ symbols ++ "\"?{"))
+  many
+    (Pattern.capture
+      (any
+        [ word
+        , between
+        , lineComment
+        , comment
+        , doc
+        , long
+        , short
+        , char
+        , number
+        , some (oneOf symbols)
+        , anyChar
+        ]))

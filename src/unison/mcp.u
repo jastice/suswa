@@ -234,9 +234,9 @@ suswa.mcp.internal.initialize server params =
 
 suswa.mcp.internal.isId : Json -> Boolean
 suswa.mcp.internal.isId = cases
-  Json.Text _ -> true
-  Number _    -> true
-  _           -> false
+  Json.Text _   -> true
+  Json.Number _ -> true
+  _             -> false
 
 suswa.mcp.internal.log : Text ->{IO, Exception} ()
 suswa.mcp.internal.log msg =

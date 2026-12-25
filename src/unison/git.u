@@ -4269,6 +4269,24 @@ suswa.git.store.internal.drain h tail =
     _        -> ()
 
 {{
+The whole ID of an object that starts with these hex digits. `None` if there is
+none, or more than one, or this isn't such a start: at least 12 digits.
+}}
+suswa.git.store.internal.fullId :
+  Text -> Text ->{IO, Exception} Optional ObjectId
+suswa.git.store.internal.fullId gitDir hex =
+  use Nat < >
+  use Text size
+  digits = toCharList "0123456789abcdef"
+  if size hex < 12 || size hex > 40
+    || Boolean.not (List.all (c -> List.contains c digits) (toCharList hex)) then
+    None
+  else
+    (code, out, _) =
+      internal.git [gitDirArg gitDir, "rev-parse", "--verify", "--quiet", hex]
+    if code === 0 then ObjectId.fromHex (trim (fromUtf8 out)) else None
+
+{{
 Runs `git` with `args` and returns its exit code, stdout and stderr. Its stdin
 is closed at once. Stdout is read before stderr, so only commands with small
 stderr belong here.
@@ -4641,6 +4659,38 @@ suswa.git.store.internal.withReader store f =
             Right fresh -> put mv (Some fresh)
             Left _      -> put mv (Some c)
           Exception.raise err
+
+{{
+Runs a program that only reads the repository in `gitDir`, as it is now. It
+takes no lock, so it works while another store has the repository open for
+writing. Raises if the program writes.
+}}
+suswa.git.store.reading :
+  Text -> '{g, Exception, MemStore} a ->{g, IO, Exception} a
+suswa.git.store.reading gitDir program =
+  refs = loadRefs gitDir
+  no _ =
+    raiseGeneric "suswa.git.store: this was opened for reading only" gitDir
+  go cat =
+    use Text ++
+    impl : abilities.Request {MemStore} a ->{g, IO, Exception} a
+    impl = cases
+      { a }                           -> a
+      { MemStore.get id -> resume }   ->
+        found = match CatFile.request cat id with
+          None            -> None
+          Some (ty, body) ->
+            match Object.decodeBody ty body with
+              Right o -> Some o
+              Left e  -> raiseGeneric ("suswa.git.store: " ++ e) id
+        handle resume found with impl
+      { MemStore.ref name -> resume } ->
+        (RefName n) = name
+        handle resume (Map.get n refs) with impl
+      { MemStore.put _ -> _ }         -> no()
+      { MemStore.casRef _ _ _ -> _ }  -> no()
+    handle program() with impl
+  bracket (do CatFile.start gitDir) CatFile.stop go
 
 {{
 A writer for the real-kill test, run as

@@ -621,6 +621,7 @@ bazel run //:passkey -- remove <ID>    # also ends its sessions
 | `GET /chats/<number>/after/<turnId>` | `Read`: the same, with only turns newer than that one |
 | `GET /chats/<number>/prompts/<turnId>` | `Prompt`: what the model was given in that turn (see Prompts) |
 | `GET /chats/<number>/steps/<turnId>` | `Steps`: only what the model did in that turn, from the same file |
+| `GET /chats/<number>/memory/<id>` | `Zoom`: the lines under a line of the memory, or its message in full. The ID is the line's 12 digits or the whole hash. It only reads: the repository is opened without its lock, and missing summaries are not asked for |
 | `POST /chats/<number>/messages` `{"key":.., "text":..}` | `Send`: answered once the message is on disk. `key` has 1 to 100 characters |
 | `POST /chats/<number>/notes` `{"from":.., "note":..}` | `Note`: a note's ID and Markdown. `note` is its ID, or if `from` is the ID of a note, what a link in that one says |
 | `POST /chats/<number>/retry` `{}` | `Retry`: starts a given-up turn again |
